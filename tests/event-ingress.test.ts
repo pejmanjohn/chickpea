@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 
-import { eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
+import { eventSourceOfferKey, eventSourceSecretKey } from '../src/config/connection-secret-keys.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { SettingsStoreLogic, type SettingsStore } from '../src/config/settings-store.ts';
 import { connectionSecretCustody, withConnectionSecretCustody, type CustodySettingsStore } from '../src/config/connection-secret-store.ts';
@@ -98,7 +98,7 @@ test('an address that does not exist, a wrong signature and a missing secret get
 test('a request with no signature at all costs the store nothing', async () => {
   let reads = 0;
   const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => { reads += 1; return SECRET; } }), routines: () => ({
-    getEventSource: async () => { reads += 1; return undefined; }, noteEventSourceHeard: async () => {}, enqueueEvent: async () => 'queued' }) });
+    getEventSource: async () => { reads += 1; return undefined; }, noteEventSourceHeard: async () => {}, keepEventOffer: async () => false, enqueueEvent: async () => 'queued' }) });
   const send = (headers: Record<string, string>) => app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers, body: OPENED });
   assert.deepEqual([(await send({})).status, (await send({ 'x-github-event': 'issues' })).status, reads], [401, 401, 0]);
   assert.deepEqual([(await send(signed(OPENED))).status, reads], [401, 1], 'and an unknown address costs one read');
@@ -181,7 +181,7 @@ test('when the store does not answer, the sender may try again and nothing of th
   t.mock.method(console, 'error', (...line: unknown[]) => { logged.push(line); });
   const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
     getEventSource: async () => ({ routineId: TRIGGER, scheme: 'github', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
-    noteEventSourceHeard: async () => {}, enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
+    noteEventSourceHeard: async () => {}, keepEventOffer: async () => false, enqueueEvent: async () => { throw new Error(`lost ${OPENED} ${SECRET}`); },
   }) });
   const response = await app.request(`/webhooks/${TRIGGER}`, { method: 'POST', headers: signed(OPENED), body: OPENED });
   assert.deepEqual([response.status, response.headers.get('retry-after'), await response.json()], [503, '30', { error: 'unavailable' }]);
@@ -211,6 +211,13 @@ test('a signing secret is never on disk as itself, and goes with its trigger how
     assert.equal((await kit.post(OPENED))[0], 401, how);
     await kit.save();
     assert.equal(await kit.store.getEventSource(TRIGGER), undefined, `${how}: and a repeat of its save brings nothing back`);
+    const waiting = await unverified(t);
+    await waiting.post(offer(), {});
+    assert.equal(await waiting.offered(), TOKEN);
+    await remove(waiting);
+    assert.equal(waiting.db.get('SELECT COUNT(*) AS n FROM app_encrypted_credential_revisions')?.n, 0, `${how}: with what was offered`);
+    await waiting.post(offer(), {});
+    assert.equal(await waiting.offered(), undefined, how);
   }
 });
 
@@ -248,6 +255,7 @@ test('a large request that was kept before does not wait for the store once for 
   const app = createEventIngressRoutes({ now: () => NOW, identity: open, settings: () => ({ getSetting: async () => SECRET }), routines: () => ({
     getEventSource: async () => ({ routineId: TRIGGER, scheme: 'attio', filter: { types: [], conditions: [] }, secretRevision: 'cs_1' }),
     noteEventSourceHeard: async () => {},
+    keepEventOffer: async () => false,
     enqueueEvent: async () => {
       waiting += 1;
       if (waiting === 1) asked.push(0);
@@ -280,6 +288,8 @@ test('one request asks for no event twice, and for no more than any sender puts 
 test('HubSpot is let in by the password in its Authorization header, which nothing else on the way reads', async (t) => {
   const { post, kept, disk } = await address(t, { scheme: 'hubspot', filter: { types: ['deal.won'], conditions: [] }, correlationPath: 'id' });
   const deal = (changed: string, event = 'deal.won') => JSON.stringify({ event, id: '1', changed_at: changed, name: 'Acme renewal' });
+  const field = JSON.stringify({ ...JSON.parse(deal('0', 'deal.lost')), verification_token: TOKEN });
+  assert.deepEqual(await post(field, { authorization: SECRET }), [200, { status: 'filtered' }], 'a field with that name does not make it Notion\'s offer');
   for (const wrong of [`Bearer ${SECRET}`, 'another']) assert.deepEqual(await post(deal('1'), { authorization: wrong }), [401, { error: 'signature_refused' }]);
   const answers = [];
   for (const body of [deal('1'), deal('1'), deal('2'), deal('3', 'deal.lost')]) answers.push((await post(body, { authorization: SECRET }))[1] as { status: string });
@@ -298,4 +308,99 @@ test('a sender that cannot sign is let in by its password, and one without it le
     .map(([, answer]) => (answer as { status: string }).status), ['queued', 'duplicate', 'filtered', 'queued']);
   assert.equal(new Set(kept().map(({ correlation_hash }) => correlation_hash)).size, 1);
   assert.ok(!disk().includes(SECRET));
+});
+
+const TOKEN = `secret_first${'aB3'.repeat(13)}`;
+const offer = (token = TOKEN) => JSON.stringify({ verification_token: token });
+const READY = [200, { status: 'ready' }];
+/** What is kept after an answer. */
+const later = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** A Notion trigger that has no secret yet. */
+async function unverified(t: TestContext, source: Partial<RoutineEventSource> = {}) {
+  const kit = await address(t, { scheme: 'notion', ...source });
+  await kit.settings.deleteSetting(eventSourceSecretKey(TRIGGER));
+  const offered = async () => { await later(); return kit.settings.getSetting(eventSourceOfferKey(TRIGGER)); };
+  return { ...kit, offered };
+}
+
+test('what Notion offers is kept for its owner, encrypted, and no later one takes its place', async (t) => {
+  const { post, offered, disk, kept, settings } = await unverified(t);
+  assert.deepEqual(await post(offer(), {}), READY);
+  assert.equal(await offered(), TOKEN);
+  assert.ok(!disk().includes(TOKEN));
+  const next = TOKEN.replace('first', 'next');
+  assert.deepEqual(await post(offer(next), { 'x-notion-signature': 'sha256=00' }), READY, 'with a signature that nothing can check yet');
+  assert.equal(await offered(), TOKEN, 'its owner may have taken the first to Notion by now');
+  // Until its owner says that Notion took it, neither opens anything.
+  const event = JSON.stringify({ id: 'e1', type: 'page.created', timestamp: new Date(NOW).toISOString() });
+  for (const token of [TOKEN, next]) {
+    assert.deepEqual(await post(event, { 'x-notion-signature': `sha256=${createHmac('sha256', token).update(event).digest('hex')}` }), [401, { error: 'signature_refused' }]);
+  }
+  assert.deepEqual(kept(), []);
+  await settings.deleteSetting(eventSourceOfferKey(TRIGGER));
+  await post(offer(next), {});
+  assert.equal(await offered(), next, 'once the first was refused');
+});
+
+test('whoever offers a secret gets one answer, whatever is at the address and whatever becomes of it', async (t) => {
+  const answered = async (kit: Awaited<ReturnType<typeof address>>, path?: string) => {
+    const response = await kit.app.request(path ?? `/webhooks/${TRIGGER}`, { method: 'POST', body: offer() });
+    await later();
+    return JSON.stringify([response.status, [...response.headers], await response.text()]);
+  };
+  const waiting = await unverified(t);
+  const right = await answered(waiting);
+  assert.equal(await waiting.offered(), TOKEN);
+  assert.equal(await answered(waiting, '/webhooks/trigger_unknown'), right);
+
+  const verified = await address(t, { scheme: 'notion' });
+  assert.equal(await answered(verified), right, 'one that has a secret');
+  assert.equal(await verified.settings.getSetting(eventSourceOfferKey(TRIGGER)), undefined);
+  assert.equal(await verified.settings.getSetting(eventSourceSecretKey(TRIGGER)), SECRET);
+
+  for (const scheme of ['github', 'datadog', 'standard_webhooks'] as const) {
+    const other = await unverified(t, { scheme });
+    assert.equal(await answered(other), right, scheme);
+    assert.equal(await other.offered(), undefined, scheme);
+  }
+  const closed = await unverified(t);
+  closed.auth.control = { healthGate: 'recovery_only' } as AuthControl;
+  assert.equal(await answered(closed), right, 'one that is closed for repair');
+  assert.equal(await closed.offered(), undefined);
+
+  const lines = t.mock.method(console, 'error', () => {});
+  const down = await unverified(t);
+  down.auth.down = true;
+  assert.equal(await answered(down), right, 'one whose store does not answer');
+  assert.doesNotMatch(JSON.stringify(lines.mock.calls.map((call) => call.arguments)), /secret_/);
+  assert.equal(lines.mock.callCount(), 1);
+});
+
+test('what is nearly an offer is refused as any unsigned request is, and is not read past a kilobyte', async (t) => {
+  const { post, offered } = await unverified(t);
+  const padded = (size: number) => `${offer()}${' '.repeat(size - offer().length)}`;
+  for (const wrong of ['', '{}', 'not json', offer('https://evil.example/open_this_page'), offer('short'), JSON.stringify({ verification_token: TOKEN, type: 'page.created' }), padded(1_025), padded(300_000)]) {
+    assert.deepEqual(await post(wrong, {}), [401, { error: 'signature_refused' }], wrong.slice(0, 80));
+  }
+  assert.equal(await offered(), undefined);
+  assert.deepEqual(await post(padded(1_024), {}), READY);
+  assert.equal(await offered(), TOKEN);
+});
+
+test('an offer goes when the trigger gets its secret, and none is kept beside one', async (t) => {
+  const { logic, settings, post, offered } = await unverified(t);
+  await post(offer(), {});
+  assert.equal(await offered(), TOKEN);
+  const seal = (key: string, value: string) => (settings as unknown as { seal(key: string, value: string): Promise<never> }).seal(key, value);
+  assert.equal(await logic.saveEventSecret({ routineId: TRIGGER, replaces: 'cs_other', secret: await seal(eventSourceSecretKey(TRIGGER), TOKEN) }), false);
+  assert.equal(await offered(), TOKEN, 'a secret that was not saved leaves it');
+  assert.equal(await logic.saveEventSecret({ routineId: TRIGGER, replaces: null, secret: await seal(eventSourceSecretKey(TRIGGER), TOKEN) }), true);
+  assert.equal(await offered(), undefined);
+  // One that was on its way when the secret was saved.
+  assert.equal(await logic.keepEventOffer(TRIGGER, await seal(eventSourceOfferKey(TRIGGER), TOKEN)), false);
+  await assert.rejects(async () => logic.keepEventOffer(TRIGGER, await seal(eventSourceSecretKey(TRIGGER), TOKEN)), /something else/, 'an offer is never written where the secret goes');
+  assert.equal(await logic.keepEventOffer('trigger_gone', await seal(eventSourceOfferKey('trigger_gone'), TOKEN)), false);
+  assert.equal(await offered(), undefined);
+  const event = JSON.stringify({ id: 'e1', type: 'page.created', timestamp: new Date(NOW).toISOString() });
+  assert.deepEqual(await post(event, { 'x-notion-signature': `sha256=${createHmac('sha256', TOKEN).update(event).digest('hex')}` }), [200, { status: 'queued' }]);
 });

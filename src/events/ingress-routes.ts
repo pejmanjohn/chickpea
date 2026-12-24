@@ -5,7 +5,8 @@
  */
 import { type Context, Hono } from 'hono';
 
-import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from '../config/installation-scope.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getIdentityStore, getRoutineStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
@@ -16,10 +17,10 @@ import type { RoutineStore } from '../routines/types.ts';
 import { eventRefused, eventTryAgain, openEventRequest } from './answers.ts';
 import { correlationHash, matchesEventFilter } from './filter.ts';
 import { EVENT_INGRESS_PATHS } from './route-paths.ts';
-import { readSignedEvent } from './schemes.ts';
+import { offersSecret, readSignedEvent } from './schemes.ts';
 
 export interface EventIngressDependencies {
-  routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent' | 'noteEventSourceHeard'>;
+  routines?: (env: PlatformEnv | undefined) => Pick<RoutineStore, 'getEventSource' | 'enqueueEvent' | 'noteEventSourceHeard' | 'keepEventOffer'>;
   settings?: (env: PlatformEnv | undefined) => Pick<SettingsStore, 'getSetting'>;
   identity?: (env: PlatformEnv | undefined) => Pick<IdentityStore, 'getAuthControl'>;
   now?: () => number;
@@ -48,8 +49,14 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
   const env = c.env as PlatformEnv | undefined;
   const now = (dependencies.now ?? Date.now)();
   if (!isOpaqueRoutineId(triggerId)) return eventRefused();
-  const body = await openEventRequest(c.req.raw);
-  if (body instanceof Response) return body;
+  const opened = await openEventRequest(c.req.raw);
+  if (opened instanceof Response) return opened;
+  const { body, offer } = opened;
+  if (offer !== undefined) {
+    // Answered before anything is looked up, so neither the answer nor its time says what is here.
+    afterAnswer(c, () => keepOffer(env, dependencies, triggerId, offer));
+    return opened.unanswered();
+  }
   try {
     const store = (dependencies.routines ?? getRoutineStore)(env);
     const [source, control] = await Promise.all([
@@ -92,6 +99,21 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
     // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.
     console.error('[chickpea] An event could not be received', error instanceof Error ? error.name : typeof error);
     return eventTryAgain('unavailable', 503);
+  }
+}
+
+/** Kept for the trigger's owner to look at. The sender signs with it only once they have taken it there and back. */
+async function keepOffer(env: PlatformEnv | undefined, dependencies: EventIngressDependencies, triggerId: string, offer: string): Promise<void> {
+  try {
+    const store = (dependencies.routines ?? getRoutineStore)(env);
+    const [source, control] = await Promise.all([
+      store.getEventSource(triggerId), (dependencies.identity ?? getIdentityStore)(env).getAuthControl()]);
+    if (!source || source.secretRevision || !offersSecret(source.scheme) || control?.healthGate === 'recovery_only') return;
+    const settings = (dependencies.settings ?? getSettingsStore)(env);
+    if (!(settings instanceof ConnectionSecretSettingsStore)) throw new Error('This settings store keeps no secrets.');
+    await store.keepEventOffer(triggerId, await settings.seal(eventSourceOfferKey(triggerId), offer));
+  } catch (error) {
+    console.error('[chickpea] What a sender offered could not be kept', error instanceof Error ? error.name : typeof error);
   }
 }
 

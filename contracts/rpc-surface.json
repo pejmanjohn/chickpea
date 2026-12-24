@@ -12269,6 +12269,7 @@
             "\"jira\"",
             "\"klaviyo\"",
             "\"linear\"",
+            "\"notion\"",
             "\"pagerduty\"",
             "\"posthog\"",
             "\"salesforce\"",
@@ -19026,6 +19027,13 @@
         },
         {
           "object": {
+            "kind": "\"keep_event_offer\"",
+            "offer": "#EncryptedCredentialWrite",
+            "routineId": "string"
+          }
+        },
+        {
+          "object": {
             "kind": "\"note_event_source_heard\"",
             "routineId": "string",
             "secretRevision": "string"
@@ -19047,6 +19055,12 @@
               "array": "#RoutineEventContent"
             },
             "kind": "\"occurrence_events\""
+          }
+        },
+        {
+          "object": {
+            "kept": "boolean",
+            "kind": "\"kept_event_offer\""
           }
         },
         {
@@ -19132,6 +19146,7 @@
             "\"jira\"",
             "\"klaviyo\"",
             "\"linear\"",
+            "\"notion\"",
             "\"pagerduty\"",
             "\"posthog\"",
             "\"salesforce\"",

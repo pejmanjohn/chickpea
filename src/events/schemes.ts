@@ -18,7 +18,7 @@ import { eventTypeLabel } from '../routines/event-payload.ts';
 import { isRecord } from '../security/content-validation.ts';
 
 export const EVENT_SCHEMES = ['standard_webhooks', 'github', 'stripe', 'sentry', 'linear', 'zendesk',
-  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo', 'datadog', 'amplitude', 'salesforce', 'hubspot'] as const;
+  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo', 'datadog', 'amplitude', 'salesforce', 'hubspot', 'notion'] as const;
 export type EventScheme = typeof EVENT_SCHEMES[number];
 
 /** Where a sender that cannot sign puts its password. Cloudflare's logs hide a header whose name says "secret". */
@@ -93,11 +93,14 @@ interface Scheme {
   form?: true;
 }
 
+/** No text that is a link or says anything, because whoever knows the address can post one for its owner to see. */
+const OFFERED_SECRET = /^[A-Za-z0-9_-]{16,200}$/;
+
 const utf8 = (text: string) => text ? Buffer.from(text, 'utf8') : undefined;
 const canonical = (text: string, encoding: 'hex' | 'base64') => encoding === 'hex' ? text.toLowerCase() : text;
 const seconds = (value: string | null | undefined) => value && /^\d{1,12}$/.test(value) ? Number(value) * 1_000 : undefined;
 const withAction = (resource: unknown, action: unknown) => typeof action === 'string' ? `${String(resource)}.${action}` : resource;
-const within = (value: unknown) => isRecord(value) ? value : {};
+const within = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
 
 /** A sender that signs its body and nothing else, in hex. */
 const signsBody = (header: string, lead = ''): Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim'> => ({
@@ -267,9 +270,17 @@ const SCHEMES: Record<EventScheme, Scheme> = {
   // Its own page shows this header and no other. A workflow has no ID for its runs to send, so the body tells a repeat:
   // Admin has its owner put in it when the record last changed.
   hubspot: { ...sendsPassword('authorization'), type: (_headers, payload) => payload.event },
+  // It tries for a day, and signs which try this is. The ID stays the same.
+  notion: {
+    ...signsBody('x-notion-signature', 'sha256='),
+    key: (secret) => OFFERED_SECRET.test(secret) ? utf8(secret) : undefined,
+    type: (_headers, payload) => payload.type,
+    id: (_headers, payload) => payload.id,
+    happenedAt: (payload) => Date.parse(String(payload.timestamp)),
+  },
 };
 
-/** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */
+/** Whether any sender's signature is here. Asked first: a request with none costs the store nothing, unless it offers a secret. */
 export function carriesSignature(headers: Pick<Headers, 'get'>): boolean {
   return Object.values(SCHEMES).some(({ header }) => Boolean(headers.get(header)));
 }
@@ -277,6 +288,19 @@ export function carriesSignature(headers: Pick<Headers, 'get'>): boolean {
 /** Whether `secret` is one this sender could sign with. */
 export function usableSecret(scheme: EventScheme, secret: string): boolean {
   return SCHEMES[scheme].key(secret) !== undefined;
+}
+
+/** Whether this sender makes its own secret and posts it to the address once, before it signs anything with it. */
+export const offersSecret = (scheme: EventScheme): boolean => scheme === 'notion';
+
+/**
+ * The secret in such a post. It is known by its body alone, which holds nothing else: nobody says whether Notion
+ * signs it, and whatever signed it proves nothing yet. No event is only that.
+ */
+export function offeredSecret(body: Uint8Array): string | undefined {
+  const payload = within(readBody(body, false));
+  const { verification_token: offer, ...more } = payload;
+  return Object.keys(more).length === 0 && typeof offer === 'string' && OFFERED_SECRET.test(offer) ? offer : undefined;
 }
 
 /** The events in a request its sender signed with `secret`, or why there are none. */

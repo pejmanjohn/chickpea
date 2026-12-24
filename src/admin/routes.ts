@@ -10689,6 +10689,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.get('/admin/api/agents/:id/triggers/:triggerId/connected', eventTriggerRoute('connected'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/control', eventTriggerRoute('control'));
   app.post('/admin/api/agents/:id/triggers/:triggerId/secret', eventTriggerRoute('secret'));
+  app.post('/admin/api/agents/:id/triggers/:triggerId/offer', eventTriggerRoute('refuse'));
 
   app.get('/admin/api/agents/:id', async (c) => {
     try {

@@ -23,7 +23,7 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
-import { EVENT_SCHEMES, type EventScheme, usableSecret } from '../src/events/schemes.ts';
+import { EVENT_SCHEMES, type EventScheme, offersSecret, usableSecret } from '../src/events/schemes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
@@ -205,7 +205,7 @@ test('whoever may edit the Agent may stop a trigger; only the person it runs as 
   }
   for (const [method, at, body] of [
     ['GET', '', undefined], ['POST', '', FORM], ['PUT', `/${id}`, { ...EDITABLE, expectedVersion: 1 }],
-    ['POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }], ['POST', `/${id}/secret`, {}],
+    ['POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 }], ['POST', `/${id}/secret`, {}], ['POST', `/${id}/offer`, { offer: 'secret_of-somebody-else' }],
   ] as const) assert.equal((await ask('stranger', method, at, body))[0], 403, `${method} ${at}`);
   const [status, paused] = await ask('admin', 'POST', `/${id}/control`, { action: 'pause', expectedVersion: 1 });
   assert.deepEqual([status, paused.trigger.status, paused.trigger.version], [200, 'paused', 2]);
@@ -817,6 +817,82 @@ test('a trigger is connected once its sender signs a request, whatever it holds,
   assert.equal((await ask('maker', 'GET', '/trigger_of_nobody/connected'))[0], 404);
 });
 
+test('Notion\'s token is shown to the trigger\'s owner alone, until they have taken it there and back', async (t) => {
+  const { ask, made, shown, routines, settings } = await admin(t);
+  const post = async (address: string, body: string, headers: Record<string, string> = {}) => {
+    const { status } = await createEventIngressRoutes({
+      routines: () => routines, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }),
+    }).request(new URL(address).pathname, { method: 'POST', body, headers });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return status;
+  };
+  const token = `secret_first${'aB3'.repeat(13)}`;
+  const { id, trigger, secret } = await made({ sender: 'notion' });
+  assert.deepEqual([secret, trigger.needs, trigger.secretVersion], [undefined, 'secret', null]);
+  const asks = async (who: string) => ask(who as never, 'GET', `/${id}/connected`);
+  assert.deepEqual((await asks('maker'))[1], { connected: false, offer: null });
+  assert.equal(await post(trigger.address, JSON.stringify({ verification_token: token })), 200);
+  assert.deepEqual((await asks('maker'))[1], { connected: false, offer: token });
+  for (const who of ['admin', 'stranger']) {
+    const [status, body] = await asks(who);
+    assert.deepEqual([status, JSON.stringify(body).includes(token)], [403, false], who);
+  }
+  for (const who of ['maker', 'admin'] as const) assert.ok(!JSON.stringify(await shown(who)).includes(token), 'the list says nothing of it');
+  const stranger = token.replace('first', 'other');
+  assert.equal(await post(trigger.address, JSON.stringify({ verification_token: stranger })), 200);
+  assert.equal((await asks('maker'))[1].offer, token, 'a page that is opened again shows the one that its owner took to Notion');
+  const refuse = (who: string, offer: string) => ask(who as never, 'POST', `/${id}/offer`, { offer });
+  for (const who of ['admin', 'stranger']) assert.equal((await refuse(who, token))[0], 403, who);
+  assert.deepEqual([(await refuse('maker', stranger))[0], (await asks('maker'))[1].offer], [200, token], 'only the one it names');
+  assert.deepEqual([(await refuse('maker', token))[0], (await asks('maker'))[1].offer], [200, null]);
+  await post(trigger.address, JSON.stringify({ verification_token: stranger }));
+  await refuse('maker', token);
+  assert.equal((await asks('maker'))[1].offer, stranger, 'a late repeat throws no other away');
+  await refuse('maker', stranger);
+  const save = (who: string, body: object) => ask(who as never, 'POST', `/${id}/secret`, body);
+  // A page that stopped looking still shows the stranger's, while Notion verified what came after it was refused.
+  assert.deepEqual([(await save('maker', { secret: stranger, expectedSecretVersion: null }))[1].error, (await routines.getEventSource(id))!.secretRevision], ['offer_changed', null]);
+  await post(trigger.address, JSON.stringify({ verification_token: token }));
+  assert.equal((await save('maker', { secret: stranger, expectedSecretVersion: null }))[1].error, 'offer_changed');
+  assert.deepEqual([(await asks('maker'))[1].offer, (await routines.getEventSource(id))!.secretRevision], [token, null]);
+  assert.deepEqual((await save('admin', { secret: token, expectedSecretVersion: null }))[1].error, 'not_the_owner');
+  assert.deepEqual((await save('maker', { expectedSecretVersion: null }))[1].error, 'secret_not_usable', 'it takes what the page showed, and nothing by itself');
+  assert.deepEqual((await save('maker', { secret: 'https://evil.example/open_this_page', expectedSecretVersion: null }))[1].error, 'secret_not_usable');
+
+  const [status, saved] = await save('maker', { secret: token, expectedSecretVersion: null });
+  assert.deepEqual([status, saved.secret, saved.trigger.needs], [200, undefined, null]);
+  assert.deepEqual((await asks('maker'))[1], { connected: false }, 'it is not shown again');
+  assert.equal(await post(trigger.address, JSON.stringify({ verification_token: token.replace('first', 'other') })), 200);
+  assert.deepEqual((await asks('maker'))[1], { connected: false }, 'and no other takes its place');
+  const event = JSON.stringify({ id: 'e1', type: 'page.created', timestamp: new Date().toISOString() });
+  const signed = (key: string) => ({ 'x-notion-signature': `sha256=${createHmac('sha256', key).update(event).digest('hex')}` });
+  assert.deepEqual([await post(trigger.address, event, signed(token.replace('first', 'other'))), await post(trigger.address, event, signed(token))], [401, 200]);
+  assert.deepEqual((await asks('maker'))[1], { connected: true });
+  for (const expectedSecretVersion of [saved.trigger.secretVersion, null]) {
+    assert.deepEqual((await save('maker', { secret: token.replace('first', 'other'), expectedSecretVersion }))[1].error, 'already_verified');
+  }
+  assert.equal(await post(trigger.address, event, signed(token)), 200, 'it still takes what Notion signs');
+});
+
+test('of two pages that say Notion verified it at once, one is told that it was done already', async (t) => {
+  const { ask, made, routines, settings } = await admin(t);
+  const { id, trigger } = await made({ sender: 'notion' });
+  const token = 'secret_the-one-that-came';
+  await createEventIngressRoutes({ routines: () => routines, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) })
+    .request(new URL(trigger.address).pathname, { method: 'POST', body: JSON.stringify({ verification_token: token }) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Both read the trigger before either of them saves.
+  let waiting = 0; let go: () => void; const both = new Promise<void>((resolve) => { go = resolve; });
+  const together = new Proxy(routines, { get(store, name) {
+    const own = Reflect.get(store, name);
+    if (name !== 'saveEventSecret') return typeof own === 'function' ? own.bind(store) : own;
+    return async (input: never) => { waiting += 1; if (waiting === 2) go(); await both; return store.saveEventSecret(input); };
+  } });
+  const save = () => ask('maker', 'POST', `/${id}/secret`, { secret: token, expectedSecretVersion: null }, { stores: { routines: together } } as never);
+  const answers = await Promise.all([save(), save()]);
+  assert.deepEqual(answers.map(([status]) => status).sort(), [200, 409]);
+});
+
 test('the note that a sender got through holds up no answer, loses no event and never undoes a newer secret', async (t) => {
   const { made, ask, routines, settings } = await admin(t);
   const waited: Promise<unknown>[] = [];
@@ -907,7 +983,8 @@ test('Chickpea makes a secret for exactly the senders whose steps say to paste o
       assert.ok(secret.length >= 24 && secret.length <= 100, sender);
     }
     const [status] = await ask('maker', 'POST', `/${id}/secret`, { secret: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', expectedSecretVersion: trigger.secretVersion });
-    assert.equal(status, issued ? 400 : 200, `${sender}: a secret is pasted only where the sender makes it`);
+    // Notion's is taken only once it has come to the address.
+    assert.equal(status, issued ? 400 : offersSecret(sender) ? 409 : 200, `${sender}: a secret is pasted only where the sender makes it`);
     // A Channel holds only so many.
     await ask('maker', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 1 });
   }

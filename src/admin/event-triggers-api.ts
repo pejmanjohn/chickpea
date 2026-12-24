@@ -14,7 +14,7 @@ import * as v from 'valibot';
 
 import { AuthorizationError, requireAgentEdit } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
-import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { ModelResolutionError, UnknownAgentError } from '../config/errors.ts';
 import { RuntimeModelReadinessError } from '../config/installation-model-access.ts';
@@ -27,7 +27,7 @@ import type { AgentScheduleReference, CustomAgentConfig } from '../config/types.
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
 import { MAX_EVENT_REQUEST_BYTES } from '../events/answers.ts';
 import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
-import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
+import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, offersSecret, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import type { TestRunStore } from '../management/test-run-types.ts';
 import {
@@ -48,7 +48,7 @@ import type { SlackChannel, SlackTransport } from '../slack/transport/types.ts';
 import { readIdempotencyKey, readJson, safeMutationRequest } from './api-support.ts';
 import type { EventPreviewSeams } from './event-preview.ts';
 
-export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'connected' | 'edit' | 'control' | 'secret';
+export type EventTriggerRoute = 'list' | 'create' | 'check' | 'preview' | 'previewed' | 'connected' | 'edit' | 'control' | 'secret' | 'refuse';
 
 const READS: ReadonlySet<EventTriggerRoute> = new Set(['list', 'previewed', 'connected']);
 
@@ -119,6 +119,7 @@ const createSchema = v.strictObject({
 const editSchema = v.strictObject({ ...editable, expectedVersion: savedVersion });
 const controlSchema = v.strictObject({ action: v.picklist(['pause', 'resume', 'delete']), expectedVersion: savedVersion });
 const secretSchema = v.strictObject({ secret: v.optional(secret), expectedSecretVersion: v.nullable(id) });
+const refuseSchema = v.strictObject({ offer: secret });
 /** A filter as it stands in the form, saved or not, and an event to hold against it. */
 const checked = {
   sender: v.picklist(EVENT_SCHEMES), filter: editable.filter, groupBy: editable.groupBy,
@@ -147,6 +148,8 @@ const REFUSALS: Readonly<Record<string, string>> = {
   sample_empty: 'There\'s no event in that which could start a trigger.',
   sample_time_missing: 'Linear puts a webhookTimestamp in every event. Without one, Chickpea would refuse it.',
   sample_too_large: 'That event is over 256 KB, so Chickpea would refuse it.',
+  already_verified: 'This address is verified already. For another subscription, make another trigger.',
+  offer_changed: 'This page showed an old token. Make sure the sender took the one shown now.',
   secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
   not_the_owner: 'Only the person this trigger runs as can change it.',
   trigger_needs_attention: 'Fix what this trigger needs before resuming it.',
@@ -199,6 +202,7 @@ export async function handleEventTriggerRoute(c: Context, host: EventTriggerRout
       case 'edit': return await edit(c, request, await find(c, request));
       case 'control': return await control(c, request, await find(c, request));
       case 'secret': return await replaceSecret(c, request, await find(c, request));
+      case 'refuse': return await refuseOffer(c, request, await find(c, request));
     }
   } catch (error) {
     if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -268,14 +272,18 @@ async function create(c: Context, request: Request): Promise<Response> {
 /**
  * Asked every few seconds by the page of whoever is setting the trigger up, so it reads two rows and asks Slack
  * nothing. It says less than the list says to an editor outside the Channel, who sees when the trigger last ran.
+ * `offer` is what the sender wants its events checked with, for the owner to take there. It is only for their eyes.
  */
-async function connected(c: Context, { config, routines }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
+async function connected(c: Context, { config, routines, settings }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
   const triggerId = c.req.param('triggerId')!;
   const [reference, source] = isEventTriggerId(triggerId)
     ? await Promise.all([config.getAgentScheduleReference(triggerId), routines.getEventSource(triggerId)]) : [];
   if (!source || !reference || reference.agentId !== agent.id) throw new Refusal(404, 'not_found');
   if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
-  return c.json({ connected: source.heard === true });
+  const offer = source.secretRevision || !offersSecret(source.scheme) ? undefined
+    : await settings.getSetting(eventSourceOfferKey(triggerId)) ?? null;
+  c.header('Cache-Control', 'no-store');
+  return c.json({ connected: source.heard === true, ...(offer === undefined ? {} : { offer }) });
 }
 
 /** What the endpoint would make of an event. It keeps nothing and starts nothing. */
@@ -380,13 +388,29 @@ async function replaceSecret(c: Context, request: Request, trigger: Trigger): Pr
   const channel = await requireOwner(request, trigger);
   const source = await request.routines.getEventSource(trigger.routine.id);
   if (!source) throw new Refusal(404, 'not_found');
+  // Its sender verifies an address once. The store keeps the first secret only, whoever else asks meanwhile.
+  if (offersSecret(source.scheme) && (source.secretRevision || body.expectedSecretVersion !== null)) throw new Refusal(409, 'already_verified');
   const issued = ISSUED_SECRETS[source.scheme]?.();
   if (issued && body.secret) throw new Refusal(400, 'invalid_request');
   const next = issued ?? body.secret;
   if (!next || !usableSecret(source.scheme, next)) throw new Refusal(400, 'secret_not_usable');
+  // A page that stopped looking may still show one that was refused since, which somebody else had sent.
+  if (offersSecret(source.scheme) && next !== await request.settings.getSetting(eventSourceOfferKey(trigger.routine.id))) throw new Refusal(409, 'offer_changed');
   // It names the secret it replaces, so a repeat of the request replaces nothing.
   if (!await keepSecret(request, trigger.routine.id, next, body.expectedSecretVersion)) throw new Refusal(409, 'secret_changed');
   return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) });
+}
+
+/**
+ * The sender did not take back what was offered, so somebody else had sent it. The next one offered is kept. It names
+ * the one it is about, so a repeat of the request throws no other away.
+ */
+async function refuseOffer(c: Context, request: Request, trigger: Trigger): Promise<Response> {
+  const { offer } = await readBody(c, refuseSchema);
+  await requireOwner(request, trigger);
+  const key = eventSourceOfferKey(trigger.routine.id);
+  if (await request.settings.getSetting(key) === offer) await request.settings.deleteSetting(key);
+  return c.json({ refused: true });
 }
 
 /** False when the secret is no longer the one it replaces. */

@@ -183,7 +183,8 @@ of who made it and of their request's random key. It is hard to guess, but the
 signature is what grants access.
 
 1. Check the method, the ID's shape, and that some sender's signature header is
-   there. A request without one is not read, and costs the store nothing.
+   there. A request without one is read only as far as an offer of a secret goes, a
+   kilobyte, and costs the store nothing unless it is one (below).
 2. Read at most 256 KiB, else `413`.
 3. Read the source, its secret, and whether the installation is closed for the
    repair of its Slack app. A closed one answers as an unknown address does. The
@@ -252,12 +253,45 @@ relabel it past a type filter, so a filter that must hold belongs on a field.
 | Standard Webhooks, GitHub, Jira, PostHog, Klaviyo | Chickpea, shown once |
 | Datadog, Amplitude, Salesforce, HubSpot | Chickpea, shown once, as a password |
 | Stripe, Sentry, Linear, Zendesk, PagerDuty, Granola, Attio, Customer.io | The provider, pasted in Admin |
+| Notion | The provider, which posts it to the address, and the owner takes it back there |
 
 A custom sender uses Standard Webhooks, which signs an ID and a time. A bare
 HMAC over the body has neither, so two equal events would look like one.
 PostHog and Granola use it too, and have rows of their own because each names its
-events in its own way. Notion sends its secret to the address in a request that nothing
-signs, so it comes later.
+events in its own way.
+
+Notion makes a token, posts it to the address once, and signs with it after somebody has
+pasted it back in Notion. Nothing vouches for that first post: whoever knows the address
+can send one, and any editor of the Agent can work the address out. So what comes is an
+offer and not a secret:
+
+- it is kept apart from the secret, under a key of its own, `event_source.<id>.offer`,
+  encrypted like it. Nothing is ever checked against it;
+- the first one stays until the trigger's owner says that Notion refused it, and then the
+  next is kept. If a later one took its place, the owner could take Notion's token there,
+  open the page again, and say yes to a stranger's that had come meanwhile. A stranger who
+  is first, again and again, can keep somebody from finishing the setup, and no more;
+- it is kept only for a trigger of a sender that works this way, and only until that
+  trigger has a secret. Pausing the trigger does not open it again, or any editor could
+  change who may send to it. To verify a new subscription, make a new trigger;
+- it becomes the secret when the trigger's owner says that Notion took it. The page sends
+  back the very token that it showed, and only the one that is kept now is taken: a page
+  left open could still show one that was refused since. Notion refuses a stranger's token, so only an
+  owner who says yes all the same gives a stranger the trigger;
+- it is letters, digits, `-` and `_`, so that text from a stranger, shown to the owner,
+  is no link and no message;
+- it is known by its body alone, which holds the token and nothing else. Nobody says
+  whether Notion signs this post, and what it is signed with proves nothing yet;
+- whoever sends one gets the same `200` at once, before anything is looked up, whatever is
+  at the address and whatever becomes of it.
+
+Notion signs each event's ID and time, and also which try it is, so the ID is the key. It
+tries for a day. An event more than six days old is refused, as Jira's is.
+
+Admin suggests no task about comments, because a comment's event holds no text and the
+Notion connection cannot read comments. Nor does it suggest one for pages that are done:
+an event says that some property changed and not which by name, and a run is not told what
+the last one posted, so a page that is done would be announced at every later change.
 
 Datadog, Amplitude and Salesforce cannot sign, and HubSpot's workflows sign only for an
 app that somebody has built. They can send a header, so they send a password there: in
@@ -293,9 +327,10 @@ can be hundreds of fields, and most would be cut before the Agent reads them.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as
-plain text, so `event_source.<id>.secret` is named there. A test reads every
-table and finds no secret. The state store deletes it in the transaction that
-deletes the trigger, or the Agent that owns it.
+plain text, so `event_source.<id>.secret` and `.offer` are named there. A test reads every
+table and finds no secret. The state store deletes both in the transaction that
+deletes the trigger, or the Agent that owns it, and the offer in the one that saves
+the secret.
 
 In front of this, a standalone owner's firewall and the Cloud host each limit
 requests, body size and upload time for `/webhooks/*`. Core does not.
@@ -368,11 +403,12 @@ The host does what Core cannot do for one installation alone:
 
 - make Core's first checks before it looks for the installation
   (`openEventRequest` in `src/events/answers.ts`). Otherwise a request that is
-  too large would be told so only where the installation exists;
+  too large would be told so only where the installation exists. They also say what to
+  answer where nothing takes the request, because an offer of a secret is never refused;
 - find the installation that the address names, and hand Core its environment
   and the body as it came. An ID that the host does not know never reaches a
   store, because naming one makes it;
-- answer for one that is unknown, suspended or ended with Core's own refusal,
+- answer for one that is unknown, suspended or ended with that answer of Core's,
   and with `503` and `Retry-After: 30` when it cannot tell. Status, headers and
   body then say nothing about which installations exist. The time an answer
   takes still can, and the ID is already public in every Agent's avatar address;
@@ -432,7 +468,7 @@ waits for the sender's first signed request and says when it came. That proves t
 connection and no more: it does not promise a post, and it says so when the trigger is
 paused or needs attention. After a while it stops looking and offers to look again.
 
-Attio and Granola send only IDs, so the Agent has to read the rest through a
+Attio, Granola and Notion send only IDs, so the Agent has to read the rest through a
 connection. The page that asks for the task asks for that connection too, beside it
 and not among the options. If there is one, it is ticked already, in sight. If there
 are two, the person says which. If there is none, the page says to add one first. The
@@ -520,6 +556,7 @@ of it.
 | E11 | Seven more senders: Jira, PagerDuty, PostHog, Granola, Attio, Customer.io and Klaviyo. | T3 |
 | E12 | Senders that can only repeat a password: Datadog, Amplitude and Salesforce. | T3 |
 | E13 | HubSpot, by a password from a workflow. | T3 |
+| E14 | Notion, whose secret comes to the address and is taken back by its owner. | T3 |
 
 E9 follows E8, because it is a practice run. Those need a deployment that serves
 many installations, whose state store erases each one, and until E8 no such
@@ -539,4 +576,5 @@ anyone sees. The strict creation data covers a deployment that skips a release.
 | A restore to an earlier point brings back events that have run since, and forgets the keys of later ones | Nothing. Events of the last 24 hours can post a second time. |
 | Signed text that a stranger wrote, such as an issue title, instructs the Agent | The payload is never the task. Rule 2 keeps the owner's Slack, memory, code and logins out of the run, so there is little to leak. Delivery goes to the saved channel only. What remains is what the trigger's own connections can read and write, and the owner picks them. |
 | A burst starves schedules, drains a shared subscription or floods a channel | Separate budgets, schedules first, one run per correlation key, and a daily limit after which events wait. |
+| A stranger offers a secret of their own in place of Notion's | It opens nothing until the owner says that Notion took it, and Notion takes only its own. |
 | The public endpoint is used to probe, replay or load a tenant's store | Size and shape are checked before any read, both failures look the same, IDs are random, and a replay meets the unique index. |

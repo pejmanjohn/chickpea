@@ -298,7 +298,7 @@ test('another app, or another thing that happens, leaves behind what was said ab
 
 test('each thing that can happen takes its own example, as the server reads both', async () => {
   const { click, type, calls, html, senders, happens, answers } = await tab([], { preview: true,
-    connections: ['granola', 'attio'].map((service) => ({ id: `connection_${service}`, label: service, personal: false, service })) });
+    connections: ['granola', 'attio', 'notion'].map((service) => ({ id: `connection_${service}`, label: service, personal: false, service })) });
   await click('trigger-new');
   for (const sender of EVENT_SCHEMES) {
     if (sender !== EVENT_SCHEMES[0]) await click('trigger-step', { 'data-step': 'app' });
@@ -1005,6 +1005,128 @@ test('someone who unsubscribes is noticed whether a message led them to it or no
   };
   assert.deepEqual(['customer', 'email', 'sms', 'in_app'].map((object) => takes(object, 'unsubscribed')), [true, true, true, true]);
   assert.deepEqual([takes('customer', 'subscribed'), takes('email', 'bounced')], [false, false]);
+});
+
+test('Notion\'s token is taken there and back: one that it refuses is thrown away, and the next is shown', async () => {
+  const { senders, make, type, answers, click, html, pass, calls, polled, later, focused, refuse, settle } = await tab([], { connections: [{ id: 'connection_n', label: 'Notion', personal: true, service: 'notion' }] });
+  await make('notion', 'page_created');
+  type('trigger-channel', 'C_OPEN');
+  const waiting = { ...TRIGGER, sender: 'notion', status: 'needs_attention', needs: 'secret', secretVersion: null, connected: false, filter: { types: ['page.created'], conditions: [] } };
+  answers.push({ trigger: waiting });
+  await click('trigger-form-save');
+  assert.deepEqual(calls.at(-1)!.body.connectionAccountIds, ['connection_n'], 'it sends only IDs');
+  const shown = () => /id="trigger-offer"[^>]*value="([^"]*)"/.exec(html())?.[1];
+  const button = () => /<button[^>]*id="trigger-secret-save"[^>]*>/.exec(html())?.[0];
+  assert.match(html(), /Waiting for Notion's token\u2026/);
+  assert.equal(shown(), undefined);
+  assert.match(button()!, / disabled/, 'nothing to say yes to yet');
+  const before = calls.length;
+  await click('trigger-secret-save');
+  assert.equal(calls.length, before);
+
+  answers.push({ connected: false, offer: null }, { connected: false, offer: 'secret_first' });
+  await pass(); assert.equal(shown(), undefined);
+  await pass(); assert.equal(shown(), 'secret_first');
+  assert.match(html(), /then <b>Resend token<\/b> there[\s\S]*Notion can't start Scout until it has verified this\./);
+  assert.doesNotMatch(button()!, / disabled/);
+  answers.push({ refused: true });
+  const [stale] = later.splice(0);
+  await click('trigger-offer-refuse');
+  assert.deepEqual([calls.at(-1)!.path, calls.at(-1)!.body], ['/admin/api/agents/agent_a/triggers/trigger_1/offer', { offer: 'secret_first' }]);
+  assert.equal(shown(), undefined);
+  assert.equal(focused.at(-1), 'trigger-page');
+  assert.match(html(), /Waiting for Notion's token/);
+  const looked = polled.length;
+  stale!(); await settle();
+  assert.equal(polled.length, looked, 'what was asked before says nothing of what is there now');
+  answers.push({ connected: false, offer: 'secret_"><b>second' });
+  await pass();
+  assert.equal(shown(), 'secret_&#34;&#62;&#60;b&#62;second');
+  assert.doesNotMatch(html(), /<b>second/);
+  refuse('Slack did not answer.');
+  await click('trigger-offer-refuse');
+  assert.match(html(), /Slack did not answer\./);
+  assert.equal(shown(), 'secret_&#34;&#62;&#60;b&#62;second', 'one that could not be thrown away stays');
+
+  answers.push({ trigger: { ...waiting, status: 'active', needs: null, secretVersion: 'cs_1' } });
+  await click('trigger-secret-save');
+  assert.deepEqual(calls.at(-1)!.body, { expectedSecretVersion: null, secret: 'secret_"><b>second' }, 'the very one that was shown');
+  assert.match(html(), /Notion has verified this trigger's address\.[\s\S]*Waiting for Notion's first message/);
+  assert.doesNotMatch(html(), /<ol class="trigger-steps">/, 'the steps are of no more use');
+  assert.equal(shown(), undefined);
+  assert.equal(button(), undefined);
+  const asked = polled.length;
+  answers.push({ connected: true });
+  for (let i = 0; i < 3 && later.length; i += 1) await pass();
+  assert.ok(polled.length > asked);
+  assert.match(html(), /Notion is connected\. From now on, Scout starts when a page is created\./);
+  assert.ok(!/comment/.test(JSON.stringify(senders.notion!.happens)), 'its connection cannot read comments');
+});
+
+test('a trigger that Notion has not verified says so in the list, and picks up where it was left', async () => {
+  const waiting = { ...TRIGGER, sender: 'notion', status: 'needs_attention', needs: 'secret', secretVersion: null, connected: false, filter: { types: ['page.created'], conditions: [] } };
+  const { html, click, answers, pass } = await tab([waiting]);
+  assert.match(html(), /It takes no events until Notion has verified it\. Open Set up\./);
+  answers.push({ connected: false, offer: 'secret_kept' });
+  await click('trigger-setup', { 'data-trigger-id': 'trigger_1' });
+  await pass();
+  assert.match(html(), /value="secret_kept"/);
+});
+
+test('a page that shows Notion\'s token learns what another page did with it, and can look again', async () => {
+  const waiting = { ...TRIGGER, sender: 'notion', status: 'needs_attention', needs: 'secret', secretVersion: null, connected: false, filter: { types: ['page.created'], conditions: [] } };
+  const verified = { ...waiting, status: 'active', needs: null, secretVersion: 'cs_1' };
+  const hello = (html: string) => /class="trigger-hello[^>]*>([^<]*)</.exec(html)?.[1];
+  const open = async () => {
+    const kit = await tab([waiting]);
+    kit.answers.push({ connected: false, offer: 'secret_kept' });
+    await kit.click('trigger-setup', { 'data-trigger-id': 'trigger_1' });
+    await kit.pass();
+    assert.match(kit.html(), /value="secret_kept"/);
+    return kit;
+  };
+  const other = await open();
+  other.answers.push(new Error('no answer'));
+  await other.pass();
+  assert.match(other.html(), /value="secret_kept"/, 'an answer that did not come says nothing');
+  other.server.triggers = [verified];
+  other.answers.push({ connected: false });
+  await other.pass(); await other.settle();
+  assert.match(other.html(), /Notion has verified this trigger's address/);
+  assert.doesNotMatch(other.html(), /secret_kept|trigger-secret-save/);
+  other.answers.push({ connected: true });
+  await other.pass();
+  assert.match(hello(other.html())!, /^Notion is connected\./);
+
+  const late = await open();
+  late.server.triggers = [verified];
+  late.refuse('This address is verified already.', 'already_verified');
+  await late.click('trigger-secret-save'); await late.settle();
+  assert.match(late.html(), /Notion has verified this trigger's address/);
+  assert.doesNotMatch(late.html(), /secret_kept|verified already/);
+
+  const old = await open();
+  old.refuse('This page showed an old token.', 'offer_changed');
+  await old.click('trigger-secret-save');
+  assert.match(old.html(), /This page showed an old token\./);
+  assert.doesNotMatch(old.html(), /secret_kept/);
+  old.answers.push({ connected: false, offer: 'secret_now' });
+  await old.pass();
+  assert.match(old.html(), /value="secret_now"/);
+
+  // Somebody with the same trigger open said there that Notion refused it.
+  const elsewhere = await open();
+  elsewhere.answers.push({ connected: false, offer: null });
+  await elsewhere.pass();
+  assert.doesNotMatch(elsewhere.html(), /secret_kept/);
+  assert.match(hello(elsewhere.html())!, /^Waiting for Notion's token/);
+  for (let i = 0; i < 205; i += 1) { elsewhere.answers.push({ connected: false, offer: null }); await elsewhere.pass(); }
+  assert.match(hello(elsewhere.html())!, /this page has stopped looking\.$/);
+  elsewhere.answers.length = 0;
+  await elsewhere.click('trigger-watch');
+  elsewhere.answers.push({ connected: false, offer: 'secret_late' });
+  await elsewhere.pass();
+  assert.match(elsewhere.html(), /value="secret_late"/);
 });
 
 test('an app that cannot sign is given a password in the form it takes, and its owner is told what that means', async () => {

@@ -2,7 +2,7 @@ import { readConnectionInTransaction } from '../config/workspace-connection-reco
 import { matchesConnection, routingEnv, workspaceVendor } from '../config/model-routing.ts';
 import { engineEnv } from '../config/installation-admission.ts';
 import { IdentityStoreLogic } from '../identity/store.ts';
-import { SettingsStoreLogic } from '../config/settings-store.ts';
+import { type EncryptedCredentialWrite, SettingsStoreLogic } from '../config/settings-store.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { AuditStoreLogic } from '../audit/store.ts';
 import { parseSlackArtifactReceipts } from '../slack/artifact-receipts.ts';
@@ -37,7 +37,7 @@ import type {
   ReleaseRecipeRoutinesInput,
   SaveRecipeRoutineInactiveInput,
 } from './recipe-types.ts';
-import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { connectionSecretCredentialKey, eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import type { EnqueueEventOutcome, EnqueueRoutineEventInput, EventClaim, KeptEventSource, RoutineEventContent, RoutineEventSourceInput, SaveEventSecretInput } from './event-types.ts';
 import type {
   ListRoutineReportDateDeliveriesInput,
@@ -3539,6 +3539,10 @@ export class RoutineStoreLogic {
     return (await import('./event-store.ts')).saveEventSecret(this, input);
   }
 
+  async keepEventOffer(routineId: string, offer: EncryptedCredentialWrite): Promise<boolean> {
+    return (await import('./event-store.ts')).keepEventOffer(this, routineId, offer);
+  }
+
   async noteEventSourceHeard(routineId: string, secretRevision: string): Promise<void> {
     (await import('./event-store.ts')).noteEventSourceHeard(this, routineId, secretRevision);
   }
@@ -3575,8 +3579,8 @@ export class RoutineStoreLogic {
     if (current.triggerKind === 'event') {
       // Opening the settings store makes its tables where this database has none yet.
       new SettingsStoreLogic(this.db);
-      this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key = ?',
-        connectionSecretCredentialKey(eventSourceSecretKey(current.id)));
+      this.db.run('DELETE FROM app_encrypted_credential_revisions WHERE credential_key IN (?, ?)',
+        ...[eventSourceSecretKey, eventSourceOfferKey].map((keyOf) => connectionSecretCredentialKey(keyOf(current.id))));
       this.db.run('DELETE FROM routine_event_sources WHERE routine_id = ?', current.id);
       dropWaitingEvents(this.db, current.id);
     }

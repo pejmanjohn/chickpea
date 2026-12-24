@@ -9,7 +9,9 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { correlationHash, eventFilterSchema, matchesEventFilter, type EventFilter } from '../src/events/filter.ts';
-import { EVENT_AGE_LIMIT_MS, EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, PASSWORD_HEADER, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
+import {
+  EVENT_AGE_LIMIT_MS, EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, offeredSecret, offersSecret, PASSWORD_HEADER, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme,
+} from '../src/events/schemes.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -82,6 +84,8 @@ const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; bo
   amplitude: { type: 'purchase', body: '{"uuid":"u1","event_type":"purchase"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
   salesforce: { type: 'opportunity.won', body: '{"type":"opportunity.won","id":"006"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
   hubspot: { type: 'deal.won', body: '{"event":"deal.won","id":"1"}', sign: () => ({ authorization: SECRET }) },
+  notion: { type: 'page.created', body: `{"id":"e1","type":"page.created","timestamp":"${new Date(NOW).toISOString()}","attempt_number":1,"entity":{"id":"p1","type":"page"}}`,
+    sign: (body) => ({ 'x-notion-signature': `sha256=${hmac(body)}` }) },
 };
 const PASSWORDS = ['datadog', 'amplitude', 'salesforce', 'hubspot'] as const;
 const sendsPassword = (scheme: string) => (PASSWORDS as readonly string[]).includes(scheme);
@@ -384,6 +388,31 @@ test('each new sender names its events as its own settings do, and its signed ID
   assert.deepEqual(told('posthog', { event: { event: 'user signed up' } }), ['other', 'id:ho']);
   assert.deepEqual(told('posthog', { event: 'custom' }), ['other', 'id:ho']);
   assert.deepEqual(EVENT_SCHEMES.filter((scheme) => scheme !== 'standard_webhooks').sort(), Object.keys(SENT).sort());
+});
+
+test('a Notion event is known again when it is tried again, and an old one is refused', () => {
+  const told = (more: object) => {
+    const body = JSON.stringify({ ...JSON.parse(SENT.notion.body), ...more });
+    const result = read('notion', SECRET, SENT.notion.sign(body), body);
+    return result.kind === 'event' ? result.event.dedupeKey : result.kind;
+  };
+  assert.deepEqual([told({}), told({ attempt_number: 8 }), told({ id: 'e2' })], ['id:e1', 'id:e1', 'id:e2']);
+  const day = 24 * 60 * 60_000;
+  assert.deepEqual([told({ timestamp: new Date(NOW - 2 * day).toISOString() }), told({ timestamp: new Date(NOW - 7 * day).toISOString() })], ['id:e1', 'refused']);
+});
+
+test('what Notion offers as its secret is known by its body, and is nothing that says or links to anything', () => {
+  const offered = (body: unknown) => offeredSecret(new TextEncoder().encode(typeof body === 'string' ? body : JSON.stringify(body)));
+  const token = `secret_first${'aB3'.repeat(13)}`;
+  assert.equal(offered({ verification_token: token }), token);
+  assert.equal(offered(`\n{ "verification_token" : "${token}" }`), token);
+  for (const wrong of ['', 'null', '[]', 'not json', {}, { verification_token: 7 }, { verification_token: [token] }, { verification_token: '' }, { verification_token: 'secret_short' },
+    { verification_token: `${token} ` }, { verification_token: 'https://evil.example/open_this_page' }, { verification_token: 'evil.example.com' }, { verification_token: 'Press_the_button now' },
+    { verification_token: 'a'.repeat(201) }, { verification_token: token, type: 'page.created' }, { verification_token: token, event: 'deal.won', id: '1' }]) {
+    assert.equal(offered(wrong), undefined, JSON.stringify(wrong));
+  }
+  assert.deepEqual(EVENT_SCHEMES.filter(offersSecret), ['notion']);
+  assert.deepEqual([usableSecret('notion', token), usableSecret('notion', 'https://evil.example/open_this_page')], [true, false]);
 });
 
 test('a password is taken whole, in its own header, and only from a sender that cannot sign', () => {
