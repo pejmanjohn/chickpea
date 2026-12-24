@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import type { InstallationIdentity } from '../identity/installation-binding.ts';
 import type { RoutineScheduledHandler } from '../routines/scheduler-adapter.ts';
 import { InstallationContextError, scopeInstallationEnv } from './installation-scope.ts';
@@ -68,7 +69,7 @@ export function scheduledForEachInstallation(
             ))
             .catch((error: unknown) => {
               console.error('[chickpea] Scheduled duties failed for one installation:',
-                error instanceof Error ? error.message : String(error));
+                errorFacts(error));
             }));
         }
       }));

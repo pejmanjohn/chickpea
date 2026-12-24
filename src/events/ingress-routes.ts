@@ -3,6 +3,7 @@
  * Anyone may post here, so nothing is believed, kept or explained until the
  * sender's signature is right.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { type Context, Hono } from 'hono';
 
 import { eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
@@ -97,7 +98,7 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
   } catch (error) {
     // The sender may try again, so its event is not lost. That tells an address that exists from one that does
     // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.
-    console.error('[chickpea] An event could not be received', error instanceof Error ? error.name : typeof error);
+    console.error('[chickpea] An event could not be received', errorKind(error));
     return eventTryAgain('unavailable', 503);
   }
 }
@@ -113,7 +114,7 @@ async function keepOffer(env: PlatformEnv | undefined, dependencies: EventIngres
     if (!(settings instanceof ConnectionSecretSettingsStore)) throw new Error('This settings store keeps no secrets.');
     await store.keepEventOffer(triggerId, await settings.seal(eventSourceOfferKey(triggerId), offer));
   } catch (error) {
-    console.error('[chickpea] What a sender offered could not be kept', error instanceof Error ? error.name : typeof error);
+    console.error('[chickpea] What a sender offered could not be kept', errorKind(error));
   }
 }
 

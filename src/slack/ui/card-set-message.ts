@@ -9,6 +9,7 @@
  * about 4,000 characters (`msg_too_long`), and without one it rebuilds the
  * text from the blocks, as it did for the streamed answer.
  */
+import { slackCode } from '../../observability/error-facts.ts';
 import { isRecord } from '../../security/content-validation.ts';
 import type { SlackStateStore } from '../claim-store.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
@@ -159,7 +160,7 @@ export async function redrawPostSteps(input: MessageRedraw): Promise<boolean> {
     await keepCardSetCopies(input.state, surface, { ts: message.ts, blocks });
     return true;
   } catch (error) {
-    console.warn('[chickpea] post steps redraw failed', { error: slackPlatformErrorCode(error) ?? 'unknown' });
+    console.warn('[chickpea] post steps redraw failed', { error: slackCode(slackPlatformErrorCode(error)) });
     return false;
   }
 }
@@ -215,7 +216,7 @@ export async function redrawCardSet(input: MessageRedraw): Promise<boolean> {
     await keep({ ts: message.ts, ...rendered });
     return true;
   } catch (error) {
-    console.warn('[chickpea] card set redraw failed', { error: slackPlatformErrorCode(error) ?? 'unknown' });
+    console.warn('[chickpea] card set redraw failed', { error: slackCode(slackPlatformErrorCode(error)) });
     // Slack refused the edit; the message as clicked or read still holds.
     if (message && message !== surface.answerMessage) await keep(message);
     return false;

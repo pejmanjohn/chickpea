@@ -4,6 +4,7 @@
  * keyring. Never the identity store: a bad envelope here fails one Agent, and
  * never the tenant's recovery gate.
  */
+import { errorKind, slackCode } from '../../observability/error-facts.ts';
 import type { EncryptedCredentialStore } from '../../config/settings-store.ts';
 import { sha256Hex } from '../../security/digest.ts';
 import {
@@ -447,7 +448,7 @@ function logRetireFailed(step: 'rotate' | 'revoke', error: unknown): void {
     console.warn({
       event: 'chickpea.agent_app.token_retire_failed',
       step,
-      error: error instanceof SlackUnavailable ? error.reason : error instanceof Error ? error.name : 'unknown',
+      error: error instanceof SlackUnavailable ? slackCode(error.reason) : errorKind(error),
     });
   }
 }

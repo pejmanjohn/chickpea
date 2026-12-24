@@ -1,3 +1,4 @@
+import { errorKind, slackCode } from '../observability/error-facts.ts';
 import { addSettingStringSetValues, readSettingStringSet } from '../config/setting-string-set.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ResolvedSlackInstallationCredentials } from './installation-credentials.ts';
@@ -47,12 +48,12 @@ export async function withUserGroupAuthority<C, T>(input: {
   const owned = await input.call(input.owner);
   const ownerCode = input.errorCode(owned);
   if (ownerCode === undefined || !CALLER_REFUSALS.has(ownerCode)) {
-    log({ ...entry, answeredBy: 'owner', code: ownerCode ?? 'ok' }, ownerCode === undefined ? 'info' : 'warn');
+    log({ ...entry, answeredBy: 'owner', code: slackCode(ownerCode ?? 'ok') }, ownerCode === undefined ? 'info' : 'warn');
     return { outcome: owned, answeredBy: 'owner' };
   }
   if (OWNER_TOKEN_DEAD.has(ownerCode)) await input.ownerTokenDead?.();
   const outcome = await input.call(input.bot);
-  log({ ...entry, answeredBy: 'bot', code: input.errorCode(outcome) ?? 'ok', ownerCode }, 'warn');
+  log({ ...entry, answeredBy: 'bot', code: slackCode(input.errorCode(outcome) ?? 'ok'), ownerCode }, 'warn');
   return { outcome, answeredBy: 'bot' };
 }
 
@@ -86,7 +87,7 @@ export function ownerUserGroupToken(
       } catch (error) {
         console.warn(JSON.stringify({
           event: 'chickpea.slack_user_groups.dead_token_unrecorded',
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorKind(error),
         }));
       }
     },

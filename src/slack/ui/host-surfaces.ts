@@ -1,3 +1,4 @@
+import { errorKind, slackCode } from '../../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { getBrowserActionForThread } from '../../browser/actions.ts';
@@ -385,8 +386,9 @@ export async function deliverInteractiveSurfaces(input: {
     }
     const messageTs = await input.messenger.post(rendered).catch((error: unknown) => {
       // Nothing retries it, and the answer stands without it.
+      const code = slackCode(slackPlatformErrorCode(error));
       console.warn('[chickpea] an interactive card was not posted', JSON.stringify({
-        code: slackPlatformErrorCode(error) ?? (error instanceof Error ? error.name : 'unknown'),
+        code: code === 'unknown' ? errorKind(error) : code,
       }));
       return undefined;
     });

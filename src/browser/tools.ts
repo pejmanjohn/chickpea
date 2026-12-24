@@ -10,6 +10,7 @@
  * data-changing step is held as a pending action until the person replies
  * "approve" in the Slack thread, and the turn that reply starts takes it once.
  */
+import { errorFacts } from '../observability/error-facts.ts';
 import { defineTool, type FlueLogger } from '@flue/runtime';
 import * as v from 'valibot';
 
@@ -381,7 +382,7 @@ export function createBrowserTools(options: BrowserToolsOptions) {
   const redact = (text: string, budget?: RedactionBudget) => session.redact(text, budget);
   const fail = (error: unknown, tool: BrowserToolName) => {
     const message = browserErrorMessage(error, redact);
-    options.log?.warn(`${tool} failed`, { error: message });
+    options.log?.warn(`${tool} failed`, { error: errorFacts(error) });
     return { output: { error: message } };
   };
   const refuse = (error: string) => ({ output: { error } });

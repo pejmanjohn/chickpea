@@ -153,7 +153,7 @@ export async function hydrateSlackContextViaWebClient(
     });
   } catch (error) {
     return currentMessageOnlyContext(turn, [
-      `slack_context.${turn.contextMode}:${sanitizeError(error)}`,
+      `slack_context.${turn.contextMode}:${contextReadDegradation(error)}`,
     ]);
   }
 }
@@ -857,7 +857,7 @@ export function renderSlackSelfMention(text: string, botUserId: string): string 
   return text.split(SLACK_SELF_MENTION_PLACEHOLDER).join(`<@${botUserId}>`);
 }
 
-function sanitizeError(error: unknown): string {
+function contextReadDegradation(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 120);
 }

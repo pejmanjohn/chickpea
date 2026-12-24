@@ -17,6 +17,7 @@
  * pays for is also admitted against the installation's credits before each
  * request and charged once when it finishes (see platform-funding.ts).
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import {
@@ -741,7 +742,7 @@ type PayloadSharer = (
 function lazySharing(load: () => Promise<PayloadSharer>): NonNullable<PayloadMode['sharePrefix']> {
   return async (payload, request) => {
     const share = await load().catch((error: unknown) => {
-      console.warn('[chickpea] shared prompt prefix unavailable', { error: error instanceof Error ? error.name : 'unknown' });
+      console.warn('[chickpea] shared prompt prefix unavailable', { error: errorKind(error) });
       return undefined;
     });
     return share ? share(payload, request) : { payload, sharedPrefix: null };
@@ -1186,15 +1187,6 @@ function logSettleFailure(step: 'record' | 'charge', request: SentRequest, error
     requestId: request.requestId,
     error: errorKind(error),
   });
-}
-
-function errorKind(error: unknown): string {
-  if (error && typeof error === 'object') {
-    const { code, name } = error as { code?: unknown; name?: unknown };
-    if (typeof code === 'string') return code;
-    if (typeof name === 'string') return name;
-  }
-  return typeof error;
 }
 
 function failStream(target: AssistantMessageEventStream, model: Model<Api>, error: unknown) {

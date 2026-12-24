@@ -1,3 +1,4 @@
+import { slackCode } from '../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { BOARD_ANSWER_ACTION_ID, BOARD_ANSWER_VALUE_PATTERN, BOARD_BLOCK_ID_PREFIX } from '../board/slack-marker.ts';
@@ -228,7 +229,7 @@ async function deliver(
     const at = now();
     // Slack's Retry-After may not be whole milliseconds; the store takes whole ones.
     const delay = Math.max(Math.ceil(failure.retryAfterMs ?? 0), Math.min(RETRY_BASE_MS * 2 ** row.attempts, RETRY_MAX_MS));
-    console.warn('[chickpea] Work Board post not delivered', { kind: row.kind, code: failure.code, terminal });
+    console.warn('[chickpea] Work Board post not delivered', { kind: row.kind, code: slackCode(failure.code), terminal });
     if (row.kind === 'ask_post' && terminal) {
       // Nobody can answer a question Slack never showed: the task goes back to its holder, and its card redraws.
       await deps.store.failAskPost({ outboxId: row.id, at, failureCode: FAILURE_CODE.test(failure.code) ? failure.code : 'delivery_failed' });

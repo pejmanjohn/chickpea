@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import {
   AgentInstanceNotFoundError,
   AgentRunError,
@@ -597,7 +598,7 @@ function workspaceTaskWaits(options: WorkspaceTaskToolOptions) {
         settledAt: now(),
       });
     } catch (error) {
-      console.warn(`[chickpea] coding worker usage write failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      console.warn(`[chickpea] coding worker usage write failed: ${errorKind(error)}`);
     }
   };
 
@@ -921,7 +922,7 @@ function createMilestoneRecorder(
     try {
       recorder.write({ schemaVersion: 1, toolCallId, milestone, state, ...detail });
     } catch (error) {
-      console.warn(`[chickpea] workspace milestone write failed: ${error instanceof Error ? error.name : 'unknown'}`);
+      console.warn(`[chickpea] workspace milestone write failed: ${errorKind(error)}`);
     }
   };
   const recorder = {

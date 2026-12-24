@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from './observability/error-facts.ts';
 import type { AdmissionStatusMark } from './slack/admission-mark.ts';
 import type { AdmissionTimes } from './observability/handoff-timing.ts';
 import type { ModelConnection, Vendor } from './config/model-routing.ts';
@@ -248,7 +249,6 @@ import {
 import {
   repairSlackInteractionProgress,
   runTurn,
-  sanitizeError,
   startEarlyJudgment,
 } from './slack/run-turn.ts';
 import {
@@ -290,6 +290,7 @@ import { wakeSlackAgentObject } from './agents/turn-input.ts';
 import { localSlackPresentationStatePort } from './slack/presentation-state-port.ts';
 import {
   drainSlackPresentationRepairs,
+  slackPresentationRepairFailureCode,
   type SlackPresentationRepairDrainResult,
 } from './slack/presentation-repair.ts';
 import {
@@ -1073,7 +1074,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     } catch (error) {
       console.error('[chickpea] Workspace management state RPC failed', JSON.stringify({
         tool: request.name,
-        errorName: error instanceof Error ? error.name : typeof error,
+        errorName: errorKind(error),
       }));
       return workspaceManagementRpcFailure();
     }
@@ -1199,7 +1200,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return stores;
     } catch (err) {
       this.initError = err instanceof Error ? err.message : String(err);
-      console.error('[chickpea] TagStateStore init failed:', this.initError);
+      console.error('[chickpea] TagStateStore init failed:', errorFacts(err));
       return undefined;
     }
   }
@@ -1213,7 +1214,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       },
       // A board write through this store's own ports went through: a failed arm leaves it for the next write or alarm.
       afterBoardWrite: () => stores.board().then((board) => this.armBoardDrain(board)).catch((error: unknown) => {
-        console.warn('[chickpea] Work Board alarm was not armed', error instanceof Error ? error.name : typeof error);
+        console.warn('[chickpea] Work Board alarm was not armed', errorKind(error));
       }),
     });
     return stores;
@@ -2073,7 +2074,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       return { ok: true, value: await work() };
     } catch (error) {
       console.error('[chickpea] test run state RPC failed', JSON.stringify({
-        errorName: error instanceof Error ? error.name : typeof error,
+        errorName: errorKind(error),
       }));
       return { ok: false, error: { code: 'internal', message: 'The test run could not be reached.' } };
     }
@@ -2401,7 +2402,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     try {
       board = await loader.value();
     } catch (error) {
-      console.error('[chickpea] Work Board store failed to load', error instanceof Error ? error.name : typeof error);
+      console.error('[chickpea] Work Board store failed to load', errorKind(error));
       return { ok: false, error: { code: 'internal', message: 'The work board could not load.' } };
     }
     const result = this.call(() => board.execute(request));
@@ -3173,7 +3174,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       try {
         (await stores.board()).purgeExpiredBodies(retentionStartedAt, resolveRunBodyRetentionDays(runBodyRetentionEnv(this.env)));
       } catch (error) {
-        console.warn('[chickpea] Work Board retention sweep failed', error instanceof Error ? error.name : typeof error);
+        console.warn('[chickpea] Work Board retention sweep failed', errorKind(error));
       }
       this.lastRetentionSweepAt = retentionStartedAt;
       // A move to or from an Agent's own app cut off before its job was armed, or whose job spent every try, is
@@ -3183,7 +3184,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         config: localGatewayAppStores(stores).config,
         management: stores.management as unknown as ManagementStore,
       }, retentionStartedAt, this.env as PlatformEnv).catch((error: unknown) => {
-        console.warn('[chickpea] Agent app move sweep failed', error instanceof Error ? error.name : typeof error);
+        console.warn('[chickpea] Agent app move sweep failed', errorKind(error));
       });
       retentionMs = Date.now() - retentionStartedAt;
     }
@@ -3255,7 +3256,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     // Test runs settle and erase beside everything else; a step waits on its instance, never on a turn.
     const testRunPass = stores.testRuns.hasUnerased()
       ? this.testRuns().then((lifecycle) => lifecycle.pass()).catch((error: unknown) => {
-        console.warn('[chickpea] test run pass failed', error instanceof Error ? error.name : typeof error);
+        console.warn('[chickpea] test run pass failed', errorKind(error));
       })
       : undefined;
     const gatewayNeedsRetry = await admitAndDispatch();
@@ -3866,7 +3867,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
    * domain errors become stable codes with their constructor args so the
    * proxies (cf-state-proxies.ts) re-throw the SAME instanceof-able errors the
    * node backend throws; anything else is an internal failure with the message
-   * preserved for server-side logs.
+   * preserved for the caller. Logs get only the closed facts.
    */
   private call<T>(fn: (stores: TagStateStores) => T): StateRpcResult<T> {
     this.boot.call('rpc');
@@ -4028,7 +4029,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
         });
       }
       const message = err instanceof Error ? err.message : String(err);
-      console.error('[chickpea] TagStateStore RPC failure:', message);
+      console.error('[chickpea] TagStateStore RPC failure:', errorFacts(err));
       return rpcError('internal', message);
     }
   }
@@ -4171,7 +4172,7 @@ async function drainSlackInteractionCleanups(
         stores.turnJobs.recordSlackInteractionProgress(job.id, closedInteractionCleanup(progress));
         continue;
       }
-      console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
+      console.warn('[chickpea] Slack interaction cleanup retry failed:', errorFacts(error));
     }
   }
 }
@@ -4193,7 +4194,9 @@ async function drainTerminalPresentationRepairs(
       (await resolveInstallation(workspaceId, stores.turnJobs.ownBotRun(turnJobId), channelId)).client,
     authorizeWebTurn: async (root) => (await import('./web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
     onFailure: (_presentation, error) => {
-      console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
+      console.warn('[chickpea] Slack presentation repair failed:', {
+        ...errorFacts(error), repairCode: slackPresentationRepairFailureCode(error),
+      });
     },
   });
 }
@@ -4215,7 +4218,7 @@ async function drainCloudflareBoardOutbox(
     if ((due ?? Infinity) > Date.now()) return due;
     await (await import('./slack/board-projection.ts')).drainHostBoardOutbox({ store: board, resolveInstallation, env, config: stores.config });
   } catch (error) {
-    console.warn('[chickpea] Work Board outbox drain failed', error instanceof Error ? error.name : typeof error);
+    console.warn('[chickpea] Work Board outbox drain failed', errorKind(error));
   }
   return board?.nextOutboxDueAt();
 }

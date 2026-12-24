@@ -1,3 +1,4 @@
+import { errorKind, slackCode } from '../observability/error-facts.ts';
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
@@ -2317,7 +2318,7 @@ export class WorkspaceManagementService {
       // The Agent and its creator's welcome stand; the Owners still see it in Admin.
       console.warn('[chickpea:management] Owners were not asked to add a new Agent to Slack', JSON.stringify({
         agentId: agent.id,
-        error: error instanceof Error ? error.name : 'unknown',
+        error: errorKind(error),
       }));
       return 0;
     }
@@ -2391,7 +2392,7 @@ export class WorkspaceManagementService {
       } catch (error) {
         // The Agent is created; a lost welcome is never worth failing that.
         console.warn('[chickpea:management] Agent welcome claim failed', JSON.stringify({
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorKind(error),
         }));
       }
     }
@@ -3226,7 +3227,7 @@ export class WorkspaceManagementService {
     } catch (error) {
       if (!isExpectedMutationError(error)) {
         console.warn('[chickpea:management] no setup for a connection key', JSON.stringify({
-          errorName: error instanceof Error ? error.name : typeof error,
+          errorName: errorKind(error),
         }));
       }
       return undefined;
@@ -7074,7 +7075,7 @@ export class WorkspaceManagementService {
     } catch (error) {
       // The schedule is saved; a reply in its thread then reaches Chickpea.
       console.warn('[chickpea:management] schedule thread route not saved', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
     }
   }
@@ -7109,7 +7110,7 @@ export class WorkspaceManagementService {
       // The message stays: the schedule is saved and runs in its thread, and
       // a reply turn there then reads the message from Slack.
       console.warn('[chickpea:management] schedule thread opening not recorded', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
     }
   }
@@ -7126,8 +7127,8 @@ export class WorkspaceManagementService {
       await this.stores.directScheduleThreads!.withdraw({ workspaceId: operation.workspaceId, conversationId, threadTs });
     } catch (error) {
       console.warn('[chickpea:management] schedule thread not withdrawn', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
-        reasonCode: scheduleDmFailure(error).reasonCode,
+        errorName: errorKind(error),
+        reasonCode: slackCode(scheduleDmFailure(error).reasonCode),
       }));
     }
   }
@@ -7469,7 +7470,7 @@ export class WorkspaceManagementService {
         ), { [routineReason]: error.code });
       }
       console.warn('[chickpea:management] routine mutation failed', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
       throw new ManagementError('invalid_request', 'The routine mutation could not be applied.');
     }
@@ -11953,8 +11954,8 @@ function scheduleDmFailure(error: unknown): { reasonCode: string; retryable: boo
 function scheduleDmRefusal(warning: string, error: unknown): ManagementError {
   const failure = scheduleDmFailure(error);
   console.warn(`[chickpea:management] ${warning}`, JSON.stringify({
-    errorName: error instanceof Error ? error.name : 'unknown',
-    reasonCode: failure.reasonCode,
+    errorName: errorKind(error),
+    reasonCode: slackCode(failure.reasonCode),
     retryable: failure.retryable,
   }));
   if (failure.retryable) return new ManagementError('slack_unavailable', SCHEDULE_DM_UNAVAILABLE);

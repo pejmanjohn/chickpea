@@ -3,7 +3,7 @@ import { ModelRouteUnavailableError } from '../config/installation-model-access.
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
 import { opaqueRunRef } from '../observability/runtime-latency.ts';
 import { monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
-import { closedProviderFacts, settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
+import { closedProviderFacts, settlementFailureFacts } from '../observability/error-facts.ts';
 import type { RoutineRun } from './types.ts';
 
 const installationMarker = new InstallationNotAdmittedError().message;

@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { createHash } from 'node:crypto';
 
 import {
@@ -253,7 +254,7 @@ async function backfillCanonicalAdminOrigin(
       backfillFailureLogged = true;
       console.warn(
         '[chickpea] Slack public URL backfill failed:',
-        error instanceof Error ? error.message : String(error),
+        errorFacts(error),
       );
     }
     return undefined;

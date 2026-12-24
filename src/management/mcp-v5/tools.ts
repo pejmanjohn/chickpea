@@ -1,3 +1,4 @@
+import { errorKind } from '../../observability/error-facts.ts';
 import type { McpServer, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import type { z } from 'zod';
 
@@ -813,7 +814,7 @@ export function registerFiveZeroTool(
       if (failure.code === 'temporarily_unavailable' && !(error instanceof McpToolFailure)) {
         console.warn('[chickpea:management] unexpected 5.0 tool failure', JSON.stringify({
           tool: name,
-          errorName: error instanceof Error ? error.name : typeof error,
+          errorName: errorKind(error),
           ...(error instanceof OutputRejected ? { outputPaths: error.paths } : {}),
         }));
       }

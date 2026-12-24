@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import { connectionAccountOAuthRef } from './api-oauth.ts';
 import { isActiveConnectionActor, projectEffectiveMcpConnections, resolveEffectiveConnectionAccounts, resolveConnectionSecretForInvocation } from '../connections/runtime.ts';
 import { mcpOAuthLifecycleDependencies } from '../connections/mcp-oauth-lifecycle.ts';
@@ -331,7 +332,7 @@ export function resolveRuntimePlanMcpConnections(
         .catch((error: unknown) => {
           console.warn({
             event: 'chickpea.mcp.tools_record_failed', connectionId: declaration.id,
-            error: error instanceof Error ? error.name : 'unknown',
+            error: errorKind(error),
           });
         });
       options.onListingRecord?.(record);

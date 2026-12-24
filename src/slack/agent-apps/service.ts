@@ -5,6 +5,7 @@
  * another run. A lost compare-and-set re-reads and re-applies the transition
  * when the state still allows it; it never repeats the effect.
  */
+import { errorKind, slackCode } from '../../observability/error-facts.ts';
 import { AgentRevisionConflictError, UnknownAgentError } from '../../config/errors.ts';
 import { canEditAgent } from '../../auth/permissions.ts';
 import { AgentPresenceError, classifyAgentPresenceError } from '../agent-presence/errors.ts';
@@ -1074,7 +1075,7 @@ export class AgentSlackApps {
         if (!refused && !finalAttempt) throw error;
         console.warn({
           event: 'chickpea.agent_app.switch_owner_not_told', agentId: agent.id, appId: app.appId,
-          error: error instanceof SlackTransportError ? error.code : error instanceof Error ? error.name : 'unknown',
+          error: error instanceof SlackTransportError ? slackCode(error.code) : errorKind(error),
         });
         return { next: 'done', ownerNotTold: true };
       }
@@ -1184,7 +1185,7 @@ export class AgentSlackApps {
           if (!refused && !run.finalAttempt) throw error;
           console.warn({
             event: 'chickpea.agent_app.follow_owner_not_told', agentId: latest.id, appId,
-            error: error instanceof SlackTransportError ? error.code : error instanceof Error ? error.name : 'unknown',
+            error: error instanceof SlackTransportError ? slackCode(error.code) : errorKind(error),
           });
           // Slack will never take it for this Owner, and once the hold is recorded no other app tells anyone.
           if (!refused) break;
@@ -1339,7 +1340,7 @@ export class AgentSlackApps {
         } catch (error) {
           if (!(error instanceof SlackTransportError) || error.retryable) throw error;
           // The Agent's own bot still answers mentions there; follow-ups without one wait for Chickpea's bot.
-          console.warn({ event: 'chickpea.agent_app.chickpea_not_joined', agentId: agent.id, channelId: grant.channelId, error: error.code });
+          console.warn({ event: 'chickpea.agent_app.chickpea_not_joined', agentId: agent.id, channelId: grant.channelId, error: slackCode(error.code) });
         }
       }
       try {
@@ -1364,7 +1365,7 @@ export class AgentSlackApps {
     try {
       await this.deps.placeInSlack(agent.id);
     } catch (error) {
-      console.warn({ event: 'chickpea.agent_app.not_placed', agentId: agent.id, error: error instanceof Error ? error.name : 'unknown' });
+      console.warn({ event: 'chickpea.agent_app.not_placed', agentId: agent.id, error: errorKind(error) });
     }
   }
 
@@ -1471,7 +1472,7 @@ export class AgentSlackApps {
       if (!refused && !finalAttempt) throw error;
       console.warn({
         event: 'chickpea.agent_app.restore_owner_not_told', agentId: agent.id, ...(appId ? { appId } : {}),
-        error: error instanceof SlackTransportError ? error.code : error instanceof Error ? error.name : 'unknown',
+        error: error instanceof SlackTransportError ? slackCode(error.code) : errorKind(error),
       });
     }
     const groupBack = !(enableRefused && released);
@@ -1541,7 +1542,7 @@ export class AgentSlackApps {
     } catch (error) {
       console.warn({
         event: 'chickpea.agent_app.switch_not_armed', agentId: agent.id, ...(appId ? { appId } : {}),
-        error: error instanceof Error ? error.name : 'unknown',
+        error: errorKind(error),
       });
     }
   }
@@ -1553,7 +1554,7 @@ export class AgentSlackApps {
     try {
       return agentAppFollowStep(presence.app, (await this.followOf(agent, presence.app.app.appId)).target, this.now()) !== undefined;
     } catch (error) {
-      console.warn({ event: 'chickpea.agent_app.follow_not_compared', agentId: agent.id, error: error instanceof Error ? error.name : 'unknown' });
+      console.warn({ event: 'chickpea.agent_app.follow_not_compared', agentId: agent.id, error: errorKind(error) });
       return false;
     }
   }
@@ -1813,7 +1814,7 @@ export class AgentSlackApps {
         } catch (error) {
           console.warn({
             event: 'chickpea.agent_app.archive_owner_not_told', agentId: run.agent.id, appId: app.appId,
-            error: error instanceof SlackTransportError ? error.code : error instanceof Error ? error.name : 'unknown',
+            error: error instanceof SlackTransportError ? slackCode(error.code) : errorKind(error),
           });
         }
       };

@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import { engineSpec as knownEngine } from '../sandbox/native/engine-spec.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { AgentDispatchResult } from '../slack/flue-dispatch.ts';
@@ -852,7 +853,7 @@ async function writeRunSteps(
     if (!summary) return;
     await store.putRunSteps({ operationId, ...summary, source });
   } catch (error) {
-    console.warn(`[usage] run steps persistence failed: ${error instanceof Error ? error.name : typeof error}`);
+    console.warn(`[usage] run steps persistence failed: ${errorKind(error)}`);
   }
 }
 
@@ -945,7 +946,7 @@ async function persistUsage(
     // The write goes on past its budget; a timeout is benign unless the write then fails.
     void written?.catch((error: unknown) => {
       console.warn(`[usage] ${options.phase} persistence failed after timed_out: ${
-        error instanceof Error ? error.name : typeof error}`);
+        errorKind(error)}`);
     });
   }
   return outcome;

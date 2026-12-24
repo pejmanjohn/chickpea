@@ -1,3 +1,4 @@
+import { slackCode } from '../observability/error-facts.ts';
 import { CREDENTIAL_KEYRING_UNAVAILABLE, isCredentialKeyringUnavailable } from './credential-keyring.ts';
 import type { WebClient } from '@slack/web-api';
 
@@ -354,7 +355,7 @@ async function resolveGatewayExecutionContext(
         const reasonCode = error instanceof SlackTransportError
           ? error.code
           : 'gateway_unreachable';
-        console.error('[chickpea] shared Slack auth.test failed:', reasonCode);
+        console.error('[chickpea] shared Slack auth.test failed:', slackCode(reasonCode));
         throw new SlackInstallationUnavailableError(
           installation.workspaceId,
           reasonCode,

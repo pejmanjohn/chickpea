@@ -359,6 +359,43 @@ and screenshots outside the public repository and package. Redact before sharing
 Runtime observability is separate from [PostHog product analytics](../../TELEMETRY.md),
 whose closed, anonymous event contract must not receive operational logs or IDs.
 
+## Reading a failure without its message
+
+On Node and Workers, start with the operation named by the event or log
+prefix. Where Core used to print the exception, it now gives a recognized
+`kind` and any available failure facts. A single-word field such as
+`errorName` holds a known name or code. `unknown` means Core could not
+recognize it safely. Check `causes` for wrapped failures, up to five errors
+including the outer one.
+
+- For a Slack write, look for `operation`, `slackErrorCode` and
+  `slackEffectOutcome`. An unknown effect can mean Slack took the write.
+  Verify delivery before retrying. A presentation repair can also give
+  `repairCode`, such as `slack_presentation_repair_activity_clear`.
+- Check `status`, `providerHttpStatus`, `providerFailureKind` and
+  `providerErrorCode` for a refused request or interrupted stream.
+  `timeout` and `aborted` flag recognized timeouts and cancellations.
+  For a `platformReset` such as `code_updated`, check the serving version
+  and the next attempt on the same turn.
+- If the operation alone is too broad, use the request lookup above. Follow
+  the same trace to `state_rpc` for the store method, `model_step` for the
+  provider attempt or `chickpea.mcp.http` for the tool request. For a
+  scheduled run, start at `run.failed` and follow the submission references.
+- Only exact Core sentences in [the failure classifier](../../src/observability/error-facts.ts)
+  get a `messageDigest`, the first 12 hexadecimal characters of SHA-256
+  over UTF-8. Group repeats within the same event. Arbitrary messages have
+  no digest because it would let a reader test guesses about private text.
+
+Keep captures private. The pinned Flue runtime (2.3.1) writes
+`[flue:submission-processing]` directly to the console if its background
+submission task rejects. On Cloudflare this includes the Agent name, instance
+ID and submission ID with operation `process`. On Node it includes the
+submission ID with operation `process_submission` and skips DOM `AbortError`.
+Both include `outcome: failed` and the original error, which can contain
+text, a stack and nested causes. Flue emits its recovery event after the
+write. Core's subscribers cannot filter it. Platform exception records can
+also contain error details.
+
 ## Reading a bounded `wrangler tail`
 
 `npx wrangler tail <worker> --format json` prints pretty-printed JSON objects
@@ -449,8 +486,8 @@ A schedule request can fail before any run exists. Look for a management
 `operation.outcome` with `outcome=failed` and `operation` set to `save_routine`,
 `control_routine` or `run_routine`. A recognized routine code such as
 `routine_schedule_in_past` gives the `reason`. When only a general code
-survives, including on replay, compare `messageDigest` across failures to
-group the same explanation without logging its text. Other management
+survives, including on replay, a recognized fixed sentence can still give
+a `messageDigest` for grouping failures. Other management
 refusals log no digest, since their sentences can name a handle or an account.
 
 ## Turn latency and relay alarm logs
@@ -1109,7 +1146,7 @@ line is for the operator. It carries no token, secret, or URL.
 | `agentId`, `appId` | The Agent and its Slack app, or `null` before Slack names the app; `rotate` and `revoke` name neither |
 | `channelId` | `invite` only: the Channel |
 | `code` | Slack's error code, such as `invalid_manifest` or `ratelimited`. `invite` also logs `credentials_unavailable` when Chickpea's bot token cannot be read, so nothing was sent, and `failed` when Slack gave no answer |
-| `errors` | Slack's `{ message, pointer }` list, as sent with `invalid_manifest`: at most five entries of 200 characters each, any URL replaced by `<url>`. A message that quotes one of the manifest's own strings, such as the Agent's name or description, is left out and only its `pointer` is logged. Always `[]` for a call that sent no manifest, such as `rotate` and `revoke`, whose messages could quote the token sent |
+| `errors` | Up to five manifest pointers such as `/features/bot_user/display_name`. Unknown fields become `unknown`. Slack's explanations are omitted. Calls without a manifest give `[]`. |
 
 Filter a bounded capture with `wrangler tail --search agent_app.slack_refused`.
 
@@ -1169,9 +1206,8 @@ When Admin pauses, resumes, or deletes an Agent's schedule and the routine
 state refuses the action with a 400, the response carries only the error
 code. Core also logs one structured `console.warn` object with `event:
 "chickpea.admin.schedule_control_rejected"`, the `agentId`, `scheduleId`,
-`action`, `code`, and `message`. The message is the routine state's fixed
-explanation, such as `Routine confirmation is invalid.`, and never contains
-schedule content. Stale versions (409) and missing schedules (404) are not
+`action` and `code`. A recognized fixed explanation also gives a
+`messageDigest`. Stale versions (409) and missing schedules (404) are not
 logged. Filter with `wrangler tail --search schedule_control_rejected`.
 
 ## Connection logs

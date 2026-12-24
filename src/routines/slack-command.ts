@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -367,7 +368,7 @@ export async function executeSlackScheduleCommand(
       );
     }
     console.warn('[chickpea:routines] schedule command failed', JSON.stringify({
-      errorName: error instanceof Error ? error.name : 'unknown',
+      errorName: errorKind(error),
     }));
     throw new SlackScheduleCommandError(
       'schedule_command_failed',

@@ -10,6 +10,7 @@
  * build during a rollout, a disconnect), this isolate paces itself from its
  * own copy rather than stopping reads or turning the budget off.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { emitRuntimeLatency, type RuntimeLatencySink } from '../observability/runtime-latency.ts';
@@ -202,7 +203,7 @@ function warnLocal(operation: string, error: unknown, at: number): void {
   lastLocalWarningAt = at;
   console.warn('[chickpea] Slack reads paced locally', {
     operation,
-    error: error instanceof Error ? error.name : typeof error,
+    error: errorKind(error),
   });
 }
 

@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from '../observability/error-facts.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
@@ -1640,7 +1641,7 @@ async function runTurnAttempt(
       await options.onCodingTaskStarted();
     } catch (error) {
       console.warn(
-        `[chickpea] coding active-work hint skipped: ${error instanceof Error ? error.name : 'unknown'}`,
+        `[chickpea] coding active-work hint skipped: ${errorKind(error)}`,
       );
     }
   };
@@ -2693,7 +2694,7 @@ async function runTurnAttempt(
         await agentViewPresentation?.recordExecutionFailure(
           'agent execution stopped before the active milestone finished.',
         );
-        console.error('[chickpea] agent run failed:', sanitizeError(err));
+        console.error('[chickpea] agent run failed:', { ...errorFacts(err), failureCode: agentFailureSafeCode(err) });
         const modelNotInvoked = agentFailureBeforeModelInvocation(err);
         await workLifecycle?.settleExecution({
           outcome: modelNotInvoked ? 'not_submitted' : 'failed',
@@ -3666,9 +3667,4 @@ export async function deliverAgentFailureFinal(
 /** A setup's wake that fails before it replies still tells the person the setup finished. */
 function failureFinalText(turn: Pick<NormalizedSlackTurn, 'setupWake'>, text: string): string {
   return turn.setupWake ? `${turn.setupWake.notice}\n\n${text}` : text;
-}
-
-export function sanitizeError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }

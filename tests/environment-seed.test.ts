@@ -115,7 +115,7 @@ test('reports failures as codes without echoing provider text or credentials', a
   } finally {
     console.error = originalError;
   }
-  assert.match(logged.join('\n'), /environment seed connection failed.*"presetId":"asana".*token \[credential\] is invalid/);
+  assert.match(logged.join('\n'), /environment seed connection failed.*"presetId":"asana".*"kind":"Error"/);
   assert.doesNotMatch(logged.join('\n'), /sk_live_leak/);
   assert.equal(leaked.body.connections[0].status, 'failed');
   assert.equal(leaked.body.connections[0].error, 'connection_failed');

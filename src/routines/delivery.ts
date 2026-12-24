@@ -1,3 +1,4 @@
+import { errorKind, slackCode } from '../observability/error-facts.ts';
 import { knownSlackCode } from '../observability/run-failure.ts';
 import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/web-api';
 
@@ -624,7 +625,7 @@ async function postClaimedRoutineMessage(
         if (textOnly && definiteContentRejection(error)) {
           // Nothing was posted, so the text alone goes once under the same claim.
           console.warn('[chickpea] Slack refused a scheduled post for its content; posting its text alone', JSON.stringify({
-            code: slackPlatformErrorCode(error) ?? slackErrorCode(error),
+            code: slackCode(slackPlatformErrorCode(error) ?? slackErrorCode(error)),
           }));
           content = textOnly;
           textOnly = undefined;
@@ -725,7 +726,7 @@ export async function recordRoutinePost(
     );
   } catch (error) {
     console.warn('[chickpea] routine post not recorded in its thread', JSON.stringify({
-      errorName: error instanceof Error ? error.name : 'unknown',
+      errorName: errorKind(error),
     }));
   }
 }
@@ -755,7 +756,7 @@ export async function routeRoutineThread(
     }, 0);
   } catch (error) {
     console.warn('[chickpea] scheduled post thread not routed to its Agent', JSON.stringify({
-      errorName: error instanceof Error ? error.name : 'unknown',
+      errorName: errorKind(error),
     }));
   }
 }

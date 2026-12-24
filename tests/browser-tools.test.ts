@@ -928,7 +928,7 @@ test('a page read too large to check for a typed secret is withheld whole, with 
   ];
   warnings.length = 0;
   assert.deepEqual(await run('browser_snapshot'), { error: BROWSER_TOO_LARGE_TO_CHECK_MESSAGE });
-  assert.deepEqual(warnings, [['browser_snapshot failed', { error: BROWSER_TOO_LARGE_TO_CHECK_MESSAGE }]]);
+  assert.deepEqual(warnings, [['browser_snapshot failed', { error: { kind: 'RedactionBudgetError' } }]]);
   await session.close();
 });
 

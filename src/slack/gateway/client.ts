@@ -1,3 +1,4 @@
+import { errorFacts } from '../../observability/error-facts.ts';
 import { GATEWAY_HTTP_SETTING, deliveryEndpoint, parseHttpDeliveryState, sealDeliveryKey, type HttpDeliveryState, type DeliveryOwner } from './http-delivery.ts';
 import type { ConfigStore } from '../../config/store.ts';
 import type { SettingsStore } from '../../config/settings-store.ts';
@@ -869,10 +870,10 @@ export class GatewayDeploymentClient implements GatewayOperationClient {
         headers: { 'content-type': 'application/json', ...init.headers },
       });
     } catch (error) {
-      const detail = error instanceof Error
-        ? error.message.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 240)
-        : 'unknown';
-      console.warn('[chickpea] shared Slack gateway request failed before response:', detail);
+      console.warn('[chickpea] shared Slack gateway request failed before response:', {
+        operation: gatewayOperationAllowed(operation) ? operation : 'gateway.request',
+        ...errorFacts(error),
+      });
       throw new SlackTransportError(operation, 'gateway_unreachable', { retryable: true });
     }
     if (response.status >= 300 && response.status < 400) {

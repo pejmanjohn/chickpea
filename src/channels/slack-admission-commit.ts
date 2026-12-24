@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import type { SlackSpeaker } from '../slack/speaker.ts';
 import { isCloudflareTarget } from '../config/runtime-target.ts';
 import type { AssignmentSurface } from '../config/resolver.ts';
@@ -5,7 +6,7 @@ import { type TurnJob, tagStateStub } from '../config/state-rpc.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import { classifySlackInteraction } from '../slack/interaction-intent.ts';
 import { type SlackAdmissionTruth, prepareSlackShadowAdmission } from '../slack/work-admission.ts';
-import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
+import { createSlackWebClient } from '../slack/run-turn.ts';
 import { slackConversationKind } from '../slack/thread-key.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
@@ -69,7 +70,7 @@ async function recordAcceptedMessage(...args: Parameters<typeof recordAcceptedSl
     console.error(
       '[chickpea] accepted Slack message was not added to public context; later turns will not see it, ' +
         'and the front desk will not hand it to an Agent:',
-      sanitizeError(err),
+      errorFacts(err),
     );
   });
 }
@@ -316,7 +317,7 @@ export async function commitTurnAdmission(input: {
       } catch (err) {
         if (webTurn) {
           // A web turn has no legacy lane: the transaction rolled back, and the caller may send again.
-          console.error('[chickpea] web conversation admission failed:', sanitizeError(err));
+          console.error('[chickpea] web conversation admission failed:', errorFacts(err));
           (input.admission.web ??= {}).refusal = 'failed';
           return NOT_ADMITTED;
         }
@@ -326,7 +327,7 @@ export async function commitTurnAdmission(input: {
           if (execution?.durableIngress) {
             console.error('[chickpea] ledger Work admission failed: durable_ingress_failure');
           } else {
-            console.error('[chickpea] ledger Work admission failed:', sanitizeError(err));
+            console.error('[chickpea] ledger Work admission failed:', errorFacts(err));
           }
           if (promotedDecisionKey) await state.release(promotedDecisionKey);
           // An ask's own retry loop is its redelivery.
@@ -336,18 +337,18 @@ export async function commitTurnAdmission(input: {
           return NOT_ADMITTED;
         }
         if (ui) {
-          console.error('[chickpea] Slack click admission failed:', sanitizeError(err));
+          console.error('[chickpea] Slack click admission failed:', errorFacts(err));
           return NOT_ADMITTED;
         }
         if (ask) {
           // Never the uncounted legacy path: the claims rolled back, so the
           // ask's own retry may admit it again.
-          console.error('[chickpea] agent ask admission failed:', sanitizeError(err));
+          console.error('[chickpea] agent ask admission failed:', errorFacts(err));
           throw new SlackDurableEnqueueError('Agent ask admission failed.');
         }
         // U3 is deliberately observational. Preserve the existing product path
         // while surfacing a body-free operator gap for follow-up.
-        console.error('[chickpea] shadow Work admission failed:', sanitizeError(err));
+        console.error('[chickpea] shadow Work admission failed:', errorFacts(err));
         if (!(await claimLegacyTurn())) return DUPLICATE;
       }
       if (!steered) break;
@@ -378,7 +379,7 @@ export async function commitTurnAdmission(input: {
     // one transaction. A run that ended while the sender was checked against
     // it leaves the message to that enqueue, as with nothing running.
     const decision = await state.steerTurn?.(steering).catch((err: unknown) => {
-      console.warn('[chickpea] steering decision failed:', sanitizeError(err));
+      console.warn('[chickpea] steering decision failed:', errorFacts(err));
       return undefined;
     });
     if (decision && decision.outcome !== 'enqueue') {
@@ -501,7 +502,7 @@ export async function commitTurnAdmission(input: {
       await state.release(msgKey);
       if (promotedDecisionKey) await state.release(promotedDecisionKey);
       if (marksActiveWork) await state.setActiveWork(threadKey, msgKey, false);
-      console.error('[chickpea] enqueue turn failed:', enqueued.error.message);
+      console.error('[chickpea] enqueue turn failed:', errorFacts(enqueued.error));
       throw new SlackDurableEnqueueError(enqueued.error.message);
     }
     if (ask?.kind === 'ask') ask.onQueued?.();
@@ -538,7 +539,7 @@ export async function commitTurnAdmission(input: {
       if (execution?.durableIngress) {
         console.error('[chickpea] Node turn enqueue failed: durable_ingress_failure');
       } else {
-        console.error('[chickpea] Node turn enqueue failed:', sanitizeError(err));
+        console.error('[chickpea] Node turn enqueue failed:', errorFacts(err));
       }
       if (execution?.durableIngress) {
         throw new SlackDurableEnqueueError('Node turn persistence failed.');
@@ -559,7 +560,7 @@ export async function commitTurnAdmission(input: {
     if (execution?.durableIngress) {
       console.error('[chickpea] node turn wake failed: durable_ingress_failure');
     } else {
-      console.error('[chickpea] node turn wake failed:', sanitizeError(err));
+      console.error('[chickpea] node turn wake failed:', errorFacts(err));
     }
   });
   // A host-addressed turn is admitted from inside another turn's admission

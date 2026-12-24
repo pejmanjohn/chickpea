@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { scheduleKit } from './helpers/funded-schedule.ts';
 import { ADMIN, AGENT, CREATOR, START } from './helpers/agent-recipe-setup.ts';
 import { enroll, routeForEnrollment } from './fixtures/engine-binding.ts';
@@ -1106,7 +1107,7 @@ test('private schedule projections are readable only to proven Channel members a
         scheduleId: routine.id,
         action: 'resume',
         code: 'routines_unavailable_on_target',
-        message: 'Routine scheduling is unavailable on this deployment.',
+        messageDigest: createHash('sha256').update('Routine scheduling is unavailable on this deployment.').digest('hex').slice(0, 12),
       }],
     );
     assert.equal((await routines.getRoutine(routine.id))?.version, 2);
