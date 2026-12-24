@@ -168,8 +168,7 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
       // a partial or empty summary from becoming a canonical record.
       const final: AssistantMessage = {
         ...message(model), stopReason: 'error',
-        errorMessage: report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit' ? SubscriptionPlanLimit.marker :
-          error instanceof InstallationNotAdmittedError ? error.message : 'Slack worker failed.',
+        errorMessage: error instanceof InstallationNotAdmittedError ? error.message : 'Slack worker failed.',
         ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
       };
       if (error instanceof InstallationNotAdmittedError && !report) unspent = true;
