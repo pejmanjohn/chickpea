@@ -204,7 +204,7 @@ test('only the requested subscription warms enrollment, never a key, an unrelate
   });
 });
 
-test('a missing hosted occurrence makes no native fallback read even with a warm route', async t => {
+test('a missing hosted occurrence needs a staged native dispatch even with a warm route', async t => {
   clock(t);
   const { lookupAttemptModelAccess } = await import('../src/agents/model-access-lookup.ts');
   const { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } = await import('../src/agents/names.ts');
@@ -216,13 +216,14 @@ test('a missing hosted occurrence makes no native fallback read even with a warm
     },
   }) } };
   configure(async () => true);
+  configureInstallationAdmission(async () => 'admitted');
   assert.ok(await enabled(env, 'anthropic'));
   await withCloudflareUserAgent(async () => {
     await assert.rejects(lookupAttemptModelAccess({
       agentName: CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, instanceId: 'instance', submissionId: 'submission',
     }, async () => env), { code: 'scope_missing' });
   });
-  assert.deepEqual(calls, ['find_running_agent_dispatch']);
+  assert.deepEqual(calls, ['find_running_agent_dispatch', 'engine_execution']);
 });
 
 async function warmSelection(t: TestContext, workspaceId: string, savedKey = true) {
@@ -446,7 +447,7 @@ for (const surface of ['Slack', 'web']) test(surface + ' cannot upgrade an assig
   }
 });
 
-test('live schedule authority refuses a warm hosted subscription before building an engine plan', async t => {
+test('only live schedule authority builds the enrolled engine plan and withdrawal never falls back', async t => {
   const { scheduleKit } = await import('./helpers/funded-schedule.ts');
   const { WORKSPACE, AGENT } = await import('./helpers/agent-recipe-setup.ts');
   const { resolveRoutineAgentAuthority } = await import('../src/routines/agent-authority.ts');
@@ -461,7 +462,9 @@ test('live schedule authority refuses a warm hosted subscription before building
   const authority = () => resolveRoutineAgentAuthority(routine, env, {
     config: Object.assign(Object.create(config), { getModelConnection }), identity: dependencies.identity, settings,
   });
-  await setupRequired(authority);
+  const allowed = await withCloudflareUserAgent(authority);
+  assert.equal(allowed.engine?.resolvedModel.runtimeModel, 'claude-code/claude-sonnet-4-6');
+  configure(async () => false);
   const { executeRoutineOccurrence } = await import('../src/routines/execution.ts');
   configureInstallationAdmission(async () => 'admitted');
   const run = await manual();
@@ -474,8 +477,8 @@ test('live schedule authority refuses a warm hosted subscription before building
     resolveAccess: async () => { await authority(); return assert.fail('schedule authorized'); },
   }));
   const failed = await routines.getRun(run.id);
-  assert.equal(failed?.publicError, 'The routine could not complete safely.');
-  assert.equal(getModelConnection.mock.callCount(), 2);
+  assert.equal(failed?.publicError, 'The model provider needs setup before this routine can run.');
+  assert.equal(failed?.failureClass, 'tool_failed');
 });
 
 test('a management run marks a warm hosted subscription unavailable and builds no native plan', async t => {

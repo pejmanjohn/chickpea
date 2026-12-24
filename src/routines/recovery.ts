@@ -28,7 +28,7 @@ import {
   routineSlackClient,
   type RoutineThreadRecord,
 } from './delivery.ts';
-import { postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
+import { engineTask, postDeliveryTaskFee, type PreparedExecution } from './execution.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
 import { emitRoutineOperatorIncidentTelemetry } from './operator-incidents.ts';
 import type {
@@ -257,7 +257,7 @@ function resultDeliveryInput(
     ...settledComponents(settlement.result, () => getSlackStateStore(prepared.env)),
     threadRecord: prepared.threadRecord,
     ...(respeak ? { respeak } : {}),
-    beforePost: () => postDeliveryTaskFee(prepared, submissionId),
+    ...(!engineTask(prepared) ? { beforePost: () => postDeliveryTaskFee(prepared, submissionId) } : {}),
     readBack: prepared.dayPost,
     now: prepared.clock,
     ...(prepared.sleep ? { sleep: prepared.sleep } : {}),

@@ -9,7 +9,9 @@ import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { SlackHarnessTurn } from '../agents/slack-harness.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
-import { assertInstallationOwnership } from '../config/installation-scope.ts';
+import { routeRefusal, warmRefusal } from '../config/hosted-engine.ts';
+import { workspaceVendor } from '../config/model-route-record.ts';
+import { assertInstallationOwnership, deploymentServesManyInstallations } from '../config/installation-scope.ts';
 import { ModelAccessError } from '../config/model-access.ts';
 import { type PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
@@ -86,10 +88,18 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const request = currentRequestEnvelopeText(message.body);
   if (!request || message.kind !== 'signal' || message.type !== 'schedule') return refuse();
   const repair = fileCheckSignal(plan, message, request);
-  const access = engineAccess(env, plan, submissionId);
+  const hosted = deploymentServesManyInstallations(env);
+  const route = plan.modelRoute;
   const reports = await prepareOccurrenceReports(stub, target);
   if (!reports) return refuse();
-  const host = occurrenceHost(env, target, reports);
+  if (hosted && (!route || !workspaceVendor(route.provider) || !plan.runtimeModel ||
+      await warmRefusal(env, route.provider) || routeRefusal(env, plan))) {
+    await reports.onRefusal('route_changed');
+    return refuse();
+  }
+  const access = hosted ? { env, engineModel: plan.runtimeModel!, agentId: plan.agentId, runId: submissionId }
+    : engineAccess(env, plan, submissionId);
+  const host = occurrenceHost(env, target, { ...reports, ...(hosted ? { route } : {}) });
   const { turnJobId } = host.turn;
   const spec = specs[target.engine];
   let launches = 0;
@@ -104,6 +114,13 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       release: host.release,
     },
     async authorize(phase) {
+      if (hosted) {
+        if (phase === 'permit') return host.authorizePermit(check);
+        const decision = await check();
+        if (decision === 'allowed') return true;
+        await reports.onRefusal('route_changed');
+        return false;
+      }
       const decision = await check(launches === 1 && phase === 'start');
       return typeof decision === 'object' && decision.kind === 'workspace' && host.authorizeSource(decision.source);
     },

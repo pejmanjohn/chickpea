@@ -240,7 +240,8 @@ export function createNativeEngineInterceptor(given: Partial<EngineInterceptorDe
   return async (operation, context, next) => {
     const observedEnv = env();
     const claude = currentHostedAttempt();
-    const platformEnv = claude ? engineCatalogAttempt()?.env : configured(observedEnv) ? observedEnv : undefined;
+    const hosted = (claude || scheduledEngineTurn()) && engineCatalogAttempt();
+    const platformEnv = hosted ? hosted.env : configured(observedEnv) ? observedEnv : undefined;
     if (claude && !platformEnv) {
       claude.report('engine', 'object_scope');
       throw new Error('Slack turn access ended.');

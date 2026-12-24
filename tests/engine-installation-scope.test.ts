@@ -6,7 +6,12 @@ import { test, type TestContext } from 'node:test';
 import { JpegEncoder } from 'image-in-browser/lib/src/formats/jpeg-encoder.js';
 import { MemoryImage } from 'image-in-browser/lib/src/image/image.js';
 import * as enrollment from '../src/config/installation-admission.ts';
-import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { runningEngine } from '../src/routines/engine-execution.ts';
+import { drainEngineStops } from '../src/routines/engine-stop.ts';
+import { authorizeEngineSource } from '../src/config/engine-source.ts';
+import { START } from './helpers/agent-recipe-setup.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
+import { installationObjectName, scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { engineOwnerId, engineSandboxId, occurrenceId, type NativeEngineId } from '../src/sandbox/native/engine-config.ts';
 import { connectEngine } from '../src/sandbox/native/engine-connection.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
@@ -224,15 +229,48 @@ for (const enrolled of [false, true]) test(engine + ' refuses a standalone seal 
   assert.equal(next.mock.callCount(), 0);
 });
 
-test(engine + ' refuses hosted summaries, early probes, scheduled claims and replacements', async t => {
+test(engine + ' hosted occurrence reaches the scoped companion and redrives a lost Stop', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const l = hosted(t, engine);
+  const f = await fixture(t, true, engine, 'a');
+  const env = { ...f.env, ...l.scoped('a') };
+  const { target } = runningEngine(f.stores.routines, f.subject.occurrenceId)!;
+  const host = occurrenceHost(env, target, { route: f.plan.modelRoute });
+  const permit = () => host.authorizePermit((_, nonce) => withCloudflareUserAgent(() =>
+    authorizeEngineSource(f.stores, env, { ...f.subject, nonce }, true)));
+  const session = host.open();
+  assert.equal(await permit(), true);
+  await session.exchange({ job: session.job, command: l.command });
+  const owner = l.object(session.job.hostId);
+  const container = l.fixtures.get(session.job.hostId)!;
+  assert.equal(container.container.calls.started.length, 1);
+  assert.equal(await permit(), true);
+  await session.exchange({ job: session.job, command: { kind: 'permit', seq: 1 } });
+  f.control('pause');
+  const abort = t.mock.fn(async () => {});
+  const lost = t.mock.method(owner, 'engineLink', async () => ({ ok: false, reason: 'unavailable' } as const));
+  const drain = () => drainEngineStops(f.stores.routines, env, abort);
+  await drain();
+  assert.equal(f.stores.routines.getRun(f.subject.occurrenceId)?.status, 'running');
+  lost.mock.restore();
+  await drain();
+  assert.equal(f.stores.routines.getRun(f.subject.occurrenceId)?.status, 'skipped');
+  await drain();
+  assert.equal(abort.mock.callCount(), 2);
+  await l.settle();
+});
+
+test(engine + ' refuses hosted summaries, early probes, unbound scheduled claims and replacements', async t => {
   const l = hosted(t, engine);
   const env = l.scoped('a');
   assert.equal(enrollment.engineEnrolled(env, { engine }), false);
   assert.equal(installedEngines(env)[0], undefined);
   const host = engineHost(env, turn.turnJobId);
-  const occurrence = occurrenceHost(env, { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
+  const target = { occurrenceId: occurrenceId('same'), instanceId: turn.instanceId, submissionId: turn.flueSubmissionId,
     agentId: turn.agentId, engine, model: engine === 'codex' ? 'openai/' + binding.model : 'anthropic/' + turn.apiModel, firstJobId: randomUUID(),
-    expiresAt: Date.now() + 60_000, runsAsMembershipId: 'member_owner' });
+    expiresAt: Date.now() + 60_000, runsAsMembershipId: 'member_owner' };
+  assert.throws(() => occurrenceHost(env, target));
+  const occurrence = occurrenceHost(env, { ...target, instanceId: installationObjectName(env, turn.instanceId) });
   const link = t.mock.method(NativeEngine.prototype, 'engineLink');
   const rpc = connectEngine(env, l.ref('a'));
   assert.equal((await rpc.engineLink({ op: 'prepare', turn: l.subject, engine, probe: true, readyBy: Date.now() + 5000 })).ok, false);

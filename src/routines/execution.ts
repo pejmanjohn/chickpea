@@ -1,3 +1,4 @@
+import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import {
   AgentRunError,
@@ -336,7 +337,7 @@ async function executeObservedOccurrence(
     }
     if (!agentAppAway) await pauseForAuthorityFailure(routine, failure.failureClass, input.env, input.store);
     const creditedBack = await creditBackFailedRun(
-      routineBillingRun(input.env, current.flueAgentEnvelope, admission.flueAgentReceipt?.submissionId),
+      hostedRun(input.env, admission.flueAgentReceipt?.submissionId),
       creditBackReason(failure.failureClass, { funding: planFunding(undefined) }),
     );
     let terminalFailure = false;
@@ -362,10 +363,10 @@ async function executeObservedOccurrence(
       );
       terminalFailure = true;
     }
-    if (terminalFailure && access) {
+    if (terminalFailure) {
       await recovery.deliverPrepareFailureNotice({
         env: input.env, store: input.store, run: current, routine,
-        resolveAccess: (terminal) => resolveAccess(terminal, routine, input.env),
+        resolveAccess: (terminal) => resolveAccess(terminal, routine, input.env, { notice: true }),
         threadRecord: dependencies.threadRecord ?? getConfigStore(input.env),
         publicError: failure.publicError, creditedBack, now,
       });
@@ -519,22 +520,26 @@ async function executeObservedOccurrence(
   } catch (error) {
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();
-    const limited = runtimePlan.runtimeModelRoute?.source === 'native_engine' && receipt !== null &&
-      await (await import('./engine-report.ts')).occurrencePlanLimited(input.env, {
+    // A refused first request opened no job. Do not send even a recovery Stop.
+    const refusal = runtimePlan.runtimeModelRoute?.source === 'native_engine' && receipt !== null &&
+      !isCreditsExhausted(error) && !dailyLimitOf(error) ?
+      await (await import('./engine-report.ts')).occurrenceRefusal(input.env, {
         occurrenceId: prepared.run.id, attemptId: prepared.envelope.attemptId, submissionId: receipt.submissionId,
-      });
+      }) : undefined;
+    const provider = runtimePlan.installation && runtimePlan.runtimeModelRoute?.source === 'native_engine'
+      ? runtimePlan.runtimeModelRoute.engine === 'codex' ? 'ChatGPT' : 'Claude' : undefined;
     if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && error instanceof AgentRunError &&
         (error.cause as { type?: unknown } | undefined)?.type === 'routine_engine_close') {
       error = new RoutineRuntimeError('internal_error', 'The routine could not complete safely.');
     }
-    failureCause = runtimeFailure(error, false, limited).failureClass;
+    failureCause = runtimeFailure(error, false, refusal, provider).failureClass;
     // A model request the installation's admission refused, or the deployment
     // keyring not loading, ended the attempt: not the routine's failure.
     withoutResult = isInstallationRefusal(error) ? REFUSED_SKIP
       : isCredentialKeyringUnavailable(error) ? KEYRING_UNAVAILABLE_SKIP
       : undefined;
     // Only a write that may or may not have happened makes the outcome unknown.
-    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0, limited);
+    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0, refusal, provider);
     settlement = {
       schemaVersion: 1,
       outcome: error instanceof AgentRunError && error.outcome === 'aborted' ? 'aborted' : 'failed',
@@ -1053,6 +1058,9 @@ async function finalizeSettlement(
     if (settlement.result.status === 'succeeded') {
       const delivery = await recovery.deliverSavedResult(prepared, settlement, submissionId);
       if (delivery.kind === 'resumable') return 'resumable';
+      // A refused or absent Slack post is free. A recovered receipt uses the
+      // same submission key, including after a lost fee acknowledgement.
+      if (delivery.kind === 'delivered' && engineTask(prepared)) await postDeliveryTaskFee(prepared, submissionId);
       unchanged = delivery.kind === 'unchanged';
       recovered = delivery.recovered;
       if (delivery.kind === 'failed') {
@@ -1066,7 +1074,7 @@ async function finalizeSettlement(
     }
     if (failure) {
       await creditBackFailedRun(
-        routineBillingRun(prepared.env, prepared.envelope, submissionId),
+        hostedRun(prepared.env, submissionId),
         creditBackReason(failure.failureClass, {
           funding: planFunding(executionInitialData(prepared.envelope).runtimePlan),
           toolCallCount: settlement.result.toolCallCount,
@@ -1111,7 +1119,7 @@ async function finalizeSettlement(
     return 'completed';
   }
   const creditedBack = await creditBackFailedRun(
-    routineBillingRun(prepared.env, prepared.envelope, submissionId),
+    hostedRun(prepared.env, submissionId),
     creditBackReason(cause ?? settlement.failureClass, {
       funding: planFunding(executionInitialData(prepared.envelope).runtimePlan),
       toolCallCount: settlement.toolCallCount,
@@ -1179,13 +1187,18 @@ function noticeInput(prepared: PreparedExecution) {
   };
 }
 
+export function engineTask(prepared: PreparedExecution) {
+  const plan = executionInitialData(prepared.envelope).runtimePlan;
+  return !!plan.installation && plan.runtimeModelRoute?.source === 'native_engine';
+}
+
 /**
  * A routine posts its task row as it delivers. Its run was admitted as a task
  * before its first model request, so its finished output is delivered
  * whatever the post answers.
  */
 export async function postDeliveryTaskFee(prepared: PreparedExecution, submissionId: string | undefined): Promise<void> {
-  const run = routineBillingRun(prepared.env, prepared.envelope, submissionId);
+  const run = hostedRun(prepared.env, submissionId);
   if (!run || !qualifiesAsTask({ kind: 'scheduled' }, { kind: 'post' })) return;
   await postRunFee({ ...run, tier: 'task', agentId: prepared.access.config.agentId });
 }
@@ -1227,11 +1240,6 @@ function routineRunReviewEnding(
       : {}),
     ...(run.startedAt === null ? {} : { admittedAt: run.startedAt }),
   };
-}
-
-function routineBillingRun(env: PlatformEnv, envelope: RoutineRun['flueAgentEnvelope'], id: string | undefined) {
-  if ((envelope?.initialData as RoutineExecutionInitialData | undefined)?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') return;
-  return hostedRun(env, id);
 }
 
 async function recordUsage(
@@ -1446,7 +1454,8 @@ function boundedReceipt(receipt: DispatchReceipt): RoutineAgentReceiptV1 {
 function runtimeFailure(
   error: unknown,
   externalOutcomeMayBeUnknown: boolean,
-  planLimited = false,
+  refusal?: import('./engine-report.ts').OccurrenceRefusal,
+  provider?: 'Claude' | 'ChatGPT',
 ): { failureClass: RoutineFailureClass; publicError: string } {
   if (error instanceof RoutineSupersededError) {
     return { failureClass: 'internal_error', publicError: 'The routine occurrence was superseded.' };
@@ -1457,7 +1466,13 @@ function runtimeFailure(
       publicError: 'The routine stopped after a tool call with an outcome that may require inspection.',
     };
   }
-  if (planLimited) {
+  if (refusal === 'capacity') {
+    return { failureClass: 'capacity_limited', publicError: 'Both subscription sessions were busy.' };
+  }
+  if (refusal === 'renewal_failed') {
+    return { failureClass: 'tool_failed', publicError: 'Chickpea could not renew the ChatGPT sign-in in time.' };
+  }
+  if (refusal === 'plan_limit') {
     // Only the winning occurrence's durable limit report establishes a
     // refusal. Flue's message distinguishes owner hours from a provider cap.
     let hours: number | undefined;
@@ -1465,7 +1480,12 @@ function runtimeFailure(
       if (typeof link.message === 'string') hours = monthlyHoursFromMessage(link.message);
       return hours !== undefined;
     });
-    return { failureClass: 'spend_limited', publicError: hours ? monthlyHoursText(hours, 'run') : 'The routine could not complete safely.' };
+    return { failureClass: 'spend_limited', publicError: hours ? monthlyHoursText(hours, 'run')
+      : provider ? `This workspace's ${provider} subscription has reached its usage limit. It works again when the limit resets.`
+      : 'The routine could not complete safely.' };
+  }
+  if (refusal === 'route_changed' || error instanceof ModelRouteUnavailableError) {
+    return { failureClass: 'tool_failed', publicError: 'The model provider needs setup before this routine can run.' };
   }
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);

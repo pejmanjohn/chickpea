@@ -266,7 +266,7 @@ export type EngineRun = {
   agentId: string;
   runsAsMembershipId: string;
   requesterMembershipId?: string;
-  refusal?: { v: 1; kind: 'plan_limit' };
+  refusal?: { v: 1; kind: import('./engine-report.ts').OccurrenceRefusal };
 } & (
   | { firstJobId?: never; stopPending?: never }
   | { firstJobId: string; stopPending?: true }

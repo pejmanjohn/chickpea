@@ -1,3 +1,4 @@
+import type { OccurrenceTarget } from '../sandbox/native/engine-host.ts';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { envelopeDigest, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
@@ -7,7 +8,10 @@ import type { PlatformEnv } from './state-backend.ts';
 
 /** The Agent verifies a hosted owner reply before sending a claim or permit.
  * Keep this verifier independent of the seal ring and all issuance code. */
-export function hostedSourceRefusal(env: PlatformEnv, value: ClaimSource, provider: ClaimSource['provider'], binding: NonNullable<FrozenModelRoute['connection']>) {
+export function hostedSourceRefusal(env: PlatformEnv, value: ClaimSource, provider: ClaimSource['provider'],
+  binding: NonNullable<FrozenModelRoute['connection']>, occurrence?: {
+    nonce: string; target: OccurrenceTarget; route: FrozenModelRoute; proof: string | undefined;
+  }) {
   try {
     const id = requireInstallationScope(env)?.installationId;
     if (!value || typeof value !== 'object') return 'source_shape';
@@ -26,5 +30,16 @@ export function hostedSourceRefusal(env: PlatformEnv, value: ClaimSource, provid
     const expected = createHmac('sha256', Buffer.from(proof))
       .update(JSON.stringify(['engine-transport-v1', envelopeDigest(value), value.authorizedAt])).digest('hex');
     if (!constantTimeTextEqual(value.proof, expected)) return 'source_proof';
+    if (occurrence && (!occurrence.proof || !constantTimeTextEqual(occurrence.proof,
+      occurrencePermit(Buffer.from(proof), expected, occurrence.nonce, occurrence.target, occurrence.route)))) return 'source_proof';
   } catch { return 'source_proof'; }
+}
+
+// The companion still receives its v1 seal. Bind the owner's answer to this
+// Agent's single pending permit, even across retries on the same connection.
+export function occurrencePermit(key: Buffer, proof: string, nonce: string, target: OccurrenceTarget, route: FrozenModelRoute) {
+  return createHmac('sha256', key).update(JSON.stringify(['occurrence-permit-v1', proof, nonce, target.occurrenceId,
+    target.instanceId, target.submissionId, target.firstJobId, target.agentId, target.runsAsMembershipId,
+    target.engine, target.model, target.expiresAt, route.incarnation, route.tableRevision, route.modelsPolicyId,
+    route.sendPolicyId, route.connection?.endpointPolicyId])).digest('hex');
 }

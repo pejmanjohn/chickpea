@@ -333,8 +333,7 @@ export function standaloneEngineDeployment(env: unknown): boolean {
   catch { return false; }
 }
 
-// Enrollment describes capability only. A hosted operation must not even
-// read the staged native input or look up a scheduled engine occurrence.
+// Only standalone turns can use the unscoped Slack engine path.
 export function standaloneEnginesConfigured(env: unknown): env is EngineEnv {
   return standaloneEngineDeployment(env) && nativeEnginesConfigured(env);
 }

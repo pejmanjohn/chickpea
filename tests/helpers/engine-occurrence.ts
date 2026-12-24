@@ -1,3 +1,8 @@
+import { configureInstallationAdmission, configureWorkspaceSubscriptionEnrollment, resetInstallationAdmissionForTests } from '../../src/config/installation-admission.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../../src/config/platform-funding.ts';
+import { installationObjectName, installationOwnershipOf, scopeInstallationEnv } from '../../src/config/installation-scope.ts';
+import { seedSubscription } from '../fixtures/workspace-subscription.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './platform-funding.ts';
 import { routeAssignment } from '../../src/config/model-routing.ts';
 import assert from 'node:assert/strict';
 import type { TestContext } from 'node:test';
@@ -20,7 +25,7 @@ const failure: RoutineAgentSettlementV1 = {
   publicError: 'Task failed.', toolCallCount: 0, usage: null,
 };
 
-export async function fixture(t: TestContext, receipt = true, engine: 'claude-code' | 'codex' = 'claude-code') {
+export async function fixture(t: TestContext, receipt = true, engine: 'claude-code' | 'codex' = 'claude-code', installationId?: string) {
   const kit = await scheduleKit();
   t.after((await import('../fixtures/engine-binding.ts')).fixtureKeyring());
   const { db, actor } = kit;
@@ -28,23 +33,42 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
   const routine = await kit.add();
   const run = await kit.manual();
   const afterEngineStop = t.mock.fn(() => state().stopPending);
-  const stores = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture', afterEngineStop });
+  const route = { engine };
+  const raw = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
+  const env = installationId ? scopeInstallationEnv({ ...raw, CHICKPEA_TENANCY: 'installation' }, { installationId }) : raw;
+  const stores = buildTagStateStores(db, installationId ? env : {}, { gatewayLeaseOwner: 'fixture', afterEngineStop });
+  if (installationId) {
+    // Node SQLite cannot nest the hosted welcome flow's transaction.
+    const { IdentityStoreLogic } = await import('../../src/identity/store.ts');
+    stores.identity = new IdentityStoreLogic(db, { installation: () => stores.installationBinding.get()! });
+  }
   const ports = localGatewayAppStores(stores);
   const { routines, turnJobs, config } = stores;
   const job = turnJob(run.id);
   const { turn, assignment } = job;
-  const owner = await createSlackOwner(ports.identity, { teamId: WORKSPACE, userId: turn.userId });
+  const organizationId = installationId ? 'org_' + installationId : 'org_oss';
+  if (installationId) {
+    stores.installationBinding.bind({ organizationId, installationId });
+    configureInstallationAdmission(async () => 'admitted');
+    configureWorkspaceSubscriptionEnrollment(async () => true);
+    configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(), charge: async () => assert.fail() });
+    t.after(() => { resetInstallationAdmissionForTests(); resetPlatformFundingForTests(); });
+  }
+  const owner = await createSlackOwner(ports.identity, { organizationId, teamId: WORKSPACE, userId: turn.userId });
   const payer = owner.membership.id;
   Object.assign(turn, { workspaceId: WORKSPACE, channelId: CHANNEL, actorMembershipId: payer });
   const agentId = 'agent_engine';
   const model = engine === 'codex' ? 'openai/gpt-6.1-terra' : 'anthropic/claude-sonnet-4-6';
   config.createAgent({ id: agentId, name: 'Reader', instructions: 'Read.', enabled: true,
     creatorMembershipId: payer, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
-  const route = { engine };
-  const env = { ...workspaceEnv, CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]), ENGINE: unusedEngineBinding };
   useOfflineEngineLaneForTests(env);
   t.after(() => useOfflineEngineLaneForTests(undefined));
-  await enroll(ports.config, agentId, model, engine);
+  if (installationId) {
+    config.putAgentChannelGrant({ agentId, workspaceId: WORKSPACE, channelId: CHANNEL, status: 'active',
+      channelLabel: 'fixture', createdByMembershipId: payer });
+    await seedSubscription(db, engine === 'codex' ? 'openai' : 'anthropic', undefined, env);
+  } else await enroll(ports.config, agentId, model, engine);
   const account = config.putConnectionAccount({
     id: 'connection_orders', providerId: 'orders-mcp', label: 'Orders', workspaceId: WORKSPACE,
     ownerKind: 'team', createdByMembershipId: payer, secretRefId: 'secret_orders', lifecycle: 'ready',
@@ -55,13 +79,17 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
     allowedCapabilities: [], enabled: true });
   const agent = config.getAgent(agentId);
   Object.assign(assignment, { workspaceId: WORKSPACE, channelId: CHANNEL, agent, agentId, model });
-  const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, env), instructions: agent.instructions, memoryEpoch: 1,
+  const plan = compileRuntimePlanV2({ turn, assignment: await routeAssignment(assignment, ports.config, env, 'occurrence'),
+    ...(installationId ? { installation: installationOwnershipOf(env)! } : {}), instructions: agent.instructions, memoryEpoch: 1,
     ...engineRuntimeModel(route, model), effectiveConnections: await resolveEffectiveConnectionAccounts({
       config: ports.config, workspaceId: WORKSPACE, actorMembershipId: payer, agentId,
     }) });
-  turnJobs.enqueue(job);
-  const slackInstance = turnJobs.freezeRuntimePlan(job.id, plan).instanceId;
-  turnJobs.prepareFlueDispatch(job.id, 'Fixture', { generation: job.id });
+  let slackInstance = 'unused';
+  if (!installationId) {
+    turnJobs.enqueue(job);
+    slackInstance = turnJobs.freezeRuntimePlan(job.id, plan).instanceId;
+    turnJobs.prepareFlueDispatch(job.id, 'Fixture', { generation: job.id });
+  }
   const slack = engineAuthorityRequest({ instanceId: slackInstance, submissionId: 'submission', turnJobId: job.id }, plan, payer);
 
   // Simulate a future writer on the ordinary fixture without enabling funded admission.
@@ -74,7 +102,7 @@ export async function fixture(t: TestContext, receipt = true, engine: 'claude-co
   const { attempt, attemptId } = routines.startAdmissionAttempt({
     occurrenceId, owner: 'test', invokeStartedAt: START, leaseUntil: START + 1000,
   });
-  const instanceId = 'instance_test';
+  const instanceId = installationObjectName(env, 'instance_test');
   const submissionId = await keyedSubmissionId(CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, instanceId, attemptId);
   const subject = { kind: 'occurrence' as const, v: 1 as const, occurrenceId, attemptId, instanceId, submissionId };
   const prepare = () => routines.prepareAgentDispatch({

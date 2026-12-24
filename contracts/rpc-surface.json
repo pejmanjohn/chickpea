@@ -9554,6 +9554,7 @@
         "\"member_inactive\"",
         "\"not_owner\"",
         "\"not_staged\"",
+        "\"renewal_failed\"",
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
@@ -9582,6 +9583,7 @@
         {
           "object": {
             "kind": "\"workspace\"",
+            "occurrenceProof?": "string",
             "source": {
               "object": {
                 "accessEnvelope": {
@@ -9655,12 +9657,14 @@
         "\"member_inactive\"",
         "\"not_owner\"",
         "\"not_staged\"",
+        "\"renewal_failed\"",
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
         {
           "object": {
             "kind": "\"workspace\"",
+            "occurrenceProof?": "string",
             "source": {
               "object": {
                 "accessEnvelope": {
@@ -16075,6 +16079,7 @@
         "claimBy?": "number",
         "instanceId": "string",
         "kind": "\"occurrence\"",
+        "nonce?": "string",
         "occurrenceId": "string",
         "submissionId": "string",
         "v": "1"
@@ -17987,8 +17992,11 @@
         "kind": "\"engine_report\"",
         "status": {
           "union": [
+            "\"capacity\"",
             "\"plan_limit\"",
             "\"ready\"",
+            "\"renewal_failed\"",
+            "\"route_changed\"",
             "\"unavailable\""
           ]
         },
@@ -17999,9 +18007,12 @@
       "object": {
         "action": {
           "union": [
+            "\"capacity\"",
             "\"plan_limit\"",
             "\"ready\"",
-            "\"recover\""
+            "\"recover\"",
+            "\"renewal_failed\"",
+            "\"route_changed\""
           ]
         },
         "attemptId": "string",
@@ -22090,6 +22101,7 @@
         "\"member_inactive\"",
         "\"not_owner\"",
         "\"not_staged\"",
+        "\"renewal_failed\"",
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
@@ -22103,6 +22115,7 @@
         {
           "object": {
             "kind": "\"workspace\"",
+            "occurrenceProof?": "string",
             "source": {
               "object": {
                 "accessEnvelope": {

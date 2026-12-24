@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { authorizeEngineSource } from '../src/config/engine-source.ts';
+import { runningEngine } from '../src/routines/engine-execution.ts';
+import { occurrenceHost } from '../src/sandbox/native/engine-host.ts';
+import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { checkEngineAuthority } from '../src/config/engine-authority.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
@@ -202,7 +206,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const { scopeInstallationEnv } = await import('../src/config/installation-scope.ts');
     const { installedEngines, matchesConnection } = await import('../src/config/model-routing.ts');
     const { engineAccess, EngineReplyRefused, liveEngineModel, engineRouteFor } = await import('../src/agents/engine-route.ts');
-    const { authorizeEngineSource, engineScope } = await import('../src/config/engine-source.ts');
+    const { engineScope } = await import('../src/config/engine-source.ts');
     const { issueSource } = await import('../src/config/engine-transport.ts');
     const { readWorkspaceConnection } = await import('../src/config/workspace-connection-record.ts');
     const f = await fixture(t, true, engine);
@@ -240,3 +244,86 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await assert.rejects(issueSource(store, current), /invalid_engine_binding/);
   });
 }
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' hosted occurrence permits bind the installation and exact attached run in both directions', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+    const a = await fixture(t, true, engine, 'scope_a');
+    const b = await fixture(t, true, engine, 'scope_b');
+    for (const [own, other] of [[a, b], [b, a]] as const) {
+      const { stores, subject, env, plan } = own;
+      const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+      const host = occurrenceHost(env, target, { route: plan.modelRoute });
+      const issue = (nonce: string) => withCloudflareUserAgent(() =>
+        authorizeEngineSource(stores, env, { ...subject, nonce }, true));
+      assert.equal(await withCloudflareUserAgent(() => authorizeEngineSource(stores, env, subject, true)), 'allowed');
+      assert.equal(await authorizeEngineSource(stores, env, subject), 'route_changed');
+      const nonce = crypto.randomUUID();
+      const answer = await issue(nonce);
+      assert.equal(typeof answer, 'object', String(answer));
+      assert.ok(typeof answer === 'object' && answer.kind === 'workspace');
+      assert.equal(host.authorizeSource(answer.source), false);
+      assert.equal(await host.authorizePermit(async () => answer), false);
+      assert.throws(() => occurrenceHost(other.env, target, { route: other.plan.modelRoute }));
+      for (const [db, scope] of [[other.stores, env], [stores, other.env], [other.stores, other.env]] as const) {
+        const crossed = await authorizeEngineSource(db, scope, { ...subject, nonce }, true);
+        assert.ok(typeof crossed === 'string' && crossed !== 'allowed');
+      }
+      const changedRoute = occurrenceHost(env, target, { route: { ...plan.modelRoute!, incarnation: 'replaced' } });
+      assert.equal(await changedRoute.authorizePermit((_, challenge) => issue(challenge)), false);
+      const foreign = runningEngine(other.stores.routines, other.subject.occurrenceId)!;
+      const crossed = occurrenceHost(other.env, foreign.target, { route: other.plan.modelRoute });
+      assert.equal(await crossed.authorizePermit((_, challenge) => issue(challenge)), false);
+      for (const field of ['firstJobId', 'runsAsMembershipId', 'agentId', 'submissionId', 'occurrenceId']) {
+        const changed = occurrenceHost(env, { ...target, [field]: crypto.randomUUID() }, { route: plan.modelRoute });
+        assert.equal(await changed.authorizePermit((_, challenge) => issue(challenge)), false);
+      }
+      assert.equal(await host.authorizePermit((_, challenge) => issue(challenge)), true);
+      assert.equal(await host.authorizePermit((_, challenge) => issue(challenge)), false);
+    }
+  });
+}
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  for (const change of ['remove', 'replace', 'withdraw', 'member', 'incarnation', 'grant', 'pause', 'delete'] as const) {
+    test(engine + ' hosted occurrence rechecks ' + change + ' before the next permit', async t => {
+      t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+      const { db, stores, env, subject, payer, control, agent } = await fixture(t, true, engine, 'scope_a');
+      const issue = () => withCloudflareUserAgent(() =>
+        authorizeEngineSource(stores, env, { ...subject, nonce: crypto.randomUUID() }, true));
+      assert.equal(typeof await issue(), 'object');
+      switch (change) {
+        case 'remove': db.run("DELETE FROM app_settings WHERE key LIKE 'provider.%.connection'"); break;
+        case 'replace': db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key LIKE 'provider.%.connection'", crypto.randomUUID()); break;
+        case 'withdraw': (await import('../src/config/installation-admission.ts')).configureWorkspaceSubscriptionEnrollment(async () => false); break;
+        case 'member': db.run("UPDATE identity_memberships SET status = 'removed' WHERE membership_id = ?", payer); break;
+        case 'incarnation': db.run('UPDATE config_agents SET credential_incarnation = ? WHERE id = ?', 'agent_' + '0'.repeat(32), agent.id); break;
+        case 'grant': t.mock.method(stores.config, 'listAgentChannelGrants', () => []); break;
+        case 'pause': control('pause'); break;
+        case 'delete': db.run('UPDATE routines SET deleted_at = ?', START); break;
+      }
+      const denied = await issue();
+      assert.ok(typeof denied === 'string' && denied !== 'allowed');
+    });
+  }
+}
+
+test('a hosted source expires at fifteen seconds and cannot be reused for a second claim', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { stores, env, plan, subject } = await fixture(t, true, 'claude-code', 'scope_a');
+  const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+  const engineLink = t.mock.fn(async () => ({ ok: false, reason: 'capacity' } as const));
+  const { startCommand } = await import('./fixtures/engine-container.ts');
+  for (const expired of [true, false]) {
+    const host = occurrenceHost(env, target, { route: plan.modelRoute, sandbox: { engineLink } });
+    const session = host.open();
+    const check = (_: boolean, nonce: string) => withCloudflareUserAgent(() =>
+      authorizeEngineSource(stores, env, { ...subject, nonce }, true));
+    assert.equal(await host.authorizePermit(check), true);
+    if (expired) t.mock.timers.tick(15_000);
+    const send = () => session.exchange({ job: session.job, command: startCommand });
+    await assert.rejects(send);
+    await assert.rejects(send);
+    assert.equal(engineLink.mock.callCount(), expired ? 0 : 1);
+  }
+});

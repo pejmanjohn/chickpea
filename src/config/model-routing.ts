@@ -136,7 +136,7 @@ export async function toolModelRoute(vendor: Vendor, selections: FrozenToolSelec
 }
 
 export async function resolveModelRoute(model: string, config: Reader, env?: PlatformEnv, frozen?: FrozenModelRoute,
-  grantedFunding?: 'platform' | 'customer', purpose?: 'choice' | import('../slack/types.ts').NormalizedSlackTurn) {
+  grantedFunding?: 'platform' | 'customer', purpose?: 'choice' | 'occurrence' | import('../slack/types.ts').NormalizedSlackTurn) {
   const provider = model.split('/')[0]!;
   const view = workspaceVendor(provider) ? await readSelection(config, provider, env) : undefined;
   const payer = frozen?.payer ?? (view?.method === 'subscription' ? 'workspace-subscription'
@@ -153,7 +153,7 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
     }
     const { hostedSlackTurn, warmRefusal, currentRefusal } = await import('./hosted-engine.ts');
     const { requireInstallationScope } = await import('./installation-scope.ts');
-    if (purpose !== 'choice' && (!hostedSlackTurn(purpose) || purpose.workspaceId !== view.workspaceId) ||
+    if (purpose !== 'choice' && purpose !== 'occurrence' && (!hostedSlackTurn(purpose) || purpose.workspaceId !== view.workspaceId) ||
         view.installationId !== requireInstallationScope(env)?.installationId ||
         await warmRefusal(env, provider) || currentRefusal(env, provider) ||
         routeFor(provider, payer, env)?.harness !== subscriptionEngines[provider]) return;
@@ -173,7 +173,7 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
 }
 
 export async function routeAssignment<T extends ResolvedAssignment>(assignment: T, config: Reader, env?: PlatformEnv,
-  turn?: import('../slack/types.ts').NormalizedSlackTurn): Promise<T & ResolvedAssignment> {
+  turn?: 'occurrence' | import('../slack/types.ts').NormalizedSlackTurn): Promise<T & ResolvedAssignment> {
   if (!assignment.model || assignment.modelUnavailable) return assignment;
   const { modelCredential, modelRoute, ...rest } = assignment;
   const route = await resolveModelRoute(assignment.model, config, env, modelRoute,
