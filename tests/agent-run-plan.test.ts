@@ -116,7 +116,7 @@ test('a routine freezes only the connections its schedule admitted, and its codi
     });
 
     assert.deepEqual(await freezeRoutineFixturePlan(lane, routineUnready!),
-      { failure: 'tool_failed: The routine could not complete safely.' });
+      { failure: 'tool_failed: The model provider needs setup before this routine can run.' });
   });
 });
 
