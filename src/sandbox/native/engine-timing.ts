@@ -12,6 +12,9 @@ const daemonPhases = [
   ...failurePhases,
 ] as const;
 const FAILURE_TAG = 1000;
+export const providerPhases = [
+  'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'first_answer_delta', 'last_byte', 'usage_report',
+] as const;
 const phases = [
   ...daemonPhases,
   'step_to_link', 'answer_to_flue', 'authorize_start', 'authorize_permit', 'authorize_result',
@@ -20,13 +23,13 @@ const phases = [
   'admission', 'reserve', 'container_start', 'inactivity_timeout', 'intercept_http', 'intercept_https',
   'readiness', 'active_commit', 'daemon_start', 'daemon_attach', 'daemon_poll', 'daemon_permit',
   'daemon_result', 'daemon_stop', 'daemon_erase', 'spend_commit', 'revoke', 'destroy',
-  'body_read', 'grant_check', 'grant_spend', 'upstream_headers', 'first_sse', 'last_byte', 'usage_report',
+  ...providerPhases,
   'prepare', 'claim', 'prepare_dispatch', 'prepare_ingress', 'claim_encode', 'prepare_requested', 'parked_verified', 'claim_received', 'claim_to_first_request',
   'spare_age', 'spare_drop', 'claim_fallback', 'spare_hit', 'spare_miss', 'spare_bind', 'spare_refill',
   'claim_parked', 'claim_booting', 'claim_none',
   'prepare_to_parked', 'owner_promotion', 'idle_promotion', 'readiness_retry', 'daemon_prepare', 'daemon_claim', 'daemon_restore',
 ] as const;
-const outcomes = ['ok', 'refused', 'error'] as const;
+export const outcomes = ['ok', 'refused', 'error'] as const;
 type Outcome = typeof outcomes[number];
 type Phase = typeof phases[number];
 export interface EngineSpan {

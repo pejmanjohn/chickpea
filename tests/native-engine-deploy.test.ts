@@ -39,6 +39,7 @@ const vars = {
   CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(now + 86_400_000),
   CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
 };
+const fixtureVars = { CHICKPEA_ENGINE_LOG_PROBE: '1' };
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const auth = ['auth', 'token', '--json'];
 const list = ['containers', 'images', 'list', '--json', '--filter', '^(' + account + '/)?' + app + '$'];
@@ -69,7 +70,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    probe: false, authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
+    probe: false, failProbe: false, staleProbeSettings: false, authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
     retainSecrets: false, staleRing: [] as string[], companionVersion: 'version-companion', failedRemoval: '',
     mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
@@ -116,6 +117,7 @@ function harness(t: TestContext) {
       assert.ok(state.upload);
       events.push('probe');
       state.probe = false;
+      if (state.failProbe) throw new Error('probe failed');
     },
     signals, holdUntil: () => state.sharedEnd,
     sleep: async (ms: number) => {
@@ -238,7 +240,7 @@ function harness(t: TestContext) {
           ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
             define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
           }),
-          vars: { ...vars, ...(env[codexSwitch] ? { [codexSwitch]: 'on' } : {}), CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
+          vars: { ...vars, ...(state.probe ? fixtureVars : {}), ...(env[codexSwitch] ? { [codexSwitch]: 'on' } : {}), CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
           migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }, { tag: 'v2', new_sqlite_classes: ['EngineOwner'] }],
@@ -308,16 +310,17 @@ function harness(t: TestContext) {
         assert.ok(init.body instanceof FormData);
         const patch = JSON.parse(String(init.body.get('settings')));
         const retained = patch.bindings.some((item: { name: string }) => item.name === codexSecret);
+        const parkedVars = 'CHICKPEA_ENGINE_LOG_PROBE' in state.vars ? { ...inert, ...fixtureVars } : inert;
         assert.deepEqual(patch, { bindings: [
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
           ...(state.migration === 'v2' ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
           ...(retained ? [{ name: codexSecret, type: 'secret_text', text: placeholder }] : []),
-          ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
+          ...Object.entries(parkedVars).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
         if (!state.dropped) {
-          state.vars = state.keepSwitch ? { ...inert, ...{ [codexSwitch]: 'on' } } : inert;
+          state.vars = state.keepSwitch ? { ...parkedVars, ...{ [codexSwitch]: 'on' } } : parkedVars;
           if (!state.retainSecrets && !state.keepRing) state.ring = [];
           if (!retained && !state.retainSecrets && !state.keepCodex) state.codex = '';
         }
@@ -362,7 +365,8 @@ function harness(t: TestContext) {
         ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
-      if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings, bindings: companionBindings });
+      if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings,
+        bindings: state.staleProbeSettings ? companionBindings.filter(item => item.name !== 'CHICKPEA_ENGINE_LOG_PROBE') : companionBindings });
       if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app, ...state.appDetail });
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
@@ -1086,6 +1090,25 @@ test('only an explicit lane rehearsal selects the private fixture and checks the
   assert.ok(h.events.includes('probe'));
   assert.equal(h.calls.filter(call => call[0] === 'deploy').length, 2);
   await assert.rejects(h.run('verify', '--probe-logs'), /Usage/);
+});
+
+test('verification refuses a probe fixture, even if its transport receipt matches', async t => {
+  const h = harness(t);
+  h.state.vars = { ...vars, ...fixtureVars };
+  await assert.rejects(h.run('verify'), /fixture.*npm run deploy -- native-engine.*without --probe-logs/s);
+});
+
+test('a failed log probe leaves a recognizable parked fixture until a normal upload replaces it', async t => {
+  const h = harness(t);
+  h.state.probe = h.state.failProbe = true;
+  h.state.staleProbeSettings = true; // Settings may still describe the preceding upload when park starts.
+  await assert.rejects(h.run('deploy', '--probe-logs'), /Automatic park succeeded.*fixture.*npm run deploy -- native-engine.*without --probe-logs/s);
+  assert.ok(h.events.includes('probe'));
+  assert.deepEqual(h.state.vars, { ...inert, ...fixtureVars });
+  await assert.rejects(h.run('verify'), /fixture.*without --probe-logs/s);
+  await h.run('deploy');
+  await h.run('verify');
+  assert.deepEqual(h.state.vars, vars);
 });
 
 test('the log proof needs the matching denial and scans complete stored events on every page', async () => {

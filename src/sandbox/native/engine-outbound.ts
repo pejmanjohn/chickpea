@@ -5,7 +5,7 @@ import { scopeInstallationEnv } from '../../config/installation-scope.ts';
 import { companionRoutes, decodeEngine } from './engine-spec.ts';
 import { companion } from './engine-policies.ts';
 import {
-  denied, localReply, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
+  denied, localReply, loggedMethods, isRecord, json, UPSTREAM_ERROR_BODY, type EngineOutboundDeps, type OutboundEnv,
   type Arrival, type OutboundPolicy, type Outcome, type UsageReport,
 } from './engine-policy.ts';
 import { engineUntil } from './engine-config.ts';
@@ -40,16 +40,26 @@ class OutboundTiming extends EngineTiming {
   private readonly defer: (task: Promise<unknown>) => void;
   constructor(defer: (task: Promise<unknown>) => void) { super(); this.defer = defer; }
 
+  // A platform waitUntil timeout warning could retain the intercepted URL.
+  // Give each write, close or fallback RPC its own shorter, quiet deadline.
+  private deliver(task: Promise<void>) {
+    this.defer(new Promise<void>(resolve => {
+      const timer = setTimeout(resolve, 10_000);
+      const done = () => { clearTimeout(timer); resolve(); };
+      void task.then(done, done);
+    }));
+  }
+
   send(line: unknown) {
     try {
       const task = this.writer ? this.writer.write(new TextEncoder().encode(JSON.stringify(line) + '\n')) : this.denied?.(line);
-      if (task) this.defer(task.catch(() => {}));
+      if (task) this.deliver(task);
     } catch { /* Never await delivery or propagate a broken stream. */ }
   }
 
   end() {
     if (this.refs && this.writer) this.send(this.finishTrace());
-    try { if (this.writer) this.defer(this.writer.close().catch(() => {})); }
+    try { if (this.writer) this.deliver(this.writer.close()); }
     catch { /* Already closed. */ }
   }
 }
@@ -77,28 +87,28 @@ async function answer(
   request: Request, rawEnv: unknown, target: ReturnType<typeof owner>, deps: EngineOutboundDeps, timing: OutboundTiming, registry: Policies,
 ): Promise<Outcome> {
   const env = rawEnv as OutboundEnv;
-  const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
-  if (!target || Date.now() >= until) return denied('denied_request');
+  if (!target) return denied('denied_request');
   const { engine, containerId, installationId } = target;
   const { policy, provider } = registry[engine]!;
+  const address = () => {
+    const id = env.ENGINE.idFromString(containerId);
+    return id.toString() === containerId ? id : undefined;
+  };
+  // Resolve a fresh stub only when no writer is available, including after
+  // a failed check. This RPC never touches the grant.
+  timing.denied = line => {
+    const id = address();
+    return id ? env.ENGINE.get(id).recordDenied(engine, line, installationId) : Promise.resolve();
+  };
+  const until = engineUntil(env.CHICKPEA_ENGINE_UNTIL);
+  if (Date.now() >= until) return denied('denied_request');
   if (env.CHICKPEA_TENANCY === 'installation') {
     if (!installationId ||
         !companionRoutes(env.CHICKPEA_NATIVE_ENGINES).some(route => route.engine === engine)) return denied('denied_request');
   } else if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
   const installation = installationId ? { installationId } : {};
   const decision = policy.identify(request);
-  const address = () => {
-    const id = env.ENGINE.idFromString(containerId);
-    return id.toString() === containerId ? id : undefined;
-  };
-  if (!decision || 'response' in decision) {
-    // No check to carry a sink. One background RPC, with no grant or token.
-    timing.denied = line => {
-      const id = address();
-      return id ? env.ENGINE.get(id).recordDenied(engine, line, installationId) : Promise.resolve();
-    };
-    return decision ?? denied('denied_request');
-  }
+  if (!decision || 'response' in decision) return decision ?? denied('denied_request');
   const { placeholder } = decision;
   const id = address();
   if (!id) return denied('denied_request');
@@ -240,8 +250,6 @@ async function answer(
   };
 }
 
-const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
-
 export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = companion) {
   const loggedPath = (url: string) => {
     for (const { policy } of Object.values(registry)) {
@@ -266,7 +274,7 @@ export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = co
         decision: outcome.decision, rejected: timing.rejected,
         ...('reason' in outcome ? { reason: outcome.reason } : {}),
         ...(outcome.decision === 'models' ? { modelCount: outcome.modelCount } : {}),
-        method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
+        method: loggedMethods.includes(request.method) ? request.method : 'other', path: loggedPath(request.url),
         status: outcome.response.status, seq: outcome.seq, ms: began === undefined ? 0 : deps.now() - began,
         limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
         errorCode: outcome.errorCode, errorParam: outcome.errorParam,

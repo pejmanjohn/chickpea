@@ -331,6 +331,7 @@ test('restore rejects with a fixed error and a failed background vacancy probe l
 });
 
 test('EngineOutbound.fetch never writes a console line, even if delivery stalls or throws', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls: unknown[] = [];
   for (const key of Object.keys(console)) {
     if (typeof Reflect.get(console, key) === 'function' && !key.startsWith('_')) {
@@ -352,6 +353,11 @@ test('EngineOutbound.fetch never writes a console line, even if delivery stalls 
   assert.deepEqual(calls, []);
   assert.equal(sent, 2);
   assert.equal(background.length, 1);
+  t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([
+    Promise.all(background).then(() => 'settled'), new Promise(resolve => setImmediate(resolve, 'pending')),
+  ]), 'settled');
+  assert.deepEqual(calls, []);
 });
 
 test('the object validates split and coalesced log records and ignores extra fields and forged traces', async t => {
@@ -371,4 +377,55 @@ test('the object validates split and coalesced log records and ignores extra fie
   assert.deepEqual(JSON.parse(String(logs.mock.calls[0]!.arguments[0])), { component: 'engine_egress', event: 'request', ...line });
   assert.deepEqual(traces.mock.calls[0]!.arguments, [{ event: 'chickpea.native_engine.trace', process: 'outbound',
     ...refs, spans: [], dropped: 0, anchorMs: 1 }]);
+});
+
+test('recordDenied requires the owning installation even on a wake by ID', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const storage = new EngineMemory();
+  storage.kv.set('chickpea.engine.installation.v1', 'one');
+  const rpc = new NativeEngine({ id: 'a'.repeat(64), storage } as never, {
+    CHICKPEA_TENANCY: 'installation', CHICKPEA_NATIVE_ENGINES: '[]',
+  } as never);
+  const line = { method: 'GET', path: 'other', ms: 1, status: 520, decision: 'denied_request' };
+  await rpc.recordDenied('claude-code', line, 'two');
+  await rpc.recordDenied('claude-code', line);
+  assert.equal(logs.mock.callCount(), 0);
+  await rpc.recordDenied('claude-code', line, 'one');
+  assert.equal(logs.mock.callCount(), 1);
+});
+
+test('the object replaces an unlisted path in both request and failure logs', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const failures = t.mock.method(console, 'warn', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  recordOutbound('codex', 'a'.repeat(64), {
+    method: 'GET', path: '/private', ms: 1, status: 520, decision: 'denied_request',
+  });
+  assert.equal(JSON.parse(logs.mock.calls[0]!.arguments[0]).path, 'other');
+  assert.equal(failures.mock.calls[0]!.arguments[0].path, 'other');
+});
+
+test('unknown labels and bad numbers affect only their own fields', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  recordOutbound('claude-code', 'a'.repeat(64), {
+    method: 'POST', path: '/v1/messages', decision: 'upstream_refused', status: 429, ms: -1, seq: Infinity,
+    modelCount: 'private', errorType: 'private', planRefusal: 'private', limits: { status: 'private', 'overage-in-use': 'true' },
+  });
+  assert.deepEqual(JSON.parse(logs.mock.calls[0]!.arguments[0]), {
+    component: 'engine_egress', event: 'request', method: 'POST', path: '/v1/messages', decision: 'upstream_refused',
+    status: 429, errorType: 'other', planRefusal: 'other', limits: { status: 'other', 'overage-in-use': 'true' },
+  });
+});
+
+test('a bad provider span field leaves the other trace fields intact', async t => {
+  const traces = t.mock.method(console, 'info', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  const refs = { turnRef: 'turn_' + 'b'.repeat(24), launchRef: crypto.randomUUID() };
+  recordOutbound('claude-code', 'a'.repeat(64), {
+    anchorMs: 10, dropped: 0, spans: [{ name: 'provider', phase: 'private', outcome: 'ok', startMs: 1, endMs: -1 }],
+  }, refs);
+  assert.deepEqual(JSON.parse(JSON.stringify(traces.mock.calls[0]!.arguments[0])).spans, [
+    { name: 'provider', phase: 'other', outcome: 'ok', startMs: 1 },
+  ]);
 });

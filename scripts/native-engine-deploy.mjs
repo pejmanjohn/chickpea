@@ -17,7 +17,7 @@ import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEn
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
-import { application, checkLane, cloudflare, CompanionError, companionObservability, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { application, checkLane, cloudflare, CompanionError, companionObservability, currentVersion, inspect, probeBinding, replaceFixture, requireState, secret } from './lib/native-engine-readback.mjs';
 import { engineTransport, OPERATOR_SECRETS_ENV, retiredEngineInputs, ringPrefix } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
@@ -201,10 +201,15 @@ function interrupted(file, name, print) {
   print({ interrupted: { command, name, CHICKPEA_ENGINE_UNTIL, startedAt } });
 }
 
-async function park(api, name, record, sleep) {
+async function park(api, name, record, sleep, probe = false) {
   const base = '/workers/scripts/' + name;
   const inventory = await api(base + '/settings').catch(() => undefined);
-  const slots = (Array.isArray(inventory?.bindings) ? inventory.bindings : []).flatMap(item =>
+  // Parking replaces all vars but leaves the uploaded code in place. Keep
+  // the fixture marker, failing closed if we cannot inspect the bindings.
+  const bindings = Array.isArray(inventory?.bindings) ? inventory.bindings : undefined;
+  const mayBeFixture = probe || !bindings || bindings.some(item => item?.name === probeBinding);
+  const parkedVars = mayBeFixture ? { ...inert, [probeBinding]: '1' } : inert;
+  const slots = (bindings ?? []).flatMap(item =>
     typeof item?.name === 'string' && (item.name.startsWith(ringPrefix) ||
       retiredEngineInputs.includes(item.name) && item.type === 'secret_text') ? [item.name] : []);
   const disabled = { type: 'secret_text', name: secret, text: parked };
@@ -226,7 +231,7 @@ async function park(api, name, record, sleep) {
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
     // Keep an invalid transport sentinel. Omission alone need not remove a secret.
     ...ownerBinding, disabled,
-    ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
+    ...Object.entries(parkedVars).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
     await api(base + '/settings', 'PATCH', { body });
@@ -253,7 +258,7 @@ async function park(api, name, record, sleep) {
     requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
     const transport = resources.bindings.filter(item => item.name === secret);
     requireState(transport.length === 1 && transport[0].type === 'secret_text', 'Could not confirm parked secret binding.');
-    for (const [key, value] of Object.entries(inert)) {
+    for (const [key, value] of Object.entries(parkedVars)) {
       const matches = resources.bindings.filter(item => item.name === key);
       requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
         'Could not confirm parked ' + key + '.');
@@ -263,7 +268,7 @@ async function park(api, name, record, sleep) {
   } catch (error) {
     return { tokenReplaced: true, parked: false, readbackError: reason(error) };
   }
-  return { tokenReplaced: true, parked: true, vars: inert };
+  return { tokenReplaced: true, parked: true, vars: parkedVars };
 }
 
 async function uploadSecret(directory, values, run, signals) {
@@ -602,15 +607,15 @@ export async function nativeEngineCommand(args, {
       writePrivateJson(statusPath, status);
       print({ expiry });
       const config = configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE);
-      const publish = async main => {
-        writePrivateJson(configPath, { ...config, main });
+      const publish = async (main, fixture = false) => {
+        writePrivateJson(configPath, { ...config, main, vars: fixture ? { ...vars, [probeBinding]: '1' } : vars });
         await uploadSecret(directory, values, run, signals);
-        return inspect(api, name, repository, { image, vars }, { onVersion: record });
+        return inspect(api, name, repository, { image, vars, fixture }, { onVersion: record });
       };
       let report;
       try {
         if (probe) {
-          await publish(join(root, 'scripts/fixtures/native-engine-log-worker.mjs'));
+          await publish(join(root, 'scripts/fixtures/native-engine-log-worker.mjs'), true);
           await probeLogs({ directory, account, api, name, fence });
           print({ companionLogProbe: 'passed' });
         }
@@ -622,14 +627,14 @@ export async function nativeEngineCommand(args, {
         parking = true;
         let outcome;
         try {
-          const result = await park(api, name, record, sleep);
+          const result = await park(api, name, record, sleep, probe);
           outcome = result.parked ? 'Automatic park succeeded.'
             : 'Automatic park failed verification. The token was replaced. ' + result.readbackError + ' Verify immediately.';
         } catch (failure) {
           outcome = 'Automatic park failed. ' + reason(failure)
             + (/^PUT .* returned HTTP 404/.test(reason(failure)) ? ' No companion Worker found. Verify before retrying.' : ' Run park immediately.');
         }
-        throw new CompanionError(reason(error) + '\n' + outcome);
+        throw new CompanionError(reason(error) + '\n' + outcome + (probe ? '\n' + replaceFixture : ''));
       }
       print(report);
     }

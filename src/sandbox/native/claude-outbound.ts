@@ -45,15 +45,17 @@ export const limitClasses = {
   'representative-claim': ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps'],
 };
 /** The two refusals that mean the plan token was not taken as Claude Code's own use. The message is matched and never logged. */
-const PLAN_REFUSALS = [
+export const PLAN_REFUSALS = [
   ['third_party_usage', /^Third-party apps now draw from your extra usage/],
   ['not_claude_code', /only authorized for use with Claude Code/],
 ] as const;
 
 /** Which check refused a request's content. The log line carries one of these words and nothing the container chose. */
-type Refusal =
-  | 'header_version' | 'header_beta'
-  | 'body_size' | 'body_syntax' | 'body_depth' | 'body_shape' | 'body_field' | 'body_type' | 'body_text';
+export const claudeRefusals = [
+  'header_version', 'header_beta', 'body_size', 'body_syntax', 'body_depth', 'body_shape', 'body_field', 'body_type', 'body_text',
+] as const;
+type Refusal = typeof claudeRefusals[number];
+export const claudePaths = ['/v1/messages', '/api/claude_code/policy_limits'];
 
 export type EngineEgressDecision =
   | { kind: 'messages'; placeholder: string; beta: boolean }
@@ -383,7 +385,7 @@ export const messagesPolicy: OutboundPolicy = {
   },
   path(url) {
     const { pathname } = new URL(url);
-    return pathname === '/v1/messages' || pathname === '/api/claude_code/policy_limits' ? pathname : undefined;
+    return claudePaths.includes(pathname) ? pathname : undefined;
   },
   identify(request) {
     const decision = decideEngineEgress(request);

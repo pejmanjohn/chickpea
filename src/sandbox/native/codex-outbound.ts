@@ -23,8 +23,11 @@ export function codexPictureUrl(edit: boolean) {
   return BASE + (edit ? 'codex/images/edits' : 'codex/images/generations');
 }
 
+const responsesLabel = 'responses';
+export const codexPaths = [responsesLabel, ...STARTUP.values()];
+
 export function codexPathLabel(url: string) {
-  return url === RESPONSES ? 'responses' : STARTUP.get(url) ?? 'other';
+  return url === RESPONSES ? responsesLabel : STARTUP.get(url) ?? 'other';
 }
 
 export function codexEndpoint({ method, url }: Request) {
@@ -50,7 +53,8 @@ export interface CodexBinding {
 }
 
 type Credential = { accessToken: string; accountId: string };
-type Refusal = 'route' | 'headers' | 'placeholder' | 'body_size' | 'body_syntax' | 'body_shape' | 'tools' | 'metadata';
+export const codexRefusals = ['route', 'headers', 'placeholder', 'body_size', 'body_syntax', 'body_shape', 'tools', 'metadata'] as const;
+type Refusal = typeof codexRefusals[number];
 export type CodexDecision =
   | { kind: 'deny'; reason: Refusal }
   | { kind: 'local'; placeholder: string; status: 404 }

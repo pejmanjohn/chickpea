@@ -189,7 +189,11 @@ against the companion version. Use the same UTC window as the main turn.
 - Search messages for `engine_egress`. A `request` gives the route label,
   grant or policy decision, status, duration and any recognized refusal
   class. `engine_token_rejected` means the provider rejected a credential.
-  A forwarded request can still fail while streaming.
+  A forwarded request can still fail while streaming. The owning object
+  records the outcome, including expired requests and failed grant checks.
+  A request that cannot reach an owning object leaves no record or counter.
+  Delivery is best effort. Each background delivery stops waiting after
+  ten seconds.
 - Filter `event` to `chickpea.native_engine.trace` and group by `launchRef`
   for container, daemon and provider timings. Here `turnRef` hashes the
   turn job. `chickpea.codex.launch` and `chickpea.codex.failure` identify
@@ -211,7 +215,9 @@ environment, run `npm run verify:host -- --wait-ms 600000 npm run deploy -- nati
 The temporary private entry point sends a marked request, writes to container
 stderr and triggers a guarded RPC exception. After ingestion, the check requires
 the matching denial and rejects any marker in the stored window. It publishes
-the normal entry point on success. A failed upload check follows automatic park.
+the normal entry point on success. Automatic parking after a failure can leave
+the QA fixture installed. Verification refuses that fixture. After addressing
+the failure, run the same command without `--probe-logs` to replace it.
 
 ## Correlated invocations and traces
 

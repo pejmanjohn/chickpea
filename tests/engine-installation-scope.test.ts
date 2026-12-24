@@ -790,14 +790,18 @@ test('outbound rejects foreign props at the object and independently requires an
   const read = t.mock.method(a.f.storage, 'get');
   assert.equal((await l.outbound(request(), l.env, { ...a.props, installationId: 'b' })).status, 520);
   assert.equal(read.mock.callCount(), 0);
-  const get = t.mock.method(l.env.ENGINE, 'get');
+  const denied = t.mock.method(a.target, 'recordDenied');
+  const grants = t.mock.method(a.target, 'engineEgress');
   const { installationId: _, ...unscoped } = a.props;
   assert.equal((await l.outbound(request(), l.env, unscoped)).status, 520);
   const until = l.env.CHICKPEA_ENGINE_UNTIL;
   l.env.CHICKPEA_ENGINE_UNTIL = String(Date.now());
   assert.equal((await l.outbound(request(), l.env, a.props)).status, 520);
   l.env.CHICKPEA_ENGINE_UNTIL = until;
-  assert.equal(get.mock.callCount(), 0);
+  assert.deepEqual(denied.mock.calls.map(call => call.arguments[2]), [undefined, 'a']);
+  assert.equal(grants.mock.callCount(), 0);
+  assert.equal(read.mock.callCount(), 0);
+  grants.mock.restore();
   const egress = a.target.engineEgress.bind(a.target);
   for (const patch of [{ installationId: 'b' }, { deploymentId: 'b' }]) {
     const calls = t.mock.method(a.target, 'engineEgress', async (call: Parameters<typeof egress>[0]) => {

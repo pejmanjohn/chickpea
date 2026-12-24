@@ -1,30 +1,35 @@
 import * as v from 'valibot';
 import { codexErrorFields } from './codex-refusal.ts';
-import { limitClasses } from './claude-outbound.ts';
+import { claudePaths, claudeRefusals, limitClasses, PLAN_REFUSALS } from './claude-outbound.ts';
+import { codexPaths, codexRefusals } from './codex-outbound.ts';
+import { loggedMethods, refusalTypes, type Outcome } from './engine-policy.ts';
 import { companion } from './engine-policies.ts';
-import { validRefs, type TimingRefs } from './engine-timing.ts';
+import { outcomes, providerPhases, validRefs, type TimingRefs } from './engine-timing.ts';
 
 // RPC callers can supply arbitrary bytes. Reconstruct both records from a closed
 // vocabulary inside NativeEngine. Never log the bytes, decoder errors or extras.
-const number = v.pipe(v.number(), v.finite(), v.minValue(0));
+const decisions = {
+  denied_request: true, denied_grant: true, denied_content: true, failed: true,
+  forwarded: true, upstream_refused: true, models: true, local: true,
+} satisfies Record<Outcome['decision'], true>;
+const label = (values: readonly string[]) => v.fallback(v.picklist([...values, 'other']), 'other');
+const number = v.fallback(v.optional(v.pipe(v.number(), v.finite(), v.minValue(0))), undefined);
+const limits = v.object(Object.fromEntries(Object.entries(limitClasses).map(([k, values]) => [k, v.optional(label(values))])));
 const request = v.object({
-  decision: v.picklist(['denied_request', 'denied_grant', 'denied_content', 'failed', 'forwarded', 'upstream_refused', 'models', 'local']),
-  reason: v.optional(v.picklist(['route', 'headers', 'placeholder', 'tools', 'metadata', 'header_version', 'header_beta',
-    'body_size', 'body_syntax', 'body_depth', 'body_shape', 'body_field', 'body_type', 'body_text'])),
-  method: v.picklist(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'other']),
-  path: v.picklist(['other', '/v1/messages', '/api/claude_code/policy_limits', 'responses', 'models', 'accounts', 'settings']),
-  ms: number, status: number, seq: v.optional(number), modelCount: v.optional(number),
-  planRefusal: v.optional(v.picklist(['third_party_usage', 'not_claude_code'])),
-  errorType: v.optional(v.picklist(['invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error',
-    'request_too_large', 'rate_limit_error', 'api_error', 'overloaded_error', 'server_error', 'other'])),
-  limits: v.optional(v.object(Object.fromEntries(Object.entries(limitClasses).map(([k, values]) => [k, v.optional(v.picklist(values))])))),
+  decision: label(Object.keys(decisions)),
+  reason: v.optional(label([...claudeRefusals, ...codexRefusals])),
+  method: label(loggedMethods),
+  path: label([...claudePaths, ...codexPaths]),
+  ms: number, status: number, seq: number, modelCount: number,
+  planRefusal: v.optional(label(PLAN_REFUSALS.map(([name]) => name))),
+  errorType: v.optional(label(refusalTypes)),
+  limits: v.fallback(v.optional(limits), undefined),
 });
 const trace = v.object({
   anchorMs: number, dropped: number,
   spans: v.pipe(v.array(v.object({
-    name: v.literal('provider'), phase: v.picklist(['grant_check', 'grant_spend', 'body_read', 'upstream_headers',
-      'first_sse', 'first_answer_delta', 'last_byte', 'usage_report']),
-    startMs: number, endMs: number, outcome: v.picklist(['ok', 'refused', 'error']),
+    name: v.literal('provider'), phase: label(providerPhases),
+    startMs: number, endMs: number, outcome: label(outcomes),
   })), v.maxLength(64)),
 });
 

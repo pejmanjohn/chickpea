@@ -3,6 +3,8 @@ import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
 export const secret = transportKey;
+export const probeBinding = 'CHICKPEA_ENGINE_LOG_PROBE';
+export const replaceFixture = 'The QA log fixture may still be installed. Run npm run verify:host -- --wait-ms 600000 npm run deploy -- native-engine without --probe-logs.';
 export const companionObservability = {
   enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false, head_sampling_rate: 1 }, traces: { enabled: false },
 };
@@ -207,6 +209,11 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
   const legacy = allowLegacy && tag === 'v1';
   if (!legacy) expect('service.default_environment.script.migration_tag', tag, 'v2');
   const { resources, id } = await currentVersion(api, name);
+  const fixture = resources.bindings.some(item => item?.name === probeBinding);
+  if (fixture) {
+    requireState(expected?.fixture || (allowLegacy && !expected), replaceFixture);
+    expect(probeBinding + '.text', binding(resources.bindings, probeBinding, 'plain_text').text, '1');
+  } else requireState(!expected?.fixture, 'Missing QA log fixture marker.');
   const engine = binding(resources.bindings, 'ENGINE', 'durable_object_namespace');
   expect('ENGINE.class_name', engine.class_name, 'NativeEngine');
   expect('ENGINE.script_name', engine.script_name ?? name, name);
@@ -233,7 +240,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     vars[key] = binding(resources.bindings, key, 'plain_text').text;
     if (expected) expect(key + '.text', vars[key], expected.vars[key]);
   }
-  expect('resources.bindings.length', resources.bindings.length, legacy ? 5 : 6);
+  expect('resources.bindings.length', resources.bindings.length, (legacy ? 5 : 6) + Number(fixture));
   expect('CHICKPEA_TENANCY.text', vars.CHICKPEA_TENANCY, 'standalone');
   const parked = vars.CHICKPEA_ENGINE_UNTIL === '0';
   if (parked) expect('CHICKPEA_NATIVE_ENGINES.text', vars.CHICKPEA_NATIVE_ENGINES, '[]');

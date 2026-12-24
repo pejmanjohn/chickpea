@@ -142,6 +142,12 @@ export async function readCapped(body: ReadableStream<Uint8Array> | null, limit:
   return bytes;
 }
 
+export const loggedMethods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+export const refusalTypes = [
+  'invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'request_too_large',
+  'rate_limit_error', 'api_error', 'overloaded_error', 'server_error', 'usage_limit_reached',
+];
+
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
 /** Classify only bounded error JSON. An authentication challenge cannot wait on a stalled stream. */
@@ -153,10 +159,7 @@ export async function refusalClass(body: Response['body'], challenge: boolean,
     const error = isRecord(parsed) ? parsed.error : undefined;
     if (!isRecord(error)) return {};
     const { type } = error;
-    const kind = typeof type === 'string' ? { errorType: [
-      'invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'request_too_large',
-      'rate_limit_error', 'api_error', 'overloaded_error', 'server_error', 'usage_limit_reached',
-    ].find(label => label === type) ?? 'other' } : {};
+    const kind = typeof type === 'string' ? { errorType: refusalTypes.find(label => label === type) ?? 'other' } : {};
     return { ...kind, ...await fields(error) };
   } catch {
     return {};
