@@ -247,16 +247,14 @@ export async function prepareHostedWebCheck(stores: TagStateStores, env: Platfor
       installationScopeOfObjectName(issue.instanceId)?.installationId !== scope.installationId)) return;
   const cache = stores.turnJobs.webTurnChecks;
   const [{ sameAuthority }, web] = await Promise.all([import('../web-chat/authority.ts'), stores.webChat()]);
+  const identity = JSON.stringify([scope.installationId, workspaceId, channelId, userId]);
   const saved = cache.get(turnJobId);
   const now = Date.now();
-  const reuse = issue?.phase === 'check' && saved?.authority && saved.until > now && saved.installationId === scope.installationId &&
-    saved.workspaceId === workspaceId && saved.channelId === channelId && saved.userId === userId &&
+  const reuse = issue?.phase === 'check' && saved?.authority && saved.until > now && saved.identity === identity &&
     saved.authority.membershipId === actorMembershipId && saved.authority.agentId === job.assignment.agentId;
   // Asks for one job share its entry, so two that Slack allows both stand. A
   // denial, Stop or settlement removes it, and then no late answer counts.
-  const entry = saved && saved.workspaceId === workspaceId && saved.channelId === channelId && saved.userId === userId &&
-    saved.installationId === scope.installationId ? saved
-    : { workspaceId, channelId, userId, installationId: scope.installationId, authority: undefined, until: 0 };
+  const entry = saved?.identity === identity ? saved : { identity, authority: undefined, until: 0 };
   cache.set(turnJobId, entry);
   const until = reuse ? saved.until : now + 60_000;
   const passed = reuse ? saved.authority : await askWebAccess(stores, env, job.turn, issue?.by);
