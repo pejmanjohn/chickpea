@@ -682,7 +682,8 @@ export async function executeTurnJob(
             const waiting = ports.turnJobs.waitingIds(job.id);
             if (waiting.length || settled.length) {
               const { recordSteering } = await import('../observability/native-steering.ts');
-              recordSteering(job.id, waiting, startMembers, settled, outcome === 'stopped', turnLatency.timeline?.steering);
+              recordSteering(job.id, waiting, startMembers, settled, outcome === 'stopped', turnLatency.timeline?.steering,
+                flueDispatch.dispatchReceipt?.submissionId ?? flueDispatch.earlySubmissionId);
             }
           } catch { /* A missing observation cannot affect delivery. */ }
         }

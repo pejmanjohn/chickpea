@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
@@ -126,8 +127,11 @@ test('Worker reconstruction restores the claimed idle timeout', async t => {
     id: 'test', container: f.container.api, storage: f.storage,
     blockConcurrencyWhile(run: () => Promise<void>) { restored = run(); },
   };
-  new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
+  const rpc = new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
   await restored;
+  const log = t.mock.method(console, 'log', () => {});
+  await rpc.engineLink({ op: 'exchange', request: { job: jobFor(), command: { kind: 'poll' } } });
+  assert.equal(log.mock.calls[0]!.arguments[0].flueSubmissionRef, opaqueId('fluesubmission', turn.flueSubmissionId));
   assert.equal(f.container.calls.timeout, 9_660_000);
 });
 
@@ -231,11 +235,13 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
   const https = container.calls.https[0]! as unknown as InstanceType<typeof EngineOutbound>;
   assert.equal((await https.fetch(new Request('https://private.invalid/secret'))).status, 520);
   const launch = info.mock.calls.map(c => c.arguments[0]).find(e => e.event === 'chickpea.codex.launch');
+  const flueSubmissionRef = opaqueId('fluesubmission', ref.flueSubmissionId);
+  assert.equal(launch?.flueSubmissionRef, flueSubmissionRef);
   assert.equal(launch?.launchRef, job.submissionId);
   assert.match(launch.turnRef, /^turn_[a-f0-9]{24}$/);
   assert.match(launch.containerRef, /^container_[a-f0-9]{24}$/);
   assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
-    event: 'chickpea.codex.failure', containerRef: launch.containerRef, errorCode: 'codex_egress', reason: 'denied_request', path: 'other',
+    event: 'chickpea.codex.failure', flueSubmissionRef, containerRef: launch.containerRef, errorCode: 'codex_egress', reason: 'denied_request', path: 'other',
   }]);
 });
 

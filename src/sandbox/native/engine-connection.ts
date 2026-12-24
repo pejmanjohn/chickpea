@@ -17,6 +17,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
   const turnRef = linkReference(id, stub);
   let acknowledged: string | undefined;
   let used = false;
+  let submissionId = active?.flueSubmissionId;
   return {
     engineLink(input) {
       const reused = used;
@@ -56,6 +57,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
         if (!result.ok) return result;
         if (result.installationId !== installationId || source && (result.sourceVersion !== 1 ||
             result.bindingDigest !== source.bindingDigest)) return { ok: false, reason: 'unavailable' };
+        if (input.op === 'claim') submissionId = input.turn.flueSubmissionId;
         const refusal = result.report?.refusal;
         const turn = 'turn' in input ? input.turn : active;
         if (installationId && refusal && (refusal.v !== 1 || refusal.kind === 'rejected' && !refusal.proof)) return result;
@@ -73,7 +75,7 @@ export function connectEngine(env: unknown, id: EngineSandboxId, active?: Engine
           acknowledged = digest;
         }
         return result;
-      });
+      }, submissionId);
     },
   };
 }

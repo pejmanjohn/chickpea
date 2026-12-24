@@ -534,7 +534,7 @@ async function executeObservedOccurrence(
       sideEffects: await sideEffects(),
     };
   } catch (error) {
-    diagnostic = runFailure(error, modelSettled ? 'result' : receipt ? 'model' : 'dispatch');
+    diagnostic = runFailure(error, modelSettled ? 'result' : receipt ? 'model' : 'dispatch', runtimePlan.runtimeModelRoute?.source);
     diagnostic.modelSteps = steps.size;
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();

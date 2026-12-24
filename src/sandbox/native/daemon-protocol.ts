@@ -12,6 +12,7 @@ export const ENGINE_IMAGE_BYTES_HEADER = 'x-chickpea-image-bytes';
 export const THREAD_HISTORY_HEADER = 'x-chickpea-thread-history';
 export const FOLLOW_UP_HEADER = 'x-chickpea-follow-up';
 export const CODEX_IMAGE_BYTES_HEADER = 'x-chickpea-codex-image-bytes';
+export const REJECTED_TOOL_HEADER = 'x-chickpea-rejected-tool';
 export const PDF_PAGE_HEADER = 'x-chickpea-pdf-page';
 export const MAX_PAGE_PDF_BYTES = 8 * 1024 * 1024;
 export const pageNumber = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(100));

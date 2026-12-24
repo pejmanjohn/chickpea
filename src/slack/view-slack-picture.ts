@@ -1,6 +1,7 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
 import { manifestFileLabel } from './message-text.ts';
 import type { FileHandle } from './thread-files.ts';
-import { currentPictureReceiver } from '../agents/native-engine-provider.ts';
+import { currentEngineSubmission, currentPictureReceiver } from '../agents/native-engine-provider.ts';
 import { toolPicture, tooLarge, unavailable, unsupported } from '../agents/tool-picture.ts';
 import { sniffFileKind } from '../files/magic.ts';
 import { MAX_SLACK_ATTACHMENT_BYTES, validatePdf, readForAnalysis, safeFailureCode, validateReadEnvelope } from './attachment-normalization.ts';
@@ -59,7 +60,7 @@ export async function viewSlackPage(
 ) {
   const render = currentPictureReceiver()?.renderPage;
   if (!render) {
-    console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'capability' });
+    engineLog('info', { ...submissionFields(currentEngineSubmission()), event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason: 'capability' });
     return unavailable;
   }
   let read: GatewayAttachmentRead;

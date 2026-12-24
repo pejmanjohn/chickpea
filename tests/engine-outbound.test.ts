@@ -1241,7 +1241,8 @@ for (const [scenario, decision] of [
     assert.equal(response.status, 520);
     assert.equal(checks, scenario === 'expired' ? 0 : 1);
     assert.deepEqual(records, [{ engine: 'claude-code', line: {
-      decision, rejected: false, method: 'POST', path: '/v1/messages', status: 520, ms: 5,
+      decision, ...(decision === 'denied_grant' && { reason: 'grant_check' }),
+      rejected: false, method: 'POST', path: '/v1/messages', status: 520, ms: 5,
     }, installationId: undefined }]);
     assert.deepEqual(output.lines, []);
   });

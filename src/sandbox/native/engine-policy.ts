@@ -79,7 +79,7 @@ export interface OutboundPolicy {
   pipeOptions?(request: Request): StreamPipeOptions;
   scan(report: (value: UsageReport) => Promise<void>, byte: () => void, text: () => void, tools?: ReadonlySet<string>): TransformStream<Uint8Array, Uint8Array>;
   traceCheck?: boolean;
-  failure?(reason: string, path: string, container: string, refs?: TimingRefs): void;
+  failure?(reason: string, path: string, container: string, refs?: TimingRefs, flueSubmissionRef?: string): void;
 }
 
 const NOT_FOUND_BODY = '{"type":"error","error":{"type":"not_found_error","message":"Not found."}}';
@@ -92,7 +92,10 @@ export type Outcome = { response: Response; seq?: number } & Metadata & RefusalC
   | { decision: 'denied_content'; reason: string }
 );
 
-export const denied = (decision: 'denied_request' | 'denied_grant' | 'failed', reason?: string): Outcome => ({
+export const grantRefusals = ['grant_check', 'grant_authority', 'models_binding', 'models_reservation',
+  'grant_spend', 'grant_source', 'rejection_proof', 'responses_binding'] as const;
+export const denied = (...[decision, reason]: ['denied_grant', typeof grantRefusals[number]] |
+  ['denied_request' | 'failed', string?]): Outcome => ({
   response: new Response('Origin is disallowed', { status: 520 }), decision, ...(reason ? { reason } : {}),
 });
 export function json(status: number, body: string, retryAfter?: string | null): Response {

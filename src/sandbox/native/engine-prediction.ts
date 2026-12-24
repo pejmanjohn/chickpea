@@ -1,3 +1,4 @@
+import { submissionFields } from '../../observability/engine-log.ts';
 import { enginesConfigured, standaloneEngineDeployment } from '../../config/installation-admission.ts';
 import { returned } from '../../observability/handoff-timing.ts';
 import { randomUUID } from 'node:crypto';
@@ -63,9 +64,10 @@ export async function preparePrediction(
   const { agent, agentId } = job.assignment;
   const { instanceId } = facts;
   const turnRef = opaqueTurnRef(job.id);
+  let submissionId: string | undefined;
   const record = (outcome: Skip | 'requested' | 'expired') => {
     try {
-      console.info({ event: 'chickpea.native_engine.handoff', turnRef, outcome });
+      console.info({ event: 'chickpea.native_engine.handoff', turnRef, outcome, ...submissionFields(submissionId) });
     } catch { /* Logging cannot interrupt the prepare request. */ }
   };
   if (!standaloneEngineDeployment(env)) return record('binding');
@@ -83,6 +85,7 @@ export async function preparePrediction(
     agentId, actor: job.turn.actorMembershipId, model, route,
   });
   if (typeof predicted === 'string') return record(predicted);
+  submissionId = predicted.flueSubmissionId;
   if (Date.now() >= cutoff) return record('expired');
   const late = Promise.withResolvers<undefined>();
   let dispatched: number | undefined;
@@ -104,7 +107,7 @@ export async function preparePrediction(
     clearTimeout(timer);
     finish('error');
     if (dispatched !== undefined) timing.start('link', 'prepare_dispatch', 0)('ok', undefined, dispatched);
-    timing.flush('main', { turnRef: turnRef!, launchRef: randomUUID() });
+    timing.flush('main', { ...submissionFields(submissionId), turnRef: turnRef!, launchRef: randomUUID() });
   }
 }
 

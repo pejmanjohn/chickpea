@@ -1,3 +1,4 @@
+import { submissionFields } from '../observability/engine-log.ts';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { sha256HexNode } from '../security/digest.ts';
@@ -90,8 +91,8 @@ export function commandDigests(job: LinkRequest['job'], command: Extract<LinkReq
 
 // Treat the staged extension as untrusted. Never echo an unvalidated value, including errors.
 export function recordSubmission(turnJobId: string, staged: unknown, job: LinkRequest['job'],
-  command: Extract<LinkRequest['command'], { kind: 'start' }>) {
-  const base = { event: 'chickpea.native_engine.submission_shadow', turnRef: opaqueTurnRef(turnJobId) };
+  command: Extract<LinkRequest['command'], { kind: 'start' }>, submissionId?: string) {
+  const base = { ...submissionFields(submissionId), event: 'chickpea.native_engine.submission_shadow', turnRef: opaqueTurnRef(turnJobId) };
   if (staged === null) return console.info({ ...base, mismatch: 'missing_shadow' });
   let record;
   try {

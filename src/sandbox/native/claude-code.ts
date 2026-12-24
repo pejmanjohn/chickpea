@@ -159,7 +159,7 @@ function processFor(launch: DriverLaunch) {
           if (!released || !current?.rejectedTool) throw new Error('Unexpected tool batch.');
           for (const call of input.tool_calls) {
             live();
-            await current.rejectedTool(call.tool_use_id);
+            await current.rejectedTool(call.tool_use_id, call.tool_name);
           }
           await beforeResult!();
           return {};
@@ -549,7 +549,7 @@ function processFor(launch: DriverLaunch) {
           const blank = isBlankReply(stopReason, hasContent);
           if (blank) {
             if (previousBlank || !turn.rejectedTool) throw new Error('Claude Code reply incomplete.');
-            await turn.rejectedTool(randomUUID());
+            await turn.rejectedTool(randomUUID(), null);
             await permit();
           }
           previousBlank = blank;
