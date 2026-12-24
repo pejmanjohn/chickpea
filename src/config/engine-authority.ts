@@ -252,17 +252,19 @@ export async function prepareHostedWebCheck(stores: TagStateStores, env: Platfor
   const reuse = issue?.phase === 'check' && saved?.authority && saved.until > now && saved.installationId === scope.installationId &&
     saved.workspaceId === workspaceId && saved.channelId === channelId && saved.userId === userId &&
     saved.authority.membershipId === actorMembershipId && saved.authority.agentId === job.assignment.agentId;
-  // Reserve the slot before asking. Stop, settlement or a newer denial must
-  // prevent a late answer from restoring the previous permission.
-  const entry = reuse ? saved : {
-    workspaceId, channelId, userId, installationId: scope.installationId, authority: undefined, until: now + 60_000,
-  };
-  if (!reuse) cache.set(turnJobId, entry);
-  const passed = entry.authority ?? await askWebAccess(stores, env, job.turn, issue?.by);
+  // Asks for one job share its entry, so two that Slack allows both stand. A
+  // denial, Stop or settlement removes it, and then no late answer counts.
+  const entry = saved && saved.workspaceId === workspaceId && saved.channelId === channelId && saved.userId === userId &&
+    saved.installationId === scope.installationId ? saved
+    : { workspaceId, channelId, userId, installationId: scope.installationId, authority: undefined, until: 0 };
+  cache.set(turnJobId, entry);
+  const until = reuse ? saved.until : now + 60_000;
+  const passed = reuse ? saved.authority : await askWebAccess(stores, env, job.turn, issue?.by);
+  if (passed === 'web_unavailable') return passed;
   if (cache.get(turnJobId) !== entry) return;
-  if (!passed || passed === 'web_unavailable') {
+  if (!passed) {
     cache.delete(turnJobId);
-    return passed;
+    return;
   }
   return (turn, agentId) => {
     const current = web.live(workspaceId, channelId);
@@ -270,8 +272,8 @@ export async function prepareHostedWebCheck(stores: TagStateStores, env: Platfor
         turn.actorMembershipId !== actorMembershipId || turn.userId !== userId ||
         current.membershipId !== actorMembershipId || current.slackUserId !== userId ||
         current.agentId !== agentId || !sameAuthority(passed, web.authority(current)) ||
-        cache.get(turnJobId) !== entry || Date.now() >= entry.until) return false;
-    entry.authority = passed;
+        cache.get(turnJobId) !== entry || Date.now() >= until) return false;
+    if (until > entry.until) Object.assign(entry, { authority: passed, until });
     return true;
   };
 }
@@ -297,9 +299,10 @@ async function askWebAccess(stores: TagStateStores, env: PlatformEnv, turn: impo
   }
   if (!by) return ask();
   // Split the remaining owner wait. Late reads have no way to populate the
-  // cache or issue a credential. Leave time for the result to reach the Agent.
+  // cache or issue a credential. The Agent's own 15 seconds began before this
+  // owner's, so leave time for the result to reach it.
   for (const attempts of [2, 1]) {
-    const remaining = by - Date.now() - 500;
+    const remaining = by - Date.now() - 1_500;
     if (remaining <= 0) break;
     const timeout = Promise.withResolvers<'web_unavailable'>();
     const timer = setTimeout(() => timeout.resolve('web_unavailable'), remaining / attempts);
