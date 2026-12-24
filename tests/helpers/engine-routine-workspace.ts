@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import type { TestContext } from 'node:test';
-import type { Sandbox } from '@flue/runtime';
+import type { FlueExecutionInterceptor, Sandbox } from '@flue/runtime';
 
 import { ChickpeaRoutineExecution } from '../../src/agents/routine-execution.ts';
 import { GITHUB_SETTING_KEYS } from '../../src/config/github-app.ts';
 import { SANDBOX_SETTING_KEYS } from '../../src/config/sandbox-settings.ts';
 import type { SettingsPatch } from '../../src/config/settings-store.ts';
 import { branch, checkout, clone, codingSandbox, edit, repository } from './engine-workspace.ts';
+import { withCloudflareUserAgent } from './cloudflare-target.ts';
 import { AGENT, type Lane } from './web-chat-lane.ts';
 
 let currentEnv: object | undefined;
@@ -27,6 +28,38 @@ export const RoutineWithSandbox = Object.assign((args: { id: string }) => {
   try { return ChickpeaRoutineExecution(args); }
   finally { Object.defineProperty(globalThis, 'navigator', previous); }
 }, ChickpeaRoutineExecution);
+
+/** The state reads an Agent object makes while it renders. */
+const agentState = ({ stores: { config, settings } }: Lane) => ({
+  async configGetAgent(id: string) { return { ok: true, value: await config.getAgent(id) }; },
+  async settingGet(key: string) { return { ok: true, value: await settings.getSetting(key) }; },
+  async settingGetMany(keys: string[]) { return { ok: true, value: await settings.getSettings(keys) }; },
+  async settingApplyPatch(patch: SettingsPatch) { return { ok: true, value: await settings.applySettingsPatch(patch) }; },
+});
+
+function bindWorkerEnv(t: TestContext, env: object) {
+  currentEnv = env;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier !== '@flue/runtime/cloudflare' && specifier !== '@cloudflare/sandbox') return next(specifier, context);
+      return { shortCircuit: true, url: import.meta.url };
+    },
+  });
+  t.after(() => {
+    hooks.deregister();
+    currentEnv = undefined;
+  });
+}
+
+/**
+ * Opens the Agent as its Worker object does, with the deployment's own env in reach. Under Node the
+ * render sees no env, which reads as a self-hosted install.
+ */
+export function workerRender(t: TestContext, env: object, lane: Lane): FlueExecutionInterceptor {
+  const state = (env as { TAG_STATE: { getByName(name: string): object } }).TAG_STATE;
+  bindWorkerEnv(t, { ...env, TAG_STATE: { getByName: (name: string) => Object.assign(state.getByName(name), agentState(lane)) } });
+  return (operation, _context, next) => operation.type === 'agent' ? withCloudflareUserAgent(next) : next();
+}
 
 export async function routineWorkspace(t: TestContext, lane: Lane, events: string[], onCommand: (cmd: string) => void) {
   const { config, settings } = lane.stores;
@@ -71,22 +104,7 @@ export async function routineWorkspace(t: TestContext, lane: Lane, events: strin
       return workspace.binding.get();
     },
   };
-  currentEnv = { SANDBOX: binding, TAG_STATE: { getByName: () => ({
-    async configGetAgent(id: string) { return { ok: true, value: await config.getAgent(id) }; },
-    async settingGet(key: string) { return { ok: true, value: await settings.getSetting(key) }; },
-    async settingGetMany(keys: string[]) { return { ok: true, value: await settings.getSettings(keys) }; },
-    async settingApplyPatch(patch: SettingsPatch) { return { ok: true, value: await settings.applySettingsPatch(patch) }; },
-  }) } };
-  const hooks = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier !== '@flue/runtime/cloudflare' && specifier !== '@cloudflare/sandbox') return next(specifier, context);
-      return { shortCircuit: true, url: import.meta.url };
-    },
-  });
-  t.after(() => {
-    hooks.deregister();
-    currentEnv = undefined;
-  });
+  bindWorkerEnv(t, { SANDBOX: binding, TAG_STATE: { getByName: () => agentState(lane) } });
   return { binding, workspaces, destroyed };
 }
 

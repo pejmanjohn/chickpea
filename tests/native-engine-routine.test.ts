@@ -41,7 +41,7 @@ import { executionReply } from '../src/routines/engine-execution.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import type { Claim, EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { enroll, workspaceEnv, hostedPin, installHostedPin, useOfflineEngineLaneForTests } from './fixtures/engine-binding.ts';
-import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone } from './helpers/engine-routine-workspace.ts';
+import { RoutineWithSandbox, routineWorkspace, codingScript, openAndClone, workerRender } from './helpers/engine-routine-workspace.ts';
 import { binary, branch, checkout, clone } from './helpers/engine-workspace.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { routineFiles } from './helpers/engine-routine-files.ts';
@@ -61,14 +61,14 @@ const cases = [
   'archived ordinary', 'archived engine', 'needs attention',
   'archived DM ordinary', 'archived DM engine', 'archived once ordinary', 'archived once engine',
   'event', 'Codex event',
-  ...['schedule', 'manual', 'event', 'look', 'empty', 'no op', 'capacity', 'limit', 'monthly', 'route', 'stop', 'close'].flatMap(mode =>
+  ...['schedule', 'default', 'manual', 'event', 'look', 'empty', 'no op', 'capacity', 'limit', 'monthly', 'route', 'stop', 'close'].flatMap(mode =>
     ['Claude', 'Codex'].map(engine => 'installation ' + mode + ' ' + engine)),
   ...['member', 'agent', 'revoked', 'stopped'].flatMap(reason =>
     ['tool', 'answer'].map(phase => 'installation ' + reason + ' ' + phase + ' Claude')),
   'installation unanswered Claude', 'installation timeout Codex', 'installation paid RPC Claude',
   'installation paused Claude', 'installation paused Codex', 'installation busy event Claude',
   'installation renew Codex', 'installation stale Claude', 'installation resumed Claude',
-  'hosted pin', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
+  'hosted pin', 'workspace default', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
   ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
   'Pause during tool', 'stop', 'erase', 'release', 'cleanup never confirmed', 'missing receipt', 'receipt race', 'lost dispatch',
@@ -353,6 +353,12 @@ for (const scenario of cases) {
       await config.updateAgent(AGENT, { model, modelEffort: 'high' }, agent.revision);
     }
     if (!scenario.startsWith('archived') || !scenario.endsWith('ordinary')) await enroll(config, AGENT, model, engine);
+    if (mode === 'default' || scenario === 'workspace default') {
+      await config.updateAgent(AGENT, { model: null }, (await config.getAgent(AGENT)).revision);
+      const current = await config.getWorkspaceModelDefault(TEAM);
+      await config.putWorkspaceModelDefault({ workspaceId: TEAM, modelId: model, provenance: 'admin_selected',
+        lastChangedByMembershipId: payer }, current?.revision ?? 0);
+    }
     if (installationId) await seedSubscription(lane.db, engine === 'codex' ? 'openai' : 'anthropic', mode === 'renew' ? 90_000 : undefined, env);
     if (hosted) {
       await loadModelCatalog(lane.stores.settings, env);
@@ -456,6 +462,7 @@ for (const scenario of cases) {
       return next();
     };
     const hooks: [FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?][] = [
+      ...(installationId ? [[workerRender(t, env, lane)] as [FlueExecutionInterceptor]] : []),
       [workspaceRegistryInterceptor], [responseMetadataInterceptor, observeResponseMetadata], [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
       [presentationToolPolicyInterceptor, observePresentationToolPolicy],
       [accessInterceptor, observeModelAccess],
@@ -671,7 +678,7 @@ for (const scenario of cases) {
           assert.equal(fees.size, 0);
           return;
         }
-        const failed = mode !== 'look' && mode !== 'schedule' && mode !== 'paused' && mode !== 'manual' && mode !== 'event' && mode !== 'no op';
+        const failed = mode !== 'look' && mode !== 'schedule' && mode !== 'default' && mode !== 'paused' && mode !== 'manual' && mode !== 'event' && mode !== 'no op';
         assert.equal(run().status, failed ? 'failed' : mode === 'no op' ? 'no_op' : 'succeeded',
           JSON.stringify([events, run().publicError, run().flueAgentSettlement]));
         assert.equal(await execute(), 'superseded');

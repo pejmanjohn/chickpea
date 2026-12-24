@@ -237,6 +237,9 @@ export function agentTeammateHandles(
 // computed and discarded. Only snapshot consumers (the admin Access summary
 // today, thread snapshots later) pay for it.
 export function computeSnapshotHash(config: EffectiveSlackConfig): string {
+  // One field order, the one a live policy has: a frozen plan's attribution
+  // comes back in another, and the hash is of JSON text.
+  const { source, workspaceDefaultRevision, providerId, catalogRevision } = config.modelAttribution;
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -246,7 +249,7 @@ export function computeSnapshotHash(config: EffectiveSlackConfig): string {
         agentId: config.agentId,
         model: config.model,
         ...(config.effort ? { effort: config.effort } : {}),
-        modelAttribution: config.modelAttribution,
+        modelAttribution: { source, workspaceDefaultRevision, providerId, catalogRevision },
         ...(config.modelCredential ? { modelCredential: config.modelCredential } : {}),
         instructions: config.instructions,
         // Skills ride inside the frozen agent; include them so an
