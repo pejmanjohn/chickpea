@@ -435,16 +435,16 @@
       label: "Notion", reads: "notion", offers: true, types: "page.content_updated, page.moved",
       docs: "https://developers.notion.com/reference/webhooks", page: "https://app.notion.com/developers/connections", sent: "",
       steps: function (tick, names) {
-        return [["In Notion's developer settings, make a connection or open one. Give it access to the pages this is about."],
+        return [["In Notion's developer settings, press <b>New connection</b> or open one you have. Under <b>Content access</b>, give it the pages this is about."],
           ["Open its <b>Webhooks</b> tab, press <b>Create a subscription</b>, and paste this as the <b>Webhook URL</b>.", "address"],
-          ["Choose " + (tick ? "the event <b>" + tick + "</b>" : names || "the events to send") + ", and press <b>Create subscription</b>."],
+          ["Leave " + (tick ? "<b>" + tick + "</b>" : names || "the events to send") + " ticked, and press <b>Create subscription</b>. Notion ticks more to begin with, and the rest does no harm."],
           ["Notion now sends a token here. Press <b>Verify</b> there, paste it, and press <b>Verify subscription</b>.", "offer"], ["Once Notion has taken it, press this.", "accepted"]];
       },
       happens: [
-        { id: "page_created", says: "a page is created", gives: "reads it and says what it's about", name: "New pages", one: "page", many: "pages", tick: "page.created", types: ["page.created"], groupBy: "entity.id",
+        { id: "page_created", says: "a page is created", gives: "reads it and says what it's about", name: "New pages", one: "page", many: "pages", tick: "Page created", types: ["page.created"], groupBy: "entity.id",
           fields: [["the ID of what it's in", "data.parent.id"]], task: "Read the page that was created. Say what it's about in two lines. If you can't open it, say so.",
           sample: { title: "a new page", event: notion("page.created", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "page" } }) } },
-        { id: "properties", repeats: true, about: "page", says: "a page's status or another property changes", gives: "says what its properties say now", name: "Changed properties", one: "change", many: "changes", tick: "page.properties_updated", types: ["page.properties_updated"], groupBy: "entity.id",
+        { id: "properties", repeats: true, about: "page", says: "a page's status or another property changes", gives: "says what its properties say now", name: "Changed properties", one: "change", many: "changes", tick: "Page properties updated", types: ["page.properties_updated"], groupBy: "entity.id",
           fields: [["the ID of what it's in", "data.parent.id"], ["the changed property's ID", "data.updated_properties"]], task: "Read the page that changed. Say in one line which page it is and what its status or main properties are now.",
           sample: { title: "a changed page", event: notion("page.properties_updated", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "data_source" }, updated_properties: ["DbAu"] }) } }
       ]

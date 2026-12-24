@@ -285,6 +285,10 @@ offer and not a secret:
 - whoever sends one gets the same `200` at once, before anything is looked up, whatever is
   at the address and whatever becomes of it.
 
+This was tried with a real workspace on 2026-12-24. The token is `secret_` and 43 letters
+and digits, and Notion takes the first one after it was sent again. The first event came
+within seconds, and an Agent read the page a minute after somebody had begun to write it.
+
 Notion signs each event's ID and time, and also which try it is, so the ID is the key. It
 tries for a day. An event more than six days old is refused, as Jira's is.
 
