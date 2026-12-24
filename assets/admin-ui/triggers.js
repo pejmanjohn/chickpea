@@ -21,6 +21,7 @@
   // `reads`: it sends only IDs, so the Agent reads the rest through this connection, and a made-up id shows nothing.
   // `password`: it signs nothing, and sends what Chickpea made as it is. `carries` is that as the app takes it, and
   // `payload` the body to paste there, where it sends what its owner writes. `after` is what else HubSpot is to send.
+  // `offers`: it makes its own secret and sends it to the address, and its owner takes it back there from this page.
   // `unnamed`: no more of its events can be had by name. PostHog's hold spaces and signs, and are chosen there. Of
   // Attio's, only what is created can be told from a copy.
   var ISSUE = { id: 2400000001, number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
@@ -84,6 +85,10 @@
   var MONITOR_FIELDS = [["the priority", "priority"], ["the title", "title"], ["the scope", "scope"]];
   function salesforce(type, more) {
     return Object.assign({ type: type, id: "006000000000001", name: "Acme renewal", owner: "Sam", link: "https://example.my.salesforce.com/006000000000001", event_id: "interview-sample" }, more);
+  }
+  function notion(type, entity, data) {
+    return { id: "event-sample", timestamp: "2026-10-02T18:45:22.169Z", workspace_id: "workspace-sample", workspace_name: "Acme", subscription_id: "subscription-sample", integration_id: "integration-sample", api_version: "2026-03-11",
+      authors: [{ id: "user-sample", type: "person" }], attempt_number: 1, type: type, entity: entity, data: data };
   }
   function hubspot(event, more) { return Object.assign({ event: event, id: "1234567890", changed_at: "1790000000000" }, more); }
   var SENDERS = {
@@ -424,6 +429,27 @@
         { id: "ticket", says: "a ticket comes in", gives: "sums it up and suggests a first reply", name: "New tickets", one: "ticket", many: "tickets", tick: "new <b>tickets</b>", after: "the ticket's <b>name</b>, <b>description</b> and <b>priority</b>", types: ["ticket.created"], groupBy: "id",
           fields: [["the priority", "priority"], ["the name", "name"], ["the description", "description"]], task: "Sum up the ticket and suggest a first reply.",
           sample: { title: "\u201cI was charged twice\u201d", event: hubspot("ticket.created", { name: "I was charged twice", description: "My card shows two payments for one order.", priority: "HIGH" }) } }
+      ]
+    },
+    notion: {
+      label: "Notion", reads: "notion", offers: true, types: "page.content_updated, data_source.*",
+      docs: "https://developers.notion.com/reference/webhooks", page: "https://app.notion.com/developers/connections", sent: "",
+      steps: function (tick, names, after) {
+        return [["In Notion's developer settings, make a connection or open one. Give it access to the pages this is about" + (after || "") + "."],
+          ["Open its <b>Webhooks</b> tab, press <b>Create a subscription</b>, and paste this as the <b>Webhook URL</b>.", "address"],
+          ["Choose " + (tick ? "the event <b>" + tick + "</b>" : names || "the events to send") + ", and press <b>Create subscription</b>."],
+          ["Notion now sends a token here. Press <b>Verify</b> there, and paste it.", "offer"], ["Once Notion has taken it, press this.", "accepted"]];
+      },
+      happens: [
+        { id: "page_created", says: "a page is created", gives: "reads it and says what it's about", name: "New pages", one: "page", many: "pages", tick: "page.created", types: ["page.created"], groupBy: "entity.id",
+          fields: [["the ID of what it's in", "data.parent.id"]], task: "Read the page that was created. Say what it's about in two lines. If you can't open it, say so.",
+          sample: { title: "a new page", event: notion("page.created", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "page" } }) } },
+        { id: "commented", repeats: true, about: "page", says: "someone comments", gives: "tells you if the comment needs an answer", name: "New comments", one: "comment", many: "comments", tick: "comment.created", types: ["comment.created"], groupBy: "data.page_id",
+          after: ", and let it <b>read comments</b>", fields: [["the page's ID", "data.page_id"]], task: "Read the comment and the page it's on. Tell us if it needs an answer. Stay quiet if it doesn't.",
+          sample: { title: "a new comment", event: notion("comment.created", { id: "comment-sample", type: "comment" }, { page_id: "page-sample", discussion_id: "discussion-sample", parent: { id: "page-sample", type: "page" } }) } },
+        { id: "properties", repeats: true, about: "page", says: "a page's status or another property changes", gives: "says when something is done or stuck", name: "Changed properties", one: "change", many: "changes", tick: "page.properties_updated", types: ["page.properties_updated"], groupBy: "entity.id",
+          fields: [["the ID of what it's in", "data.parent.id"]], task: "Read the page that changed. If it's now done or blocked, say so in one line. Stay quiet about anything else.",
+          sample: { title: "a changed page", event: notion("page.properties_updated", { id: "page-sample", type: "page" }, { parent: { id: "parent-sample", type: "data_source" }, updated_properties: ["DbAu"] }) } }
       ]
     },
     standard_webhooks: {
@@ -873,14 +899,26 @@
     // `made`: it was made just now, so this is the last page of making it.
     function openSetup(trigger, secret, made) {
       Object.assign(state, { form: null, error: "", notice: "", confirm: "" });
-      state.setup = { trigger: trigger, secret: secret || "", pasted: "", repository: "", made: made === true, saved: false, error: "", watching: 0 };
+      state.setup = { trigger: trigger, secret: secret || "", pasted: "", offer: "", newer: "", repository: "", made: made === true, saved: false, error: "", watching: 0 };
       watch(state.setup);
       return "trigger-page";
     }
 
-    // Until the app gets through. It cannot before it has a secret.
+    // Whether the app's own secret is still to come, or to be taken back there.
+    function offering(setup) { return Boolean(SENDERS[setup.trigger.sender].offers) && !setup.trigger.secretVersion; }
+
+    // The one that is shown stays, because it may be in the app by now. Anyone who knows the address can send another.
+    function offered(setup, offer) {
+      var newer = offer && offer !== setup.offer ? offer : "";
+      if (newer && !setup.offer) { setup.offer = newer; newer = ""; }
+      else if (newer === setup.newer) return;
+      setup.newer = newer;
+      host.render();
+    }
+
+    // Until the app gets through. It cannot before it has a secret, which some send here first.
     function watch(setup) {
-      if (setup.trigger.connected || !setup.trigger.secretVersion) return;
+      if (setup.trigger.connected || !setup.trigger.secretVersion && !offering(setup)) return;
       if (setup.watching >= WATCHES) {
         setup.stopped = true;
         host.render();
@@ -891,9 +929,10 @@
       var version = setup.trigger.secretVersion;
       setTimeout(function () {
         if (state.setup !== setup || setup.trigger.secretVersion !== version) return;
-        host.api(path("/" + encodeURIComponent(setup.trigger.id) + "/connected"), { cache: "no-store" }).then(function (body) { return body.connected === true; }, function () { return false; }).then(function (connected) {
+        host.api(path("/" + encodeURIComponent(setup.trigger.id) + "/connected"), { cache: "no-store" }).then(function (body) { return body; }, function () { return {}; }).then(function (body) {
           if (state.setup !== setup || setup.trigger.secretVersion !== version) return;
-          if (!connected) return watch(setup);
+          if (body.offer && offering(setup)) offered(setup, body.offer);
+          if (body.connected !== true) return watch(setup);
           setup.trigger = Object.assign({}, setup.trigger, { connected: true });
           keep(setup.trigger);
           host.render();
@@ -903,8 +942,12 @@
 
     function saveSecret() {
       var setup = state.setup;
-      var issued = SENDERS[setup.trigger.sender].issued;
-      if (!issued && !setup.pasted.trim()) {
+      var sender = SENDERS[setup.trigger.sender];
+      var issued = sender.issued;
+      // The very one that the page showed, whatever came since.
+      var given = sender.offers ? setup.offer : setup.pasted.trim();
+      if (sender.offers && (!given || !offering(setup))) return Promise.resolve();
+      if (!issued && !given) {
         setup.error = "Paste the signing secret first.";
         host.render();
         host.focus("trigger-secret");
@@ -912,9 +955,9 @@
       }
       setup.error = "";
       return send("secret", "POST", "/" + encodeURIComponent(setup.trigger.id) + "/secret",
-        Object.assign({ expectedSecretVersion: setup.trigger.secretVersion }, issued ? {} : { secret: setup.pasted.trim() }), function (answer) {
+        Object.assign({ expectedSecretVersion: setup.trigger.secretVersion }, issued ? {} : { secret: given }), function (answer) {
           keep(answer.trigger);
-          Object.assign(setup, { trigger: answer.trigger, pasted: "", secret: answer.secret || "", saved: !issued, watching: 0 });
+          Object.assign(setup, { trigger: answer.trigger, pasted: "", offer: "", newer: "", secret: answer.secret || "", saved: !issued, watching: 0 });
           watch(setup);
           return issued ? "trigger-issued" : "trigger-setup-done";
         }, function (error) {
@@ -1022,6 +1065,7 @@
       if (action === "trigger-setup-done") close();
       if (action === "trigger-repository-open" && state.setup) openRepository(state.setup);
       if (action === "trigger-secret-save" && state.setup) saveSecret();
+      if (action === "trigger-offer-newer" && state.setup) { Object.assign(state.setup, { offer: state.setup.newer, newer: "" }); focus("trigger-offer"); }
       if (action === "trigger-watch" && state.setup) { state.setup.watching = 0; watch(state.setup); focus("trigger-setup-done"); }
       if (action === "trigger-copy") copy(target);
       if (action === "trigger-control") control(id, target.getAttribute("data-control"));
@@ -1097,7 +1141,7 @@
         trigger.lastRunAt ? "Last run " + host.date(trigger.lastRunAt) : "No runs yet"
       ];
       var needs = {
-        secret: "It takes no events until its signing secret is saved. Open Set up.",
+        secret: trigger.name && SENDERS[trigger.sender].offers ? "It takes no events until " + SENDERS[trigger.sender].label + " has verified it. Open Set up." : "It takes no events until its signing secret is saved. Open Set up.",
         connection: "It waits for a connection to work again. Reconnect it in Connections, or edit the trigger.",
         edit: "Its last edit wasn't finished. Open Edit, and save it again.",
         access: "The person it runs as lost access to its Channel or to this Agent. Once they have it back, they can open Edit and save it again."
@@ -1340,6 +1384,20 @@
         (setup.saved ? '<p class="hint">Saved.</p>' : saved ? '<p class="hint">One is saved. A new one replaces it at once.</p>' : "");
     }
 
+    function offerHtml(setup) {
+      var app = SENDERS[setup.trigger.sender].label;
+      if (!offering(setup)) return '<p class="hint">' + app + " has verified this address. To connect it again, make a new trigger.</p>";
+      if (!setup.offer) return '<p class="hint">It shows up here when it comes.</p>';
+      return copyRowHtml("trigger-offer", "Verification token", setup.offer) + (setup.newer
+        ? '<p class="hint">Another token has come since. Use it if ' + app + " refuses this one.</p><div>" + button("trigger-offer-newer", "Show the newer one") + "</div>"
+        : '<p class="hint">If ' + app + " refuses it, press <b>Resend token</b> there.</p>");
+    }
+
+    function acceptedHtml(setup) {
+      if (!offering(setup)) return "";
+      return "<div>" + button("trigger-secret-save", SENDERS[setup.trigger.sender].label + " has verified it", { id: "trigger-secret-save", busy: "secret", busyLabel: "Saving\u2026", attrs: setup.offer ? "" : " disabled" }) + "</div>";
+    }
+
     // What a step gives to copy. An app that joins a path to an address of its own takes the two apart.
     function stepHtml(setup, what) {
       var trigger = setup.trigger;
@@ -1349,6 +1407,8 @@
       if (what === "path") return copyRowHtml("trigger-path", "Path", (trigger.address || "").slice(at));
       if (what === "payload") return copyRowHtml("trigger-payload", "Payload", payloadOf(trigger));
       if (what === "event") return copyRowHtml("trigger-event", "Event", namedEvent(trigger) || exampleOf(trigger).event);
+      if (what === "offer") return offerHtml(setup);
+      if (what === "accepted") return acceptedHtml(setup);
       return what === "secret" ? secretHtml(setup) : "";
     }
 
@@ -1382,19 +1442,22 @@
       var app = appName(trigger.sender);
       var event = happeningOf(trigger.sender, trigger.filter);
       var waits = trigger.needs === "secret";
+      var offers = offering(setup);
       var rules = trigger.filter.conditions.length > event.conditions.length;
       var names = event.id === "other" ? trigger.filter.types.map(function (type) { return "<b>" + esc(type) + "</b>"; }).join(", ") : "";
       // That it is connected says nothing of whether it runs, or of what the Agent then makes of an event.
       var hello = trigger.connected ? capital(app) + " is connected" + (trigger.status === "paused" ? ", but this trigger is paused." : trigger.status !== "active" ? ", but this trigger needs attention. Its row says what to do."
           : ". From now on, " + agentName() + " starts when " + (event.id === "other" ? "one of your events comes" : event.says) + (rules ? " and your rules hold" : "") + ".")
+        : setup.offer ? capital(app) + " can't start " + agentName() + " until it has verified this."
         : setup.stopped ? "Nothing has come from " + app + " yet, and this page has stopped looking."
+        : offers ? "Waiting for " + app + "'s token\u2026"
         : waits ? capital(app) + " can't get through until its secret is saved here."
         : "Waiting for " + app + "'s first message\u2026" + (sender.first === undefined ? " It comes the first time something happens there."
           : sender.first + (sender.real ? " " + capital(agentName()) + " can't tell it from a real one, and may post about it in #" + (trigger.channel && trigger.channel.name || "its Channel") + "." : ""));
       return questionHtml("Connect " + esc(app)) + '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
         return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) + stepHtml(setup, step[1]) + "</li>";
       }).join("") + "</ol>" + errorHtml(setup.error) +
-        '<p class="trigger-hello' + (trigger.connected ? " on" : waits || setup.stopped ? " off" : "") + '" role="status">' + esc(hello) + "</p>" +
+        '<p class="trigger-hello' + (trigger.connected ? " on" : waits && !offers || setup.offer || setup.stopped ? " off" : "") + '" role="status">' + esc(hello) + "</p>" +
         footHtml('<a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">' + (trigger.sender === "standard_webhooks" ? "Standard Webhooks" : sender.label + " help") + "</a>",
           (setup.stopped && !trigger.connected ? button("trigger-watch", "Look again", { style: "btn-ghost", small: false }) : "") +
           button("trigger-setup-done", trigger.connected ? "Done" : "Finish later", { id: "trigger-setup-done", style: trigger.connected ? "btn-primary" : "btn-soft", small: false }));

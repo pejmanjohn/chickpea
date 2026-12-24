@@ -14,7 +14,7 @@ import * as v from 'valibot';
 
 import { AuthorizationError, requireAgentEdit } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
-import { eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
 import { ConnectionSecretSettingsStore } from '../config/connection-secret-store.ts';
 import { ModelResolutionError, UnknownAgentError } from '../config/errors.ts';
 import { RuntimeModelReadinessError } from '../config/installation-model-access.ts';
@@ -27,7 +27,7 @@ import type { AgentScheduleReference, CustomAgentConfig } from '../config/types.
 import { resolveEffectiveConnectionAccounts } from '../connections/runtime.ts';
 import { MAX_EVENT_REQUEST_BYTES } from '../events/answers.ts';
 import { correlationHash, eventFilterSchema, eventPathSchema, explainEventFilter } from '../events/filter.ts';
-import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, readSampleEvent, usableSecret } from '../events/schemes.ts';
+import { EVENT_SCHEMES, type EventScheme, namesEventsInHeader, offersSecret, readSampleEvent, usableSecret } from '../events/schemes.ts';
 import type { IdentityStore } from '../identity/types.ts';
 import type { TestRunStore } from '../management/test-run-types.ts';
 import {
@@ -268,14 +268,18 @@ async function create(c: Context, request: Request): Promise<Response> {
 /**
  * Asked every few seconds by the page of whoever is setting the trigger up, so it reads two rows and asks Slack
  * nothing. It says less than the list says to an editor outside the Channel, who sees when the trigger last ran.
+ * `offer` is what the sender wants its events checked with, for the owner to take there. It is only for their eyes:
+ * if it came from somebody else, the sender refuses it, and nothing here was ever checked against it.
  */
-async function connected(c: Context, { config, routines }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
+async function connected(c: Context, { config, routines, settings }: EventTriggerRouteHost, principal: AuthPrincipal, agent: CustomAgentConfig): Promise<Response> {
   const triggerId = c.req.param('triggerId')!;
   const [reference, source] = isEventTriggerId(triggerId)
     ? await Promise.all([config.getAgentScheduleReference(triggerId), routines.getEventSource(triggerId)]) : [];
   if (!source || !reference || reference.agentId !== agent.id) throw new Refusal(404, 'not_found');
   if (reference.runsAsMembershipId !== principal.membershipId) throw new Refusal(403, 'not_the_owner');
-  return c.json({ connected: source.heard === true });
+  const offer = source.secretRevision || !offersSecret(source.scheme) ? undefined
+    : await settings.getSetting(eventSourceOfferKey(triggerId)) ?? null;
+  return c.json({ connected: source.heard === true, ...(offer === undefined ? {} : { offer }) });
 }
 
 /** What the endpoint would make of an event. It keeps nothing and starts nothing. */

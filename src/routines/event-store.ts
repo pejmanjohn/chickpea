@@ -7,10 +7,10 @@ import { randomUUID } from 'node:crypto';
 
 import * as v from 'valibot';
 
-import { connectionSecretCredentialKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
-import { SettingsStoreLogic } from '../config/settings-store.ts';
+import { connectionSecretCredentialKey, eventSourceOfferKey, eventSourceSecretKey } from '../config/connection-secret-keys.ts';
+import { SettingsStoreLogic, type EncryptedCredentialWrite } from '../config/settings-store.ts';
 import { eventFilterSchema, eventPathSchema } from '../events/filter.ts';
-import { EVENT_SCHEMES } from '../events/schemes.ts';
+import { EVENT_SCHEMES, offersSecret } from '../events/schemes.ts';
 import type {
   EnqueueEventOutcome,
   EnqueueRoutineEventInput,
@@ -37,6 +37,7 @@ export function executeEventRequest(store: RoutineStoreLogic, request: RoutineEv
   switch (request.kind) {
     case 'save_event_trigger': return { kind: 'saved_event_trigger', routine: saveEventTrigger(store, request.input, request.source) };
     case 'save_event_secret': return { kind: 'saved_event_secret', saved: saveEventSecret(store, request.input) };
+    case 'keep_event_offer': return { kind: 'kept_event_offer', kept: keepEventOffer(store, request.routineId, request.offer) };
     case 'get_event_source': return { kind: 'event_source', source: getEventSource(store, request.routineId) ?? null };
     case 'note_event_source_heard': noteEventSourceHeard(store, request.routineId, request.secretRevision); return { kind: 'noted_event_source_heard' };
     case 'enqueue_event': return { kind: 'enqueued', outcome: enqueueEvent(store, request.input) };
@@ -71,11 +72,27 @@ export function saveEventSecret(store: RoutineStoreLogic, { routineId, secret, r
     if (!routine || routine.deletedAt !== null || !getEventSource(store, routineId)) {
       throw new RoutineStateError('routine_not_found', 'Routine was not found.');
     }
-    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...secret, expectedRevision: replaces }) !== undefined;
+    if (!settings.replaceEncryptedCredentialRevisionInTransaction({ ...secret, expectedRevision: replaces })) return false;
+    const offered = settings.getEncryptedCredentialRevision(offerKey(routineId));
+    if (offered) settings.deleteEncryptedCredentialRevision(offerKey(routineId), offered.revision);
+    return true;
+  });
+}
+
+/** One transaction, so that no offer is kept beside a secret, or for a trigger deleted meanwhile. */
+export function keepEventOffer(store: RoutineStoreLogic, routineId: string, offer: EncryptedCredentialWrite): boolean {
+  if (offer.key !== offerKey(routineId)) throw new RoutineStateError('routine_event_invalid', 'That offer is for something else.');
+  const settings = new SettingsStoreLogic(store.db);
+  return store.db.transaction(() => {
+    const source = getEventSource(store, routineId);
+    if (!source || source.secretRevision !== null || !offersSecret(source.scheme)) return false;
+    const expectedRevision = settings.getEncryptedCredentialRevision(offer.key)?.revision ?? null;
+    return settings.replaceEncryptedCredentialRevisionInTransaction({ ...offer, expectedRevision }) !== undefined;
   });
 }
 
 const secretKey = (routineId: string) => connectionSecretCredentialKey(eventSourceSecretKey(routineId));
+const offerKey = (routineId: string) => connectionSecretCredentialKey(eventSourceOfferKey(routineId));
 
 export function getEventSource(store: RoutineStoreLogic, routineId: string): KeptEventSource | undefined {
   const row = store.db.get('SELECT * FROM routine_event_sources WHERE routine_id = ?', routineId);

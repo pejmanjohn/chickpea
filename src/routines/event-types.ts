@@ -68,6 +68,11 @@ export interface RoutineEventStore {
   getEventSource(routineId: string): Promise<KeptEventSource | undefined>;
   /** False, and nothing changed, when the secret is no longer the one it replaces. Refused for a trigger that is gone. */
   saveEventSecret(input: SaveEventSecretInput): Promise<boolean>;
+  /**
+   * Keeps what the trigger's sender offered as its secret, encrypted for `eventSourceOfferKey`, in place of what was
+   * offered before. False, and nothing kept, once it has a secret, and for a sender that offers none.
+   */
+  keepEventOffer(routineId: string, offer: EncryptedCredentialWrite): Promise<boolean>;
   /** A request signed with the secret of this revision came. */
   noteEventSourceHeard(routineId: string, secretRevision: string): Promise<void>;
   /** One transaction: the trigger is active, the event is new, and there is room. */
@@ -85,6 +90,7 @@ export type RoutineEventRpcRequest =
   | { kind: 'save_event_trigger'; input: SaveRoutineInput; source: RoutineEventSourceInput }
   | { kind: 'get_event_source'; routineId: string }
   | { kind: 'save_event_secret'; input: SaveEventSecretInput }
+  | { kind: 'keep_event_offer'; routineId: string; offer: EncryptedCredentialWrite }
   | { kind: 'note_event_source_heard'; routineId: string; secretRevision: string }
   | { kind: 'enqueue_event'; input: EnqueueRoutineEventInput }
   | { kind: 'claim_due_events'; now: number }
@@ -94,6 +100,7 @@ export type RoutineEventRpcResponse =
   | { kind: 'saved_event_trigger'; routine: RoutineDefinition }
   | { kind: 'event_source'; source: KeptEventSource | null }
   | { kind: 'saved_event_secret'; saved: boolean }
+  | { kind: 'kept_event_offer'; kept: boolean }
   | { kind: 'noted_event_source_heard' }
   | { kind: 'enqueued'; outcome: EnqueueEventOutcome }
   | { kind: 'claimed_events'; claim: EventClaim }
