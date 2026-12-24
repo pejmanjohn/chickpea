@@ -36,14 +36,16 @@ const end = (entry: number | { expiresAt: number }) => typeof entry === 'number'
 // the whole set, advanced atomically whenever membership or a deadline changes.
 const MONTHLY = 'chickpea.engine.monthly-hours.v1';
 const nonnegative = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
-const checkpoint = v.strictObject({ at: v.pipe(nonnegative, v.maxValue(8.64e15)), usedMs: nonnegative });
+const checkpoint = v.strictObject({ at: nonnegative, usedMs: nonnegative });
+// The month is read from the checkpoint, so one further ahead than a clock steps back would outlive its month.
+const CLOCK_STEP = 3_600_000;
 // Saturate a damaged month above every valid cap, even if the cap changes.
 // Persist the repair on a read-only refusal too, so it expires on the 1st.
 const FULL_MONTH = Number.MAX_SAFE_INTEGER;
 function monthlyUsage(raw: unknown, held: State['held'], now: number) {
   // A pre-upgrade lease has no known start. Count it from first observation.
   if (raw === undefined) return { at: now, usedMs: 0 };
-  if (!v.is(checkpoint, raw)) return { at: now, usedMs: FULL_MONTH, damaged: true };
+  if (!v.is(checkpoint, raw) || raw.at > now + CLOCK_STEP) return { at: now, usedMs: FULL_MONTH, damaged: true };
   const previous = raw;
   const at = Math.max(now, previous.at);
   const date = new Date(at);

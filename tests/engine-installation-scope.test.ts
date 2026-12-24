@@ -1322,6 +1322,22 @@ for (const first of ['claim', 'renew', 'release', 'alarm']) {
   });
 }
 
+for (const [name, damage] of [
+  ['unreadable', () => ({ at: 0, usedMs: -1 })],
+  ['dated ahead', (now: number) => ({ at: now + 40 * 24 * HOUR, usedMs: 0 })],
+  ['dated beyond any clock', () => ({ at: Number.MAX_SAFE_INTEGER, usedMs: 0 })],
+] as const) {
+  test('a damaged monthly checkpoint clears on the 1st for a workspace that is only ever refused: ' + name, async t => {
+    const m = monthly(t);
+    t.mock.method(console, 'warn', () => {});
+    m.storage.kv.set('chickpea.engine.monthly-hours.v1', damage(m.now()));
+    for (let i = 0; i < 2; i++) assert.equal((await m.claim(HOUR)).ok, false);
+    m.advance(3 * HOUR);
+    assert.ok((await m.claim(HOUR)).ok);
+    assert.equal(m.usage().usedMs, 0);
+  });
+}
+
 test('monthly hours require a positive whole number only for installation owners', async t => {
   const { engineMonthlyHours } = await import('../src/sandbox/native/engine-config.ts');
   assert.equal(engineMonthlyHours(undefined), 150);

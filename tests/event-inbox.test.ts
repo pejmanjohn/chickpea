@@ -341,13 +341,17 @@ test('an out-of-usage notice promises a trigger no schedule', async (t) => {
   send('trigger_a', 'one');
   const [run] = claim();
   const { client, posts } = slack();
-  for (const triggerSource of ['event', 'schedule'] as const) {
+  // Only our own whole sentence is read back as the hours limit.
+  for (const [triggerSource, publicError] of [
+    ['event', 'Out of usage.'], ['schedule', 'Out of usage.'], ['schedule', 'This workspace has used its 9 hours of patience.'],
+  ] as const) {
     const store_ = { listRuns: async () => [], claimDelivery: async () => 'claimed', claimNoticeDelivery: async () => 'claimed', recordNoticeDelivery: async () => run };
-    await deliverRoutinePauseNotice({ store: store_ as unknown as RoutineStore, run: { ...run!, triggerSource, publicError: 'Out of usage.' },
+    await deliverRoutinePauseNotice({ store: store_ as unknown as RoutineStore, run: { ...run!, triggerSource, publicError },
       routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never });
   }
   assert.match(posts[0]!, /It takes new events again once usage is added\./);
   assert.match(posts[1]!, /It runs again on schedule once usage is added\./);
+  assert.equal(posts[2], posts[1]);
 });
 
 test('what arrived before a pause is not run after it, whatever paused the trigger', (t) => {
