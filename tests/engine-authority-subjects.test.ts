@@ -327,3 +327,39 @@ test('a hosted source expires at fifteen seconds and cannot be reused for a seco
     assert.equal(engineLink.mock.callCount(), expired ? 0 : 1);
   }
 });
+
+for (const engine of ['claude-code', 'codex'] as const) {
+  test(engine + ' hosted schedule can return a browser picture on its own link, without PDF or follow-up access', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+    const { stores, env, plan, subject } = await fixture(t, true, engine, 'scope_a');
+    const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+    const { startCommand } = await import('./fixtures/engine-container.ts');
+    const { privatePreview } = await import('./fixtures/engine-media.ts');
+    const { images, output } = privatePreview('browser_call');
+    const seen: unknown[] = [];
+    const host = occurrenceHost(env, target, { route: plan.modelRoute, sandbox: {
+      async engineLink(call) {
+        assert.equal(call.installationId, 'scope_a');
+        if (call.op === 'exchange') seen.push(call.request.command);
+        return { ok: true, installationId: 'scope_a', spent: 0, occurrenceReport: 1, media: true, followUp: true,
+          ...(call.op === 'claim' && { sourceVersion: 1, bindingDigest: call.source!.bindingDigest, pageBoot: crypto.randomUUID() }) };
+      },
+    } });
+    const link = host.open();
+    assert.ok(await host.authorizePermit((_, nonce) => withCloudflareUserAgent(() =>
+      authorizeEngineSource(stores, env, { ...subject, nonce }, true))));
+    const { job } = link;
+    await link.exchange({ job, command: startCommand });
+    assert.ok(link.media);
+    assert.equal(link.renderPage, undefined);
+    assert.equal(link.followUp, false);
+    await assert.rejects(link.exchange({ job, command: { kind: 'permit', seq: 3, followUp: 'another request' } }));
+    const command = { kind: 'result' as const, seq: 2, output, images };
+    await assert.rejects(link.exchange({ job: { ...job, submissionId: crypto.randomUUID() }, command }));
+    await assert.rejects(link.exchange({ job, command: { ...command, images: [...images, ...images] } }));
+    await link.exchange({ job, command });
+    await link.exchange({ job, command: { kind: 'erase' } });
+    await assert.rejects(link.exchange({ job, command }));
+    assert.deepEqual(seen, [command, { kind: 'erase' }]);
+  });
+}

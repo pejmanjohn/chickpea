@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { is } from 'valibot';
+import { JpegEncoder } from 'image-in-browser/lib/src/formats/jpeg-encoder.js';
+import { MemoryImage } from 'image-in-browser/lib/src/image/image.js';
+import { makeTextPdf } from './helpers/pdf.ts';
+import { privatePreview } from './fixtures/engine-media.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
@@ -26,6 +31,7 @@ import { attestConnectionAction, workspaceConnection } from '../src/config/works
 import { checkWindow, type OutboundEnv } from '../src/sandbox/native/engine-policy.ts';
 import { engineBounds, oauthResumeTurnJobId, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { seedSubscription, syntheticAccess } from './fixtures/workspace-subscription.ts';
+import type { EngineLinkCall } from '../src/sandbox/native/engine-contract.ts';
 import { linkedRunner } from './fixtures/hosted-engine-run.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { releaseAdmission, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
@@ -1314,7 +1320,7 @@ test('owner must revalidate the installed assignment inside the freeze transacti
   }
 }));
 
-test('a hosted native plan cannot mount or invoke coding, picture or screenshot tools', t => withCloudflareUserAgent(async () => {
+test('a hosted native plan can view pictures but cannot code or make images', t => withCloudflareUserAgent(async () => {
   linkedPorts(t);
   const f = await staged(t);
   const { canViewSlackPictures } = await import('../src/slack/thread-files.ts');
@@ -1323,18 +1329,18 @@ test('a hosted native plan cannot mount or invoke coding, picture or screenshot 
   const forged = { ...f.plan, codingWorkspace: { available: true as const },
     imageCapability: { role: 'image' as const, filled: true, acceptsImageInput: true },
     browserCapability: { provider: 'browserbase' as const } };
-  assert.equal(canViewSlackPictures(f.plan), false);
+  assert.equal(canViewSlackPictures(f.plan), true);
   assert.equal(runtimePlanWorkspaceToolsMounted(forged, false), false);
   const tools = createRuntimePlanArtifactTools(forged, createArtifactReceiptAccumulator(() => {}), () => {});
   assert.ok(tools.every(tool => !['generate_image', 'recover_image', 'browser_look'].includes(tool.name)));
   const r = linkedRunner(t, f);
   assert.equal(await r.run(async () => {
     const { currentPictureReceiver, currentUploadReceiver } = await import('../src/agents/native-engine-provider.ts');
-    assert.equal(currentPictureReceiver(), undefined);
-    assert.equal(currentUploadReceiver(), undefined);
+    assert.ok(currentPictureReceiver());
+    assert.ok(currentUploadReceiver());
     await assert.rejects(r.nested('absent'), { code: 'scope_missing' });
     await assert.rejects(r.nested('joined'), { code: 'scope_missing' });
-    for (const tool of ['workspace_task', 'workspace_open', 'generate_image', 'recover_image', 'browser_look']) {
+    for (const tool of ['workspace_task', 'workspace_open', 'generate_image', 'recover_image']) {
       await assert.rejects(r.invoke(tool, async () => assert.fail()), { code: 'scope_missing' });
     }
   }), 'Order 43: shipped');
@@ -1359,6 +1365,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
 }));
 
 async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & {
+  view?: NonNullable<Parameters<typeof linkedRunner>[1]['view']>;
   failure?: () => Promise<Response>; arrange?: (runner: ReturnType<typeof linkedRunner>) => void;
 }, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
@@ -1567,16 +1574,15 @@ test('a scripted model can disclose the limits from its first launch in a Slack 
     const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
     const { r, posts } = await slackReply(t, f, undefined, '', HOSTED_CLAUDE_LIMITS);
     assert.equal(r.sends.length, 1);
-    assert.ok(posts.includes('Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn.'));
+    assert.ok(posts.includes(HOSTED_CLAUDE_LIMITS.split(' Say so')[0]!));
+    assert.doesNotMatch(posts, /image (?:generation and )?inspection|PDF page rendering/);
   }));
 
-test('hosted Slack lists text handles and explicitly refuses pictures and native PDF without a second model', t =>
+test('the legacy analysis path still cannot open a hosted side prompt for images or PDFs', t =>
   withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const { plan } = await staged(t);
     const { createSlackAttachmentAnalysis, formatSlackAttachmentSignal } = await import('../src/slack/attachment-context.ts');
-    const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
-    assert.equal(HOSTED_CLAUDE_LIMITS, 'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.');
     let calls = 0;
     const result = await createSlackAttachmentAnalysis({
       plan, gateway: {} as never, intake: { kind: 'ready', request: 'Read', fileIds: ['F1', 'F2', 'F3'], count: 3 },
@@ -1696,13 +1702,13 @@ for (const failure of ['transport_key', 'access_open', 'transport_seal'] as cons
   }));
 }
 
-async function chatgpt(t: TestContext, lifetime?: number, slack?: SlackCase) {
+async function chatgpt(t: TestContext, lifetime?: number, slack?: SlackCase, installationId = 'fixture_a') {
   linkedPorts(t);
   configureWorkspaceSubscriptionEnrollment(async (_, provider) => provider === 'openai');
-  const owner = await hostedOwner(t, { ...transportEnv('fixture_a'), ENGINE: unusedEngineBinding },
+  const owner = await hostedOwner(t, { ...transportEnv(installationId), ENGINE: unusedEngineBinding },
     turnJob('fixture').turn.workspaceId, false);
   await seedSubscription(owner.store.db, 'openai', lifetime, owner.env);
-  const f = await staged(t, 'fixture_a', true, slack, undefined, { ...owner, step: 1 }, 'openai/gpt-6.1-terra');
+  const f = await staged(t, installationId, true, slack, undefined, { ...owner, step: 1 }, 'openai/gpt-6.1-terra');
   const selected = readWorkspaceConnection(owner.store, 'openai');
   return { ...f, store: owner.store, expectedToken: syntheticAccess(selected.expiresAt!) };
 }
@@ -1861,3 +1867,194 @@ test('monthly hours use the companion setting even when it resembles a retryable
   assert.doesNotMatch(r.errorMessage!, /503/);
   assert.deepEqual(r.records, []);
 }));
+
+function pageImage() {
+  return new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
+}
+
+for (const provider of ['Claude', 'ChatGPT'] as const) {
+  for (const scenario of ['picture', 'page', 'viewport', 'byte limit', 'pixel limit', 'read limit', 'denied', 'old companion', 'old main'] as const) {
+    test('hosted visual read ' + provider + ' ' + scenario, t => withCloudflareUserAgent(async () => {
+      const { enableHostedBrowser, look, openPicturePage } = await import('./helpers/engine-picture.ts');
+      if (scenario === 'viewport') enableHostedBrowser(t);
+      if (provider === 'Claude') linkedPorts(t);
+      const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, 'app_mention') : await chatgpt(t, undefined, 'app_mention');
+      const { canViewSlackPictures, fileHandleIds } = await import('../src/slack/thread-files.ts');
+      const { createReadSlackFileTool, MAX_FILE_READS_PER_TURN } = await import('../src/slack/slack-file-tool.ts');
+      const { MAX_ENGINE_IMAGE_BYTES } = await import('../src/sandbox/native/practice-worker.ts');
+      const photo = privatePreview('toolu_1');
+      const pdf = makeTextPdf(['private-page-text', '']);
+      const jpeg = Buffer.from(pageImage());
+      if (scenario === 'pixel limit') jpeg.writeUInt16BE(1569, jpeg.indexOf(Buffer.from([255, 192])) + 5);
+      const page = scenario === 'page' || scenario === 'pixel limit';
+      const viewport = scenario === 'viewport';
+      const log = { info() {}, warn() {}, error() {} };
+      const logs: string[] = [];
+      for (const key of ['log', 'info', 'warn', 'error'] as const) {
+        t.mock.method(console, key, (...args: unknown[]) => { logs.push(JSON.stringify(args)); });
+      }
+      let downloads = 0;
+      const reader = createReadSlackFileTool({
+        instanceId: f.request.instanceId, turnKey: f.request.turnJobId + provider + scenario,
+        pictures: scenario !== 'old main' && canViewSlackPictures(f.plan),
+        fileIds: fileHandleIds(['F0PICTURE'], []),
+        client: async () => ({
+          async readAttachment(fileId, maxBytes) {
+            downloads++;
+            if (scenario === 'denied') throw new Error('https://private.invalid/photo.png');
+            if (scenario === 'byte limit') throw Object.assign(new Error(), { code: 'attachment_too_large' });
+            assert.equal(maxBytes, MAX_ENGINE_IMAGE_BYTES);
+            return page ? { fileId, filename: 'private.pdf', representation: 'pdf_original', contentType: 'application/pdf', bytes: pdf }
+              : { fileId, filename: 'private.png', representation: 'image_original', contentType: 'image/png', bytes: Buffer.from(photo.bytes, 'base64') };
+          },
+        }),
+      });
+      const data = { file: 'file:1', ...(page ? { page: 2 } : scenario === 'old main' ? {} : { view: true }) };
+      const view = viewport ? { ...look, async run(toolCallId: string) {
+        const { createRuntimePlanArtifactTools, createRuntimePlanBrowserSession } = await import('../src/agents/slack-thread.ts');
+        const { createArtifactReceiptAccumulator } = await import('../src/slack/artifact-receipts.ts');
+        openPicturePage(t, () => jpeg);
+        const browserSession = createRuntimePlanBrowserSession(f.plan);
+        const tools = createRuntimePlanArtifactTools(f.plan,
+          createArtifactReceiptAccumulator(() => {}), () => {}, { browserSession });
+        const tool = tools.find(tool => tool.name === look.name);
+        assert.ok(tool);
+        return JSON.stringify(await tool.run({ toolCallId, data: look.args, log } as never));
+      } } : { name: reader.name, args: data, async run(toolCallId: string) {
+        assert.ok(is(reader.input!, data));
+        const attempts = scenario === 'read limit' ? MAX_FILE_READS_PER_TURN : 1;
+        for (let i = 0; i < attempts; i++) {
+          const bad = await reader.run({ data: { file: 'file:2', view: true }, toolCallId: 'missing_' + i, log });
+          assert.match(String(bad), /not one of this conversation/);
+        }
+        return String(await reader.run({ data, toolCallId, log }));
+      } };
+      const calls: EngineLinkCall[] = [];
+      let renders = 0;
+      const { r, posts } = await slackReply(t, { ...f, view, arrange(runner) {
+        runner.container.state.render = async (bytes, number, count) => {
+          renders++;
+          assert.deepEqual([number, count], [2, 2]);
+          assert.deepEqual(Buffer.from(bytes), Buffer.from(pdf));
+          return jpeg;
+        };
+        const send = runner.links.engineLink.bind(runner.links);
+        runner.links.engineLink = async (call, max) => {
+          if (call.op === 'render' || call.op === 'exchange' && call.request.command.kind === 'result') calls.push(call);
+          if (scenario === 'old main' && call.op === 'exchange' && call.request.command.kind === 'result') {
+            // An unbound image cannot displace an older Worker's text-only reply.
+            const { deploymentId: _, ...unbound } = call;
+            const forged = { ...unbound, request: { job: call.request.job, command: { ...call.request.command, images: photo.images } } };
+            assert.equal((await runner.engine.engineLink(forged)).ok, false);
+          }
+          const reply = await send(call, max);
+          if (reply.ok && scenario === 'old companion') {
+            delete reply.media;
+            delete reply.pageBoot;
+            delete reply.maxImageBytes;
+          }
+          return reply;
+        };
+      } });
+      assert.match(posts, /Checked\./);
+      assert.deepEqual(r.sends, [true, true]);
+      assert.equal(r.viewed.length, 1);
+      const [result] = r.viewed;
+      assert.equal(downloads, viewport || scenario === 'old companion' || scenario === 'read limit' ? 0 : scenario === 'byte limit' ? 2 : 1);
+      assert.equal(renders, Number(page));
+      if (scenario === 'picture' || scenario === 'page' || viewport) {
+        assert.match(result!.output, /attached to this result/);
+        assert.deepEqual(result!.images, scenario === 'picture' ? photo.images : [{ mediaType: 'image/jpeg', bytes: jpeg.toString('base64') }]);
+      } else {
+        const reason = scenario === 'byte limit' ? /too large.*smaller/ : scenario === 'read limit' ? /used its 20 file reads/ :
+          scenario === 'old main' ? /cannot read images/ : /can’t view pictures/;
+        assert.match(result!.output, reason);
+        assert.equal(result!.images, undefined);
+      }
+      assert.equal(r.commands.at(-1), 'erase');
+      assert.equal(r.container.api.running, false);
+      r.wake();
+      for (const call of calls) assert.equal((await r.engine.engineLink(call)).ok, false);
+      const saved = JSON.stringify(r.storage.value);
+      photo.check({ logs, saved: [saved] });
+      for (const needle of ['private.png', 'private.pdf', 'private-page-text', 'private.invalid', jpeg.toString('base64')]) {
+        assert.ok(!logs.join('').includes(needle) && !saved.includes(needle));
+      }
+    }));
+  }
+}
+
+for (const [provider, from, to] of [
+  ['Claude', 'fixture_a', 'fixture_b'], ['Claude', 'fixture_b', 'fixture_a'],
+  ['ChatGPT', 'fixture_a', 'fixture_b'], ['ChatGPT', 'fixture_b', 'fixture_a'],
+] as const) {
+  test('hosted visual replay ' + provider + ' from ' + from + ' to ' + to + ' is refused during the same pending read', t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const { currentPictureReceiver } = await import('../src/agents/native-engine-provider.ts');
+    const jpeg = pageImage();
+    const foreign: EngineLinkCall[] = [];
+    for (const installationId of [from, to]) {
+      const f = provider === 'Claude' ? await staged(t, installationId) : await chatgpt(t, undefined, undefined, installationId);
+      const photo = privatePreview('toolu_1');
+      const runner = linkedRunner(t, { ...f, view: {
+        name: 'read_slack_file', args: { file: 'file:1', page: 1 },
+        async run(id) {
+          const receiver = currentPictureReceiver()!;
+          assert.ok(receiver?.renderPage);
+          const pdf = makeTextPdf([installationId]);
+          assert.deepEqual(await receiver.renderPage(id, pdf, 1, 1), jpeg);
+          assert.equal(receiver.attach(id, photo.images[0]!, photo.output), 'attached');
+          return photo.output;
+        },
+      } });
+      runner.container.state.render = async () => jpeg;
+      const send = runner.links.engineLink.bind(runner.links);
+      let refused = 0;
+      runner.links.engineLink = async (call, max) => {
+        if (call.op === 'render' || call.op === 'exchange' && call.request.command.kind === 'result') {
+          const job = call.op === 'render' ? call.job : call.request.job;
+          // The once-only authorization has already been consumed by the main Worker.
+          const stub = connectEngine(runner.env, engineSandboxId(f.request.turnJobId, installationId));
+          assert.equal((await stub.engineLink(call)).ok, false);
+          const { deploymentId: _, ...unbound } = call;
+          assert.equal((await runner.engine.engineLink(unbound)).ok, false);
+          if (installationId === from) foreign.push(call);
+          else {
+            const old = foreign.find(item => item.op === call.op)!;
+            for (const replay of [old, { ...old, installationId: to, deploymentId: to },
+              old.op === 'render' ? { ...old, installationId: to, deploymentId: to, job } :
+                { ...call, deploymentId: from }]) {
+              assert.equal((await runner.engine.engineLink(replay)).ok, false);
+              refused++;
+            }
+          }
+        }
+        return send(call, max);
+      };
+      assert.equal(await runner.run(), 'Checked.');
+      assert.deepEqual(runner.viewed[0]?.images, photo.images);
+      if (installationId === to) assert.equal(refused, 6);
+    }
+  }));
+}
+
+test('hosted visual read rechecks membership after download and before the PDF leaves the Worker', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const { currentPictureReceiver } = await import('../src/agents/native-engine-provider.ts');
+    const runner = linkedRunner(t, { ...f, view: {
+      name: 'read_slack_file', args: { file: 'file:1', page: 1 },
+      async run(id) {
+        const render = currentPictureReceiver()?.renderPage;
+        assert.ok(render);
+        f.db.run("UPDATE identity_memberships SET status = 'removed'");
+        assert.equal(await render(id, makeTextPdf(['private']), 1, 1), undefined);
+        return 'No access.';
+      },
+    } });
+    runner.container.state.render = async () => pageImage();
+    assert.equal(await runner.run(), 'error');
+    assert.ok(!runner.commands.includes('render'));
+    assert.deepEqual(runner.sends, [true]);
+  }));

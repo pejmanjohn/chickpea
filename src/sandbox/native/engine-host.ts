@@ -249,9 +249,12 @@ function createHost(
     const finish = timing?.start('link', phase, start);
     try {
       // Speculation gets one attempt, including on a dropped connection.
-      const active = attempt && (call.op === 'claim' || call.op === 'exchange' &&
+      const active = attempt && (call.op === 'claim' || call.op === 'render' || call.op === 'exchange' &&
         call.request.command.kind !== 'erase' && call.request.command.kind !== 'stop');
-      if (active && !await attempt.refresh()) return { ok: false, reason: 'no_grant' };
+      // A PDF leaves the Worker during the read, before the normal tool-result authorization.
+      if (active && (call.op === 'render' ? await attempt.check('check') !== 'allowed' : !await attempt.refresh())) {
+        return { ok: false, reason: 'no_grant' };
+      }
       const target = attempt || hostedOccurrence || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
@@ -413,13 +416,14 @@ function createHost(
         },
         async exchange(request, terminal = false) {
           const { command } = request;
-          if (installationId && (!isDeepStrictEqual(request.job, job) || 'followUp' in command || 'images' in command ||
+          if (installationId && (!isDeepStrictEqual(request.job, job) || 'followUp' in command ||
               command.kind === 'start' && ('images' in command.turn || 'previousAnswer' in command.turn))) {
             throw new EngineLinkRefused('no_grant');
           }
           if ('followUp' in command && (!followUp || command.kind !== 'permit' || command.seq === 1 ||
               request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) throw new EngineLinkRefused('no_grant');
           if ('images' in command && (command.kind !== 'result' || !maxImageBytes ||
+              installationId && (releasing || opened.at(-1) !== job.submissionId) ||
               request.job.submissionId !== job.submissionId || !is(engineLinkRequest, request))) {
             throw new EngineLinkRefused('no_grant');
           }
@@ -482,8 +486,8 @@ function createHost(
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
           followUp = !attempt && !firstJobId && result.followUp === true;
-          if (!installationId && command.kind === 'start' && result.media === true) {
-            pageBoot = result.pageBoot;
+          if (command.kind === 'start' && result.media === true) {
+            pageBoot = firstJobId ? undefined : result.pageBoot;
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
           }

@@ -1,4 +1,5 @@
 import type { TestContext } from 'node:test';
+import { configureHostedBrowser, resetHostedBrowserForTests } from '../../src/config/hosted-browser.ts';
 import { BrowserPage } from '../../src/browser/page.ts';
 import { CdpClient } from '../../src/browser/cdp.ts';
 import { BrowserTurnSession } from '../../src/browser/turn-session.ts';
@@ -15,3 +16,11 @@ export function openPicturePage(t: TestContext, bytes: () => Buffer) {
 }
 
 export const look = { name: 'browser_look', args: { question: 'What color is the circle?' } };
+
+export function enableHostedBrowser(t: TestContext) {
+  t.after(resetHostedBrowserForTests);
+  configureHostedBrowser({
+    policy: () => ({ enabled: true, monthlyBrowserHours: 1, maxRunningBrowsers: 1, sessionsPerMinute: 2 }),
+    access: () => { throw new Error('Unexpected live browser'); },
+  });
+}

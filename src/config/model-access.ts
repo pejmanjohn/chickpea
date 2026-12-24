@@ -439,7 +439,7 @@ export function createModelAccessInterceptor(
     const active = cells.getStore();
     if (operation.type === 'tool' && (active?.claude || active?.hosted && active.occurrence) &&
         (operation.toolName.startsWith('workspace_') ||
-          ['generate_image', 'recover_image', 'browser_look'].includes(operation.toolName))) {
+          ['generate_image', 'recover_image'].includes(operation.toolName))) {
       active.claude?.report('tool', 'restricted_tool');
       throw modelScopeError();
     }

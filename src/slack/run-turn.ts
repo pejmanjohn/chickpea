@@ -2378,7 +2378,7 @@ async function runTurnAttempt(
     const threadImageManifest = threadImages && runtimePlanDecision
       ? conversationThreadImageInventory(runtimePlanDecision.runtimePlan.conversation, threadImages).manifest
       : '';
-    const listed = canViewSlackPictures(runtimePlanDecision?.runtimePlan)
+    const listed = (context.images?.length || context.files?.length) && canViewSlackPictures(runtimePlanDecision?.runtimePlan)
       ? (await import('./upload-listing.ts')).pictureFiles(context, turn)
       : undefined;
     const threadFiles = listed?.files ?? retainThreadFiles(context.files ?? []);

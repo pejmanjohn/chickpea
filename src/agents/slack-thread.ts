@@ -1753,7 +1753,7 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
 }
 
 export const HOSTED_CLAUDE_LIMITS =
-  'Coding workspaces and tasks, image generation and inspection, PDF page rendering, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.';
+  'Coding workspaces and tasks, image generation, and a second launch to repair files are unavailable on this turn. Say so if requested. Read text files with read_slack_file.';
 
 /**
  * The coding-workspace tools mount when the plan has the coding-workspace
@@ -2390,7 +2390,7 @@ export function createRuntimePlanArtifactTools(
       : []),
     ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
     ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
-    ...browserTools.filter(tool => (!engineSchedule && !hostedNative(plan)) || canViewSlackPictures(plan) || tool.name !== 'browser_look'),
+    ...browserTools,
     ...(uploadTool ? [uploadTool] : []),
   ];
 }

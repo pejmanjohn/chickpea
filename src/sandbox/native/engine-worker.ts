@@ -112,6 +112,10 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
     if (!installationId) return !('source' in call) ||
       this.env.CHICKPEA_TENANCY === 'standalone' && verifySource(this.env, call.source);
     if (call.installationId !== installationId || call.op === 'prepare') return false;
+    // Like the claim, a visual payload must name this installation at both boundaries.
+    const command = call.op === 'exchange' ? call.request?.command : undefined;
+    if ((call.op === 'render' || command?.kind === 'result' && command.images) && call.deploymentId !== installationId) return false;
+    if (command?.kind === 'permit' && command.followUp !== undefined) return false;
     if (!('source' in call)) return true;
     // Reject a crossed source before schema validation hashes its binding.
     if (call.source?.installationId !== installationId ||

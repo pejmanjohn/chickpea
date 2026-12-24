@@ -379,7 +379,7 @@ async function dispatchUploads(ids: string[], read: GatewayAttachmentClient['rea
   options: Parameters<typeof uploadMessages>[3] = {}, signal = new AbortController().signal) {
   let message = '';
   const turn = new SlackHarnessTurn({
-    turnJobId: uploadJob, tools: 'mounted', authorize: async () => true,
+    turnJobId: uploadJob, tools: 'mounted', singleLaunch: !!options.installationId, authorize: async () => true,
     open: () => ({
       firstPermit: true,
       job: { hostId: 'host', harness: options.engine ?? 'codex', instanceId: 'thread', submissionId: randomUUID(),
@@ -402,20 +402,28 @@ async function dispatchUploads(ids: string[], read: GatewayAttachmentClient['rea
   return { message, stored: JSON.stringify(canonical), frame: message.slice(message.indexOf('<slack_attachment_context ')) };
 }
 
-test('a Claude upload previews only the document beside a known picture and keeps the listing in Flue', async () => {
-  const reads: string[] = [];
-  const { stored, frame } = await dispatchUploads(['FDOC0001', 'F00000000AA'], async id => {
-    reads.push(id);
-    return textFile(id, 'The only color is lime.');
-  }, { engine: 'claude-code', threadFileIds: 'FPRIOR0001,F00000000AA', threadImages: THREAD_IMAGES! });
-  assert.deepEqual(reads, ['FDOC0001']);
-  assert.match(stored, /read_slack_file.*view: true/);
-  assert.match(stored, /file:3 \| Upload 1 \| file/);
-  assert.match(stored, /file:2 \| logo.png \| image\/png/);
-  assert.doesNotMatch(stored, /lime|analysis_failed|status=success/);
-  assert.match(frame, /file:3.*brief.txt.*lime/);
-  assert.doesNotMatch(frame, /State every attachment failure|analysis_failed/);
-});
+const uploadRoutes = [
+  { engine: 'claude-code' },
+  { engine: 'claude-code', installationId: 'fixture_a' },
+  { engine: 'codex', installationId: 'fixture_a' },
+] as const;
+for (const route of uploadRoutes) {
+  const label = ('installationId' in route ? 'hosted ' : 'standalone ') + route.engine;
+  test(label + ' previews only the document beside a known picture and keeps the listing in Flue', async () => {
+    const reads: string[] = [];
+    const { stored, frame } = await dispatchUploads(['FDOC0001', 'F00000000AA'], async id => {
+      reads.push(id);
+      return textFile(id, 'The only color is lime.');
+    }, { ...route, threadFileIds: 'FPRIOR0001,F00000000AA', threadImages: THREAD_IMAGES! });
+    assert.deepEqual(reads, ['FDOC0001']);
+    assert.match(stored, /read_slack_file.*view: true/);
+    assert.match(stored, /file:3 \| Upload 1 \| file/);
+    assert.match(stored, /file:2 \| logo.png \| image\/png/);
+    assert.doesNotMatch(stored, /lime|analysis_failed|status=success/);
+    assert.match(frame, /file:3.*brief.txt.*lime/);
+    assert.doesNotMatch(frame, /State every attachment failure|analysis_failed/);
+  });
+}
 
 test('invalid upload ids never prepare a model, read a file or project evidence', async () => {
   const reads: string[] = [];
