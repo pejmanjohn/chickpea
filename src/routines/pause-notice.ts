@@ -41,7 +41,8 @@ export async function deliverRoutinePauseNotice(
   if (previous && pauseNoticeOf(previous).status !== 'failed') return undefined;
   const at = formatRoutineTime(input.run.scheduledFor, input.routine.timezone);
   const name = escapeSlackControlCharacters(input.routine.name);
-  const once = input.run.triggerSource === 'once' || input.routine.triggerKind === 'once';
+  // "Run now" leaves a one-time routine waiting for its own time, as the store settles it.
+  const once = input.run.triggerSource === 'once' && input.routine.triggerKind === 'once';
   const [why, until] = pauseReason(input.run.publicError);
   const missed = `It didn't run at ${at} because ${why}`;
   const resume = input.run.triggerSource === 'event' ? 'It takes new events again' : 'It runs again on schedule';

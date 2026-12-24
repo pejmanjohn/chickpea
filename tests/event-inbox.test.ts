@@ -21,7 +21,7 @@ import { deliverRoutineResult, drainRoutinePauseNotices } from '../src/routines/
 import { deliverRoutinePauseNotice } from '../src/routines/pause-notice.ts';
 import { EVENT_TRIGGER_SCHEDULE } from '../src/routines/schedule-signal.ts';
 import { RoutineStoreLogic } from '../src/routines/store.ts';
-import type { RoutineRun, RoutineStore } from '../src/routines/types.ts';
+import type { RoutineDefinition, RoutineRun, RoutineStore } from '../src/routines/types.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { scheduledOccurrence } from './helpers/scheduled-occurrence.ts';
 
@@ -345,9 +345,9 @@ function pauseNotices(t: import('node:test').TestContext) {
     listRuns: async () => [], claimDelivery: async () => 'claimed',
     claimNoticeDelivery: async () => 'claimed', recordNoticeDelivery: async () => run,
   };
-  return async (triggerSource: RoutineRun['triggerSource'], publicError: string) => {
+  return async (triggerSource: RoutineRun['triggerSource'], publicError: string, triggerKind = triggerSource) => {
     await deliverRoutinePauseNotice({ store: delivery as unknown as RoutineStore, run: { ...run!, triggerSource, publicError },
-      routine: store.getRoutineOrTrigger('trigger_a')!, access: access(client) as never });
+      routine: { ...store.getRoutineOrTrigger('trigger_a')!, triggerKind: triggerKind as RoutineDefinition['triggerKind'] }, access: access(client) as never });
     assert.equal(posts.length, 1);
     return posts.pop()!;
   };
@@ -382,6 +382,7 @@ test('a one-time run can be set up again after any existing limit', async t => {
     const text = await notice('once', error);
     assert.ok(text.includes(`It didn't run at 8:00 AM UTC because ${reason} You can set it up again${when}`), text);
     assert.doesNotMatch(text, /is paused|on schedule|skip runs/);
+    assert.doesNotMatch(await notice('run_now', error, 'once'), /set it up again/, 'its own time is still to come');
   }
 });
 
