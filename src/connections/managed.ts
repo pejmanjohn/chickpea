@@ -447,6 +447,7 @@ export async function invokeManagedConnectionCapability(input: {
   arguments: Record<string, unknown>;
   mode: ManagedInvocationMode;
   usage?: UsageStore;
+  largeRead?: (bytes: Uint8Array, limit: number) => Promise<string>;
   correlation?: {
     operationId?: string;
     runId?: string;
@@ -670,15 +671,19 @@ export async function invokeManagedConnectionCapability(input: {
         ? quotaRemaining
         : Math.min(result.rateLimitRemaining, quotaRemaining);
     }
-    const serialized = JSON.stringify(result.data);
-    resultBytes = serialized === undefined
-      ? null
-      : new TextEncoder().encode(serialized).byteLength;
+    let serialized = JSON.stringify(result.data);
+    const bytes = serialized === undefined ? undefined : new TextEncoder().encode(serialized);
+    resultBytes = bytes?.byteLength ?? null;
     const resultLimit = Math.min(
       MAX_MANAGED_CONNECTION_RESULT_BYTES,
       capabilityDefinition.maxResultBytes,
     );
-    if (serialized === undefined || resultBytes! > resultLimit) {
+    let tooLarge = bytes !== undefined && bytes.byteLength > resultLimit;
+    if (bytes && tooLarge && input.largeRead && capabilityDefinition.effect === 'read') {
+      serialized = await input.largeRead(bytes, resultLimit);
+      tooLarge = new TextEncoder().encode(serialized).byteLength > resultLimit;
+    }
+    if (serialized === undefined || tooLarge) {
       throw new ManagedProviderRequestError(
         'validation_failed',
         serialized === undefined
@@ -765,6 +770,7 @@ export async function invokeManagedConnectionCapability(input: {
           providerTool: terminal.metadata.providerTool ?? null,
           providerVersion: terminal.metadata.providerVersion ?? null,
           effectClass: capabilityDefinition.effect,
+          ...(input.mode === 'check' && practiceUse(capabilityDefinition) === 'check' ? { checkOnly: true as const } : {}),
           outcome: terminal.outcome,
           retryClassification: terminal.retryClassification,
           startedAt,

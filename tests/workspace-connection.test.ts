@@ -2081,6 +2081,13 @@ test('management distinguishes standalone Claude and ChatGPT subscriptions', asy
   assert.ok(list.catalog.chat.some(choice => choice.id === 'anthropic/claude-haiku-4-5'));
   assert.equal(list.providers.find(p => p.id === 'anthropic')?.access, 'claude_subscription');
   assert.equal(list.providers.find(p => p.id === 'openai')?.access, 'chatgpt_plan');
+  f.saveKey('anthropic');
+  const removed = await createManagementModelSources({
+    env: { ...env, CHICKPEA_NATIVE_ENGINES: [{ engine: 'codex' }] }, settings,
+  }).availability();
+  assert.equal(removed.providers.find(p => p.id === 'anthropic')?.access, undefined);
+  assert.equal(removed.catalog.chat.some(choice => choice.id.startsWith('anthropic/')), false);
+  assert.equal(removed.providers.find(p => p.id === 'openai')?.access, 'chatgpt_plan');
 });
 
 test('retired provider names and the earlier subscription lane refuse before catalog or key access', async t => {

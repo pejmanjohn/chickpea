@@ -25,7 +25,6 @@ import { createLoadedManagedConnectionTools } from './helpers/managed-tools.ts';
 const CUSTOMER = '1234567890';
 const ADS = ['ads.campaigns.pause', 'ads.campaigns.report', 'ads.promotions.schedule'];
 const ADS_CONNECTION = { id: 'connection_ads', providerId: 'google', adapterId: 'composio', toolkit: 'googleads', allowedCapabilities: ADS };
-const USAGE = { async recordConnectorUsage() {} } as unknown as UsageStore;
 const IDENTITY = {
   async getOrganization() { return { id: 'o', slackTeamId: 'T' }; },
   async getMembership() { return { id: 'm', userId: 'u', organizationId: 'o', status: 'active' }; },
@@ -102,10 +101,12 @@ test('a practice run mounts the Slack tool for a checked write, unchanged, and c
       },
     }),
   });
+  const calls: Array<{ effectClass: string; checkOnly?: true }> = [];
+  const usage = { async recordConnectorUsage(input: typeof calls[number]) { calls.push(input); } } as unknown as UsageStore;
   const tools = (mode: 'apply' | 'check') => createLoadedManagedConnectionTools({
     connections: [ADS_CONNECTION], workspaceId: 'T', agentId: 'agent', actorMembershipId: 'm', mode,
     resolvePlatformEnv: async () => undefined, providers: createManagedConnectionProviderRegistry([provider]),
-    stores: { config: connectionStore('googleads', ADS), identity: IDENTITY, usage: USAGE },
+    stores: { config: connectionStore('googleads', ADS), identity: IDENTITY, usage },
   });
   const [practice, slack] = [await tools('check'), await tools('apply')];
   assert.deepEqual(practice.map(({ name }) => name), slack.map(({ name }) => name));
@@ -122,6 +123,8 @@ test('a practice run mounts the Slack tool for a checked write, unchanged, and c
     message: 'Google Ads checked this change and would accept it. Nothing was changed, because this is a practice run.',
   });
   await pause(slack);
+  assert.deepEqual(calls.map(call => call.checkOnly), [true, undefined]);
+  assert.equal(calls[0]!.effectClass, calls[1]!.effectClass);
   assert.deepEqual(sent.map(({ tool, arguments: arguments_ }) => [tool, arguments_.validate_only]),
     [['GOOGLEADS_MUTATE_CAMPAIGNS', true], ['GOOGLEADS_MUTATE_CAMPAIGNS', false]]);
 

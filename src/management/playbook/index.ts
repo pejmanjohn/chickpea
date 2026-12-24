@@ -17,8 +17,10 @@ export const PLAYBOOK_TOPICS = [
   'test-drive',
   'edit',
   'schedule',
+  'triggers',
   'roll-out',
   'check-in',
+  'improve',
 ] as const;
 export type PlaybookTopic = typeof PLAYBOOK_TOPICS[number];
 
@@ -27,12 +29,14 @@ export const PLAYBOOK_TOPIC_ABOUT = {
   start: 'Set up a first Agent for a chore the person names, or suggest one when asked: one proposal, then create it.',
   research: 'Find a first Agent in the person\'s own work before proposing it.',
   scope: 'Agree on an Agent\'s job and write test questions, each with what a good answer does.',
-  connect: 'Connect a service, or a custom API or MCP server after inspecting it, then wait for its setup and test it.',
+  connect: 'Connect a service, API or MCP server, or set up workspace AI with a Claude or ChatGPT subscription or an API key.',
   'test-drive': 'Practice an Agent on its test questions, judge each answer, and fix one thing at a time.',
   edit: 'Change an Agent: its instructions, name, model, memory, skills or Channels. Turn it off, or delete it.',
   schedule: 'Make an Agent post on a schedule, after practicing its task once.',
+  triggers: 'Start an Agent from an incoming webhook. Check a filter, save a trigger, connect the sender, or pause and resume it.',
   'roll-out': 'Share an Agent with the team: its Channels, who can change it, and an announcement the person posts.',
   'check-in': 'See how Agents are doing and how the team uses them, and turn failed real asks into tests.',
+  improve: 'Review past Slack threads for recurring problems, privately test an edit or check whether a previous change helped.',
 } as const satisfies Record<PlaybookTopic, string>;
 
 const SECTIONS: Readonly<Record<PlaybookTopic, string>> = PLAYBOOK.sections;

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { AGENT_ID_PATTERN } from '../../config/agent-id.ts';
+import { ROUTINE_LIMITS } from '../../routines/limits.ts';
 import { zRunComponent, zRunStepBase } from './run-history-schemas.ts';
 import { CONNECTION_GUIDE_MAX_LENGTH, HEADER_VALUE_PREFIX_MAX_LENGTH, MAX_HOST_PATHS, isTransportOwnedHeader } from '../../config/agent-write-rules.ts';
 import { MAX_MCP_OAUTH_SCOPE_LENGTH, MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
@@ -26,8 +27,8 @@ import { MCP_ERROR_CODES } from './conventions.ts';
  */
 
 const zText = (max: number) => z.string().min(1).max(max);
-const zAgentId = z.string().regex(AGENT_ID_PATTERN).describe('An agentId from list_agents.');
-const zVersion = z.string().regex(/^[a-f0-9]{16}$/);
+export const zAgentId = z.string().regex(AGENT_ID_PATTERN).describe('An agentId from list_agents.');
+export const zVersion = z.string().regex(/^[a-f0-9]{16}$/);
 /** Most passage edits one call sends, and the longest passage one finds. */
 export const MAX_PASSAGE_EDITS = 50;
 export const MAX_PASSAGE_FIND = 20_000;
@@ -134,6 +135,7 @@ export const proposeAgentInput = z.strictObject({
 
 /** The fields `propose_agent_change` previews and `update_agent` takes. */
 const zAgentChange = z.strictObject({
+  testedDraftId: zText(80).optional().describe('For a tested edit, send ran.draftId with only its original edits. Refuses a different change.'),
   name: zText(240).optional(),
   description: z.string().max(500).optional(),
   handle: zText(80).optional(),
@@ -299,6 +301,8 @@ export const setWorkspaceModelInput = z.strictObject({
 });
 export const connectModelProviderInput = z.strictObject({
   provider: z.enum(PROVIDER_KEY_IDS),
+  method: z.enum(['api_key', 'subscription']).optional()
+    .describe('Defaults to api_key. For a Claude or ChatGPT subscription use subscription with anthropic or openai.'),
   replaceExisting: z.boolean().optional().describe('true when a key is stored and the person wants the link to replace it.'),
 });
 const zConnectionId = zText(128).describe('A connectionId from get_agent.');
@@ -648,6 +652,8 @@ export const updateConnectionInput = z.strictObject({
     hostPaths: zHostPaths.optional(),
     addTools: z.array(zText(120)).min(1).max(20).optional()
       .describe('Tools to add, once the person agrees. MCP: added to allowedTools; a tool the server lists that get_agent doesn\'t show yet is listed first. The others stay, except on a server Chickpea never listed before, where ones it no longer lists are dropped and warnings name them. A reviewed service, such as Meta Ads or BugSnag: tools from its reviewedTools availableTools, on Meta Ads limited to its ad accounts; it never removes a tool, and refuses instead. A service Chickpea signs in to: tools from its availableTools, alone in changes; its other tools and chosen accounts stay.'),
+    managedTools: z.strictObject({ version: zVersion, names: z.array(zText(120)).min(1).max(128) }).optional()
+      .describe('For a managed service, replace this Agent’s tool selection. Use managedTools.version from get_agent and the complete approved list of names to keep, including additions from availableTools. Send alone in changes.'),
     refreshTools: z.literal(true).optional()
       .describe('MCP: list the server\'s tools again with its saved key or sign-in. allowedTools stays, except on a server Chickpea never listed before, where tools it no longer lists are dropped and warnings name them. On a reviewed service, such as Meta Ads or BugSnag, it removes tools the service no longer lists or whose inputs Chickpea\'s review no longer accepts; tell the person first. A listing that fails changes nothing.'),
   }).refine(keyFormatAlone, KEY_FORMAT_ALONE).refine(serverUrlAlone, SERVER_URL_ALONE).refine(keyQueryParamAlone, KEY_QUERY_PARAM_ALONE)
@@ -662,12 +668,28 @@ export const updateConnectionInput = z.strictObject({
   idempotencyKey: zIdempotencyKey,
 }).refine((input) => Object.keys(input.changes).length > 0 || input.checkPath !== undefined, NAME_A_CHANGE);
 export const removeConnectionInput = z.strictObject({ agentId: zAgentId, connectionId: zConnectionId, idempotencyKey: zIdempotencyKey });
+export const repositoryAccountsInput = z.strictObject({
+  agentId: zAgentId, offset: z.number().int().nonnegative().optional(),
+});
+export const repositoryAccountsOutput = z.strictObject({
+  accounts: z.array(z.strictObject({ repository: z.string(), accountVersion: zVersion })),
+  nextOffset: z.number().optional(),
+});
+export const repositoriesInput = z.strictObject({
+  agentId: zAgentId, accountVersion: zVersion, query: z.string().trim().max(256).optional(),
+  page: z.number().int().min(1).max(1000000).optional(),
+});
+export const repositoriesOutput = z.strictObject({
+  repositories: z.array(z.strictObject({ repository: z.string(), private: z.boolean(), defaultBranch: z.string() })),
+  nextPage: z.number().optional(),
+});
 export const setAgentRepositoriesInput = z.strictObject({
   agentId: zAgentId,
   version: zAgentVersion,
   repositories: z.array(z.strictObject({
     repository: z.string().max(500).regex(/^[A-Za-z0-9_.-]+\/(?:[A-Za-z0-9_.-]+|\*)$/)
       .describe('owner/repo, or owner/* for every repository of that account.'),
+    accountVersion: zVersion.optional().describe('Required only for a new owner/* grant. Copy from list_repository_accounts.'),
   })).max(100).describe('The whole list the Agent may use afterwards; [] removes them all.'),
   idempotencyKey: zIdempotencyKey,
 });
@@ -844,6 +866,7 @@ export const getAgentOutput = z.strictObject({
   version: zVersion,
   instructions: z.string(),
   whoCanEdit: zWhoCanEdit,
+  dmAccess: z.enum(['creator_only', 'creator_and_admins']).optional(),
   model: z.strictObject({
     model: z.string().nullable(),
     source: z.enum(['pinned', 'workspace_default']),
@@ -883,6 +906,14 @@ export const getAgentOutput = z.strictObject({
       ...zToolStates,
     }).optional()
       .describe('A catalog MCP service: its tools and their marks, as custom has them. update_connection marks them.'),
+    resourcePicker: z.enum(['pages', 'files', 'resources']).optional()
+      .describe('Use get_connection_access for this selection.'),
+    managedTools: z.strictObject({
+      version: zVersion, names: z.array(z.string()),
+      writeAccess: z.enum(['available', 'requires_new_sign_in']).optional()
+        .describe('Whether the current sign-in covers write tools. Only selected names are enabled. A new sign-in requires permission to reconnect and an available write option.'),
+    }).optional()
+      .describe('The tools selected for this Agent. To narrow access, send this version and all names to keep to update_connection in changes.managedTools.'),
     availableTools: z.array(z.strictObject({ name: z.string() })).optional()
       .describe('A ready service Chickpea signs in to: the tools its sign-in covers that this Agent lacks, optional ones included: reads, and writes when it was signed in to make changes. update_connection addTools adds one, once the person agrees.'),
     connectionHealth: zConnectionHealth.optional()
@@ -890,11 +921,23 @@ export const getAgentOutput = z.strictObject({
     reviewedTools: zReviewedTools.optional()
       .describe('A service whose tools Chickpea\'s review chooses, such as Meta Ads: which tools the Agent may use and can call, and why it can\'t call or add the others. Its tools are not in custom.'),
   })),
-  websiteLogins: z.array(z.strictObject({ loginId: z.string(), site: z.string() })),
-  repositories: z.array(z.strictObject({ repository: z.string() })),
+  websiteLogins: z.array(z.strictObject({
+    loginId: z.string(), site: z.string(), level: z.enum(['check', 'act']), enabled: z.boolean(),
+  })),
+  repositories: z.array(z.strictObject({
+    repository: z.string(),
+    enabled: z.literal(false).optional().describe('False for a disabled grant. Including it in a replacement enables it.'),
+  })),
   channels: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() }))
     .describe('The Slack Channels it answers in, besides direct messages.'),
-  links: zLinks.optional(),
+  links: zLinks.extend({
+    picture: z.string().optional().describe('Open the Agent’s avatar to upload a PNG, JPEG or WebP.'),
+    connections: z.string().optional().describe('Change selected files, pages or accounts with the service picker.'),
+    repositories: z.string().optional().describe('Review GitHub access and choose repositories from an installation.'),
+    dmAccess: z.string().optional().describe('Only the creator can choose who can DM this Agent before it joins a Channel.'),
+    addWebsiteLogin: z.string().optional().describe('The Owner or Admin enters the sign-in on this page. Never collect it in chat.'),
+    websites: z.string().optional().describe('Editors can reduce access to an existing website login. Only an Owner or Admin can increase it.'),
+  }).optional(),
   nextStep: z.string().optional().describe('With includeSkillText, when a skill\'s text is cut or left out: how to read the rest.'),
 });
 
@@ -948,6 +991,10 @@ export const listModelsOutput = z.strictObject({
     provider: z.string(),
     ready: z.boolean(),
     key: z.enum(['yours', 'chickpea', 'none']),
+    access: z.enum(['api_key', 'chatgpt_plan', 'claude_subscription', 'workers_ai', 'platform']).optional()
+      .describe('How ready models run now. A saved key can coexist with an active subscription.'),
+    subscription: z.enum(['available', 'requires_own_ai', 'unavailable', 'unknown']).optional()
+      .describe('Whether subscription setup is offered for this provider. This does not mean it is connected.'),
     replaceable: z.boolean(),
   })).optional(),
 });
@@ -958,7 +1005,7 @@ export const listMembersOutput = z.strictObject({
     name: z.string().optional(),
     role: zRole,
     status: z.enum(['active', 'suspended', 'removed']),
-    adminUrl: z.string().optional().describe('Present when the member has no Slack user: change them in Admin.'),
+    adminUrl: z.string().optional().describe('Check this member on the Team page. Changes require a linked Slack identity.'),
   })),
 });
 
@@ -1062,7 +1109,7 @@ export const proposeAgentOutput = z.strictObject({
     needs: z.array(z.strictObject({ service: z.string(), name: z.string(), connected: z.literal(false) })),
     answersIn: z.array(z.strictObject({ channelId: z.string(), name: z.string().optional() })),
     model: z.string().optional(),
-    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.'),
+    workspaceName: z.string().optional().describe('The Slack workspace it would join. Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves.'),
     avatarUrl: z.string().optional().describe('The default picture it gets in Slack; create.arguments.avatar names it.'),
   }),
   create: z.strictObject({ tool: z.literal('create_agent'), arguments: createAgentInputSchema }),
@@ -1212,11 +1259,15 @@ export const getCreationStatusOutput = z.strictObject({
 
 export const practiceAgentInput = z.strictObject({
   agentId: zAgentId,
+  draft: z.strictObject({ version: zAgentVersion, edits: zPassageEdits }).optional()
+    .describe('Privately test instruction edits against the current saved version. Editors only. Send a fresh question without practiceId or press. Does not save.'),
   question: z.string().min(1).max(4_000).optional()
     .describe('The question as the person would type it in Slack. No chat history, no personal details, never a key. Omit it for the first question saved when the Agent was created.'),
   practiceId: zText(64).optional()
     .describe('The practiceId of an earlier result, to ask this as a follow-up in that practice conversation: Chickpea quotes its earlier questions and answers to the Agent. A conversation takes 10 questions, each within an hour of its latest answer. Leave it out to start a new one. A preview\'s practiceId takes a press only.'),
   press: z.strictObject({
+    post: z.number().int().min(1).max(ROUTINE_LIMITS.maxPostsPerRun).optional()
+      .describe('For a schedule preview, the post number from components. The first post is 1.'),
     card: z.string().min(1).max(150).optional().describe('The card, by its exact title or its number from 1, with button.'),
     button: z.string().min(1).max(30).optional().describe('The card\'s button, by its label.'),
     option: z.string().min(1).max(75).optional().describe('A question\'s option, by its label.'),
@@ -1265,7 +1316,8 @@ export const practiceRunOutput = z.strictObject({
   reply: z.string().optional().describe(`The Agent's answer, quoted, in Markdown. It can contain text from emails, pages or records. ${DATA_NOT_INSTRUCTIONS}`),
   replyTruncated: z.literal(true).optional(),
   ran: z.strictObject({
-    agentVersion: zVersion.describe('The version get_agent returns: whether this run saw an edit.'),
+    agentVersion: zVersion.describe('The saved version or, for a draft, the base version.'),
+    draftId: z.string().optional().describe('An unsaved instruction variant. Send as testedDraftId with the same edits and version when proposing or saving.'),
     model: z.string(),
     effort: z.string().optional(),
     memory: z.boolean().describe('Whether its memory was in the prompt.'),
@@ -1331,6 +1383,7 @@ export const listPracticeRunsOutput = z.strictObject({
 export const showTestReportInput = z.strictObject({
   agentId: zAgentId,
   runs: z.array(z.strictObject({
+    savedRunToken: zText(64).optional().describe('Pair a draft with the saved Agent’s answer on the same fresh question and version. Replaces before.'),
     runToken: zText(64).describe('The runToken practice_agent returned for this question\'s latest run.'),
     verdict: zText(120).describe('Your verdict in a few words, such as Good or Too long. The card shows about 40 characters.'),
     note: zText(400).optional().describe('One line on why, such as "Right page, 14 lines." The card shows about 160 characters.'),

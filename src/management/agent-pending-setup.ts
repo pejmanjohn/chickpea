@@ -8,7 +8,7 @@
  * caller ever acts on a record whose start is half done. Reconcile acts for
  * the member the start froze, never for the caller.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import { canEditAgent } from '../auth/permissions.ts';
 import type {
@@ -54,6 +54,9 @@ export class AgentPendingSetupError extends Error {
 /** The person a request acts for. Their membership and role are read again from the identity store, never taken from here. */
 export interface AgentPendingSetupActor {
   membershipId: string;
+  /** A plugin confirmation may only change the checklist it previewed. */
+  expectedRevision?: number;
+  expectedAccess?: string;
 }
 
 export interface AgentPendingSetupDependencies {
@@ -168,14 +171,17 @@ async function resolveServices(
   workspaceId: string,
   membershipId: string,
   services: Iterable<string>,
-): Promise<Map<string, { state: ServiceState; accountId?: string }>> {
+): Promise<Map<string, { state: ServiceState; accountId?: string; access?: string }>> {
   const usable = (await resolveEffectiveConnectionAccounts({
     config: deps.config, workspaceId, agentId, actorMembershipId: membershipId,
   })).filter(({ account }) => account.lifecycle === 'ready');
   return new Map([...new Set(services)].map((service) => {
     const matches = usable.filter(({ account }) => matchesService(service, account));
     return [service, matches.length === 1
-      ? { state: 'connected' as const, accountId: matches[0]!.account.id }
+      ? {
+        state: 'connected' as const, accountId: matches[0]!.account.id,
+        access: createHash('sha256').update(JSON.stringify([matches[0]!.account.revision, matches[0]!.binding])).digest('hex'),
+      }
       : { state: matches.length === 0 ? 'not_connected' as const : 'ambiguous' as const }];
   }));
 }
@@ -226,10 +232,12 @@ async function reconcile(
   workspaceId: string,
   /** Collects each schedule this pass puts back to waiting, with why. */
   released?: AgentPendingSetupReleased[],
+  preview?: AgentPendingSetupActor,
 ): Promise<AgentPendingSetupRead> {
   // A fenced pass means another request moved the start on: read again and help, a bounded number of times.
   for (let pass = 0; pass < RECONCILE_PASSES; pass += 1) {
     const read = await deps.config.getAgentPendingSetup(agentId);
+    if (pass === 0 && preview) checkPreview(preview, read);
     const activation = read.pendingSetup?.activation;
     if (!activation || await runActivation(deps, agentId, workspaceId, activation, released) === 'blocked') return read;
   }
@@ -279,16 +287,24 @@ async function runActivation(
   return 'resolved';
 }
 
+type Services = Awaited<ReturnType<typeof resolveServices>>;
+
+function scheduleAccess(setup: StoredAgentPendingSetup, services: Services) {
+  const assignments = setup.schedules.map(schedule => [schedule.key, schedule.services.map(key => services.get(key))]);
+  return createHash('sha256').update(JSON.stringify(assignments)).digest('hex');
+}
+
 async function projectView(
   deps: AgentPendingSetupDependencies,
   agent: CustomAgentConfig,
   member: Member,
   workspaceId: string,
   read: AgentPendingSetupRead,
+  resolved?: Services,
 ): Promise<AgentPendingSetupView | null> {
   const setup = read.pendingSetup;
   if (!setup) return null;
-  const services = await resolveServices(deps, agent.id, workspaceId, member.membershipId, [
+  const services = resolved ?? await resolveServices(deps, agent.id, workspaceId, member.membershipId, [
     ...setup.services.map(({ service }) => service),
     ...setup.schedules.flatMap((schedule) => schedule.services),
   ]);
@@ -355,6 +371,26 @@ async function creatorContext(deps: AgentPendingSetupDependencies, agentId: stri
   return { workspaceId, agent, member };
 }
 
+/** A preview cannot finish an earlier start or clear the checklist. */
+export async function previewAgentPendingSetup(deps: AgentPendingSetupDependencies, agentId: string, actor: AgentPendingSetupActor) {
+  const { workspaceId, member, agent } = await creatorContext(deps, agentId, actor);
+  const read = await deps.config.getAgentPendingSetup(agentId);
+  if (read.agentRevision !== agent.revision) throw new AgentPendingSetupError('conflict');
+  const setup = read.pendingSetup;
+  if (!setup) return null;
+  const services = await resolveServices(deps, agentId, workspaceId, member.membershipId, [
+    ...setup.services.map(({ service }) => service), ...setup.schedules.flatMap(schedule => schedule.services),
+  ]);
+  const view = await projectView(deps, agent, member, workspaceId, read, services);
+  return view && { view, access: scheduleAccess(setup, services) };
+}
+
+function checkPreview(actor: AgentPendingSetupActor, read: AgentPendingSetupRead) {
+  if (actor.expectedRevision !== undefined && actor.expectedRevision !== read.agentRevision) {
+    throw new AgentPendingSetupError('conflict');
+  }
+}
+
 /** The record and each item's state, for the creator only. Null when nothing waits. */
 export async function readAgentPendingSetupView(
   deps: AgentPendingSetupDependencies,
@@ -362,7 +398,7 @@ export async function readAgentPendingSetupView(
   actor: AgentPendingSetupActor,
 ): Promise<AgentPendingSetupView | null> {
   const { workspaceId, member } = await creatorContext(deps, agentId, actor);
-  const read = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, await reconcile(deps, agentId, workspaceId));
+  const read = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, await reconcile(deps, agentId, workspaceId, undefined, actor));
   return projectView(deps, await deps.config.getAgent(agentId), member, workspaceId, read);
 }
 
@@ -384,10 +420,13 @@ export async function startAgentPendingSetup(
   actor: AgentPendingSetupActor,
 ): Promise<AgentPendingSetupStartResult> {
   const { workspaceId, member } = await creatorContext(deps, agentId, actor);
-  const waitingBefore = new Set((await deps.config.getAgentPendingSetup(agentId)).pendingSetup?.schedules.map(({ key }) => key));
+  const initial = await deps.config.getAgentPendingSetup(agentId);
+  checkPreview(actor, initial);
+  const waitingBefore = new Set(initial.pendingSetup?.schedules.map(({ key }) => key));
   const released: AgentPendingSetupReleased[] = [];
   // A start that another request began is finished first: two presses make one set of routines.
-  const read = await reconcile(deps, agentId, workspaceId, released);
+  const read = await reconcile(deps, agentId, workspaceId, released, actor);
+  checkPreview(actor, read);
   const finish = async (): Promise<AgentPendingSetupStartResult> => {
     const after = await clearWhenDone(deps, agentId, workspaceId, member.membershipId, await reconcile(deps, agentId, workspaceId, released));
     const waiting = new Set(after.pendingSetup?.schedules.map(({ key }) => key));
@@ -421,6 +460,7 @@ export async function startAgentPendingSetup(
       : [];
   });
   // A schedule whose account is not connected stays waiting. It never starts without it, and never in a DM.
+  if (actor.expectedAccess && actor.expectedAccess !== scheduleAccess(setup, services)) throw new AgentPendingSetupError('conflict');
   if (schedules.length === 0) return finish();
   const recorded = await deps.config.updateAgentPendingSetup(agentId, {
     ...setup,
@@ -488,7 +528,9 @@ export async function changeAgentPendingSetup(
 ): Promise<AgentPendingSetupChangeResult> {
   const { workspaceId, member, agent } = await creatorContext(deps, agentId, actor);
   const before = await deps.config.getAgentPendingSetup(agentId);
-  const read = await reconcile(deps, agentId, workspaceId);
+  checkPreview(actor, before);
+  const read = await reconcile(deps, agentId, workspaceId, undefined, actor);
+  checkPreview(actor, read);
   const setup = read.pendingSetup;
   if (!setup) throw new AgentPendingSetupError('not_found');
   if (setup.activation) throw new AgentPendingSetupError('conflict');
@@ -536,7 +578,7 @@ export async function cancelAgentPendingSetupStartAsCreator(
   actor: AgentPendingSetupActor,
 ): Promise<{ pendingSetup: AgentPendingSetupView | null }> {
   const { workspaceId, member } = await creatorContext(deps, agentId, actor);
-  const read = await cancelAgentPendingSetupStart(deps, agentId);
+  const read = await cancelAgentPendingSetupStart(deps, agentId, actor);
   // A fenced release means another request resolved or replaced the start: the next read says what it holds.
   if (read.pendingSetup?.activation) throw new AgentPendingSetupError('conflict');
   return { pendingSetup: await projectView(deps, await deps.config.getAgent(agentId), member, workspaceId, read) };
@@ -546,8 +588,10 @@ export async function cancelAgentPendingSetupStartAsCreator(
 export async function cancelAgentPendingSetupStart(
   deps: Pick<AgentPendingSetupDependencies, 'config' | 'routines'>,
   agentId: string,
+  actor?: AgentPendingSetupActor,
 ): Promise<AgentPendingSetupRead> {
   const read = await deps.config.getAgentPendingSetup(agentId);
+  if (actor) checkPreview(actor, read);
   const activation = read.pendingSetup?.activation;
   if (!activation) return read;
   const released = await deps.routines.releaseRecipeRoutines({ agentId, activationId: activation.id });

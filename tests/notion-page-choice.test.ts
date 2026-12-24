@@ -108,7 +108,7 @@ async function notionWorkspace() {
     get(target, property, receiver) {
       const value = Reflect.get(target, property, receiver) as unknown;
       if (typeof value !== 'function') return value;
-      if (property !== 'putAgentConnectionBinding' && property !== 'putAgentConnectionBindingIfUnchanged') {
+      if (property !== 'saveManagedSelection' && property !== 'putAgentConnectionBinding' && property !== 'putAgentConnectionBindingIfUnchanged') {
         return value.bind(target);
       }
       return async (...args: unknown[]) => {

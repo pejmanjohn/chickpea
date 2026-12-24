@@ -1,19 +1,19 @@
 # Test drive an Agent
 
-Practice the Agent on the person's test questions, judge each answer, and fix one thing at a time until the answers do what the person expects. A practice run asks the Agent a question as a direct message would, with only reads and checks. It posts and changes nothing, and the Agent keeps no memory of it.
+Practice the person's questions as DMs. Judge each answer and fix one thing at a time. Practice reads and checks only. It posts nothing and leaves no Agent memory.
 
 <!-- include: rules -->
 
 ## 1. Get ready
 
 1. **Find the Agent.** Call `list_agents` and match the Agent the person means. Only people who can change an Agent can practice with it: if its `canEdit` is false, say who can and stop. Call `get_agent` and keep its `version`.
-2. **Get the test questions.** Use the person's, from this conversation or the file they keep them in. A test question is what a person would type to the Agent in Slack, such as "Can I get this morning's update?", with what a good answer does. One is enough. If the person gave none, propose one or two, and use them once they agree. If the Agent's job is unclear, scope it (`get_guide` topic `scope`).
+2. **Get the test questions.** Use their exact Slack questions from chat or their file and what a good answer does. One is enough. If they gave none, propose one or two and wait for agreement. If the job is unclear, call `get_guide` topic `scope`.
 3. **Ask once before you start.** Show each test question as you'll ask it, and its expectation. Say that each practice run uses the workspace's usage as a Slack message does, a coding workspace included, and that you'll change the Agent as you go, one small change between rounds. Start after the person says yes: their yes covers those changes.
 4. **Check the Agent.** Call `check_agent` with the `agentId`. Fix what fails first: a broken connection fails every test needing it. Say each problem and its fix in a line. For a sign-in, call `reconnect_service` with the fix's arguments: the person signs in from its card or link. Ask before any other fix, and give the person any link a fix names. When nothing fails, go on.
 
 ## 2. Practice a test question
 
-Practice one question at a time, in the person's words, the same each round. Add no facts, layout rules, or words saying it's a test or a preview: the answer would show your question, not the Agent. A run that hands the Agent its facts, or only fetches data, is no test: give it no verdict and change nothing for it.
+Ask one question at a time, unchanged each round. Add no facts, layout rules or mention of a test. Give no verdict and change nothing for a run that supplied the facts or only fetched data.
 
 **A schedule's post.** To check a saved schedule's post, call `preview_schedule` with its `scheduleId` in place of `practice_agent`, and judge its `post` and `components`, with `gaps` in place of `off` and `toolsUsed` in place of `steps`. It runs the task as the schedule does and posts nothing. Only the person it runs as can preview it: anyone else practices a question a person would ask. Never send a saved schedule's task as a test question, or run a schedule for real to check it.
 

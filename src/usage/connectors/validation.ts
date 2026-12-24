@@ -27,6 +27,9 @@ export function normalizeConnectorUsage(
     invalid('Connector retry classification is invalid.');
   }
   if (!EFFECT_CLASSES.has(input.effectClass)) invalid('Connector effect class is invalid.');
+  if (input.checkOnly !== undefined && (input.checkOnly !== true || input.effectClass === 'read')) {
+    invalid('Only a write can be requested as a check.');
+  }
   return {
     ...input,
     attemptId: opaque(input.attemptId, 'attempt ID'),

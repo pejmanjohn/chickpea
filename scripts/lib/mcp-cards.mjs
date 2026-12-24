@@ -25,6 +25,9 @@ export const CARD_TITLES = {
   'connect-card': 'Chickpea connect card',
   'health-card': 'Chickpea health card',
   'report-card': 'Chickpea test report card',
+  'access-card': 'Chickpea resource access',
+  'preview-card': 'Chickpea private Slack preview',
+  'setup-card': 'Chickpea Agent setup',
 };
 
 export function readPublished() {
@@ -53,7 +56,9 @@ export async function buildCard(card, version) {
     logLevel: 'silent',
   });
   const hostStyles = readFileSync(createRequire(import.meta.url).resolve('@openai/mcp-extensions/app/styles.css'), 'utf8');
-  const cardStyles = readFileSync(join(CARDS, 'card.css'), 'utf8');
+  const interactive = ['access-card', 'preview-card', 'setup-card'].includes(card);
+  const cardStyles = readFileSync(join(CARDS, 'card.css'), 'utf8') +
+    (interactive ? readFileSync(join(CARDS, 'interactive.css'), 'utf8') : '');
   const js = script.outputFiles[0].text.replaceAll('</script', '<\\/script');
   return [
     '<!doctype html>',

@@ -31,6 +31,7 @@ import { MANAGED_CONNECTOR_CATALOG } from '../src/connections/catalog/index.ts';
 import { googleFileEntry, type GoogleFileId } from '../src/connections/google-files.ts';
 import { notionPageHandle, readAgentPageChoice, type NotionId } from '../src/connections/notion-pages.ts';
 import { signInMixRefusal, signInOtherKindNotice } from '../src/connections/sign-in-mix.ts';
+import { ConnectionAccountService } from '../src/connections/store.ts';
 import { escapeHtml } from '../src/security/html-escape.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
 import type { SetupWakeRequest } from '../src/management/receipts.ts';
@@ -2038,7 +2039,7 @@ async function managedReconnectHarness(
     },
   });
   return {
-    identity, config, management, settings, owner, agent, account, binding, authorized, app, setupId, prepared, woken, posted,
+    identity, config, management, settings, owner, principal, agent, account, binding, authorized, app, setupId, prepared, woken, posted,
     close() {
       identity.close();
       config.close();
@@ -2137,6 +2138,53 @@ test('a managed reconnect link shows its account\'s owner and access, locked', a
     } finally {
       h.close();
     }
+  }
+});
+
+test('a sign-in upgrade preserves the active schedule and grants no tools until the signer chooses them', async () => {
+  const reads = ['hubspot.objects.search'];
+  const h = await managedReconnectHarness('upgrade-read', reads,
+    { toolkit: 'hubspot', connector: 'HubSpot', lifecycle: 'ready' });
+  try {
+    const schedule = await h.config.putAgentScheduleReference({
+      scheduleId: 'schedule_sales_digest', agentId: h.agent.id, workspaceId: h.owner.user.slackTeamId,
+      channelId: 'C_SALES', createdByMembershipId: h.owner.membership.id, runsAsMembershipId: h.owner.membership.id,
+      authorityReceiptId: 'authority_sales_digest', requiredConnectionAccountIds: [h.account.id], state: 'active',
+    });
+    const schedules = () => h.config.listAgentScheduleReferences(h.agent.id);
+    const cookie = (await exchange(h.app, h.setupId)).headers.get('set-cookie')!.split(';')[0]!;
+    const page = await h.app.request(`http://localhost/setup/${h.setupId}`, { headers: { cookie } });
+    const upgrade = formInputs(await page.text()).find(({ name }) => name === 'upgradeToWrite');
+    await h.settings.setSetting('slack.teamName', 'Acme <West>');
+    const named = await h.app.request(`http://localhost/setup/${h.setupId}?team=other`, { headers: { cookie } });
+    assert.match(await named.text(), /Sales in Acme &lt;West&gt;/);
+    assert.deepEqual(upgrade, { type: 'checkbox', name: 'upgradeToWrite', value: '1', checked: false, disabled: false });
+    const started = await authorize(h.app, h.setupId, cookie, { ownerKind: 'team', access: 'read', upgradeToWrite: '1' });
+    assert.equal(started.status, 200, await started.clone().text());
+    assert.deepEqual(h.authorized, [reads]);
+    assert.deepEqual(await h.config.listConnectionAccounts(h.owner.user.slackTeamId), [h.account]);
+    assert.deepEqual(await schedules(), [schedule], 'the original read connection still serves the schedule while sign-in is pending');
+    const poll = await h.app.request(`http://localhost/setup/${h.setupId}/managed/poll`, {
+      method: 'POST', headers: { origin: 'http://localhost', cookie, 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(poll.status, 200, await poll.clone().text());
+    const accounts = await h.config.listConnectionAccounts(h.owner.user.slackTeamId);
+    assert.deepEqual(accounts.map(({ id }) => id), [h.account.id]);
+    const policy = accounts[0]!.policy;
+    assert.equal(policy.kind, 'managed');
+    assert.equal(policy.signIn?.accessLane, 'write');
+    assert.deepEqual(policy.allowedCapabilities, reads);
+    assert.deepEqual(await h.config.listAgentConnectionBindings(h.agent.id), [h.binding]);
+    assert.deepEqual(await schedules(), [schedule]);
+    const service = new ConnectionAccountService({ config: h.config, settings: h.settings });
+    const write = 'hubspot.contacts.create';
+    assert.deepEqual(await service.addManagedCapabilities({
+      principal: h.principal, agentId: h.agent.id, connectionAccountId: h.account.id, capabilities: [write],
+    }), [write]);
+    assert.deepEqual((await h.config.getAgentConnectionBindingForAccount(h.account.id))?.allowedCapabilities, [...reads, write]);
+    assert.deepEqual(await schedules(), [schedule], 'the selected write leaves the active schedule and its dependency intact');
+  } finally {
+    h.close();
   }
 });
 

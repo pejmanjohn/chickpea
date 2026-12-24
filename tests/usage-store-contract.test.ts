@@ -490,6 +490,7 @@ test('a run\'s write steps are one bounded row per admitted operation, and the f
       steps: [
         { kind: 'tool' as const, service: 'Meta Ads', tool: 'update_adset_budget', outcome: 'ok' as const, wrote: 'yes' as const },
         { kind: 'tool' as const, tool: 'update_card', outcome: 'failed' as const, reason: 'failed' as const, wrote: 'unknown' as const },
+        { kind: 'tool' as const, tool: 'connection_request', outcome: 'ok' as const, wrote: 'no' as const, responseCut: 'saved' as const },
       ],
     };
     assert.throws(() => store.putRunSteps(first), (error: unknown) =>

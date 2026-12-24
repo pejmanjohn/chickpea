@@ -443,7 +443,7 @@ test('the MCP description tells a coding agent how to hand off a provider key wi
 
   // The tool takes no key field and is an MCP-door tool only; Chickpea in
   // Slack keeps the typed request_setup path and its replacement proposal.
-  assert.deepEqual(Object.keys(connectModelProviderInput.shape).sort(), ['provider', 'replaceExisting']);
+  assert.deepEqual(Object.keys(connectModelProviderInput.shape).sort(), ['method', 'provider', 'replaceExisting']);
   const slackTools = await readFile(new URL('../src/management/slack-tools.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(slackTools, /prepare_provider_setup|connect_model_provider/);
 });

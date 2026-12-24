@@ -6,6 +6,14 @@ export const MCP_TOOL_RESULT_MAX_BYTES = 128 * 1024;
 const STRUCTURED_PREFIX = 'Structured content:\n';
 const LOGGED_NAME = /^[A-Za-z0-9_-]{1,128}$/;
 const encoder = new TextEncoder();
+const CUT_END = 'only its beginning is shown above. To get a complete result, narrow the request: fewer rows, a shorter ' +
+  'time range, or fewer fields.]';
+
+export function isCutMcpResult(output: unknown): boolean {
+  if (typeof output === 'string') return output.endsWith(CUT_END);
+  return isRecord(output) && Array.isArray(output.content) && output.content.some((part: unknown) =>
+    isRecord(part) && part.type === 'text' && typeof part.text === 'string' && part.text.endsWith(CUT_END));
+}
 
 /**
  * One MCP tool result's text for the model, bounded; undefined when it fits.
@@ -23,8 +31,7 @@ export function boundMcpToolResultText(text: string) {
     return { text: single!, originalBytes, keptBytes: bytes.byteLength, duplicateDropped, cut: false };
   }
   const note = `\n\n[Cut at the 128 KiB limit: this result was ${Math.ceil(bytes.byteLength / 1024)} KiB, and ` +
-    'only its beginning is shown above. To get a complete result, narrow the request: fewer rows, a shorter ' +
-    'time range, or fewer fields.]';
+    CUT_END;
   let end = MCP_TOOL_RESULT_MAX_BYTES - encoder.encode(note).byteLength;
   // Never end inside a character: a continuation byte is 10xxxxxx.
   while ((bytes[end]! & 0xc0) === 0x80) end -= 1;
@@ -41,10 +48,11 @@ export function boundMcpToolResultText(text: string) {
 export const mcpToolResultBoundInterceptor: FlueExecutionInterceptor = async (operation, _context, next) => {
   const result = await next();
   if (operation.type !== 'tool' || !operation.toolName.startsWith('mcp__') || !isRecord(result) ||
-      !Array.isArray(result.content) || result.content.length !== 1) return result;
-  const block: unknown = result.content[0];
-  if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return result;
-  const bounded = boundMcpToolResultText(block.text);
+      !Array.isArray(result.content)) return result;
+  const blocks: unknown[] = result.content;
+  const texts = blocks.flatMap((part) => isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? [part.text] : []);
+  if (!texts.length) return result;
+  const bounded = boundMcpToolResultText(texts.join('\n\n'));
   if (!bounded) return result;
   // `mcp__<connection>__<tool>`: a connection ID Chickpea writes holds no `__`.
   const [, connectionId = '', ...tool] = operation.toolName.split('__');
@@ -54,7 +62,14 @@ export const mcpToolResultBoundInterceptor: FlueExecutionInterceptor = async (op
     originalBytes: bounded.originalBytes, keptBytes: bounded.keptBytes,
     duplicateDropped: bounded.duplicateDropped, cut: bounded.cut,
   });
-  return { ...result, content: [{ ...block, text: bounded.text }] } as typeof result;
+  let emitted = false;
+  const content = blocks.flatMap((part) => {
+    if (!isRecord(part) || part.type !== 'text' || typeof part.text !== 'string') return [part];
+    if (emitted) return [];
+    emitted = true;
+    return [{ ...part, text: bounded.text }];
+  });
+  return { ...result, content } as typeof result;
 };
 
 /**

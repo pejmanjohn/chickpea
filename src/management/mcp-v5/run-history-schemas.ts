@@ -137,6 +137,8 @@ export const RUN_STEP_REASON_TEXT = {
 /** A real run's write step: what Chickpea saw the tool do, never what it was sent or what it returned. */
 export const zRunStep = zRunStepBase.extend({
   kind: z.literal('tool'),
+  responseCut: z.enum(['saved', 'partial']).optional()
+    .describe('The Agent saw an excerpt. saved: it could read the whole response in its sandbox during the run. partial: the rest was unavailable.'),
   outcome: z.enum(['ok', 'refused', 'failed', 'unknown'])
     .describe('ok: the tool returned without error. refused: Chickpea or the tool held the change back. failed: the call answered an error. unknown: Chickpea never saw its answer.'),
   reason: z.enum(['not_allowed', 'not_executed', 'failed', 'unknown']).optional().describe('Why, when the outcome is not ok.'),
@@ -148,7 +150,7 @@ export const zRunStep = zRunStepBase.extend({
 export const zRunSteps = z.union([
   z.array(zRunStep),
   z.strictObject({ state: z.literal('not_kept') }),
-]).describe('The write steps the run took, in order, the first 25: each call that could change something outside the conversation, with the service and tool by name and whether it wrote. Reads are not steps; read names the services read. Chickpea\'s observation of each call: when it and a card\'s outcome disagree, trust the step. Kept 90 days; not_kept when none was recorded.');
+]).describe('Calls that could change something and reads with a cut response, in order, up to 25. The read field names services read. When a step and a card disagree, trust the step. Kept 90 days. not_kept means none was recorded.');
 
 const zOutcome = z.enum(['answered', 'failed', 'stopped', 'running', 'unknown']);
 
@@ -173,6 +175,52 @@ const zQuoted = z.union([
   }),
   z.strictObject({ state: z.literal('not_kept') }),
 ]);
+
+const zWindow = z.strictObject({
+  from: z.iso.datetime({ offset: true }).describe('Inclusive start, with timezone.'),
+  until: z.iso.datetime({ offset: true }).describe('Exclusive end, no later than now.'),
+});
+
+export const reviewThreadsInput = z.strictObject({
+  agentId: z.string().regex(AGENT_ID_PATTERN),
+  ...zWindow.partial().shape,
+  channelId: z.string().min(1).max(120).optional(),
+  previous: zWindow.optional().describe('An earlier, non-overlapping window of the same length, allowing for daylight saving.'),
+  cursor: zHandle.optional().describe('Send only this and agentId for the next page.'),
+  threadRef: zHandle.optional().describe('Send only this and agentId to inspect one thread. References last 30 minutes.'),
+});
+
+const zReviewThread = z.strictObject({
+  channelId: z.string(),
+  channelName: z.string().optional(),
+  slackUrl: z.string(),
+  firstRun: z.string(),
+  runs: z.number(),
+  failures: z.number(),
+});
+
+export const reviewThreadsOutput = z.strictObject({
+  windows: z.array(zWindow.extend({
+    visibleRuns: z.number(),
+    visibleThreads: z.number(),
+    partial: z.boolean().describe('If true the scan stopped early and counts are lower bounds.'),
+    threads: z.array(zReviewThread.extend({ threadRef: zHandle })),
+  })).optional().describe('Requested period first, then previous if supplied.'),
+  nextCursor: zHandle.optional(),
+  thread: zReviewThread.extend({
+    ...zWindow.shape,
+    gap: z.boolean(),
+    truncated: z.boolean(),
+    turns: z.array(z.strictObject({
+      runId: zHandle, outcome: zOutcome, slackUrl: z.string(),
+      ask: zQuoted, reply: zQuoted,
+      read: z.array(z.string()).optional(),
+      partialResult: z.boolean().optional(), refused: z.boolean().optional(),
+      followUps: z.array(z.strictObject({ slackUrl: z.string(), message: zQuoted })),
+    })),
+  }).optional().describe('Each turn has a human question, this Agent’s answer and eligible subsequent human replies. Mention status is unknown.'),
+  note: z.string(),
+});
 
 export const listAgentRunsOutput = z.strictObject({
   label: z.literal(SLACK_QUOTE_LABEL).describe('About every ask below.'),

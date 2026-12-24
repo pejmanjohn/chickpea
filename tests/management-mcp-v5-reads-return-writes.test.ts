@@ -61,6 +61,44 @@ const agentChange = {
 };
 
 const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
+  change_agent_setup: {
+    read: 'get_agent_setup', fields: {
+      agentId: readKey('agentId'), version: out('version'), key: out('schedules.key'), channelId: out('channel.id'),
+      action: writeOnly('Which checklist step to take next.'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  change_sandbox_settings: {
+    read: 'get_installation', fields: {
+      version: out('sandbox.version'), action: writeOnly('One request to configure the sandbox.'),
+      allowedHosts: out('sandbox.allowedHosts'), monthlySessionCap: out('sandbox.monthlySessionCap'),
+      readinessConfirmed: writeOnly('The user attests readiness for this enable only.'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  set_slack_app_mode: {
+    read: 'get_installation', fields: { version: out('slackApps.version'), mode: out('slackApps.mode'), idempotencyKey: IDEMPOTENCY },
+  },
+  update_onboarding: {
+    read: 'get_onboarding', fields: { version: out('version'), action: writeOnly('Choose the next onboarding step.'), idempotencyKey: IDEMPOTENCY },
+  },
+  remove_unused_connection: {
+    read: 'list_workspace_connections', fields: { version: out('connections.unusedVersion'), connectionId: out('connections.connectionId'), idempotencyKey: IDEMPOTENCY },
+  },
+  set_agent_dm_access: { read: 'get_agent', fields: { ...agentChange, dmAccess: out('dmAccess') } },
+  set_website_login_access: {
+    read: 'get_agent', fields: { ...agentChange, loginId: out('websiteLogins.loginId'), level: out('websiteLogins.level') },
+  },
+  retry_agent_slack: { read: 'get_agent', fields: agentChange },
+  set_model_preferences: {
+    read: 'get_model_preferences',
+    fields: {
+      provider: out('provider'), favorites: out('favorites'), enabled: out('enabled'),
+      version: out('version'), idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  set_connection_access: {
+    read: 'get_connection_access',
+    fields: { ...agentChange, connectionId: out('connectionId'), choice: out('choices') },
+  },
   create_agent: {
     read: 'get_agent',
     fields: {
@@ -86,6 +124,7 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
     read: 'get_agent',
     fields: {
       ...agentChange,
+      testedDraftId: writeOnly('Checks the tested edit against the current version. Only the resulting instructions are saved.'),
       name: out('name'),
       description: out('description'),
       handle: out('handle'),
@@ -188,6 +227,8 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
       'changes.writeTools': out('connections.custom.writeTools'),
       'changes.mcpAuth': MCP_AUTH,
       'changes.addTools': out('connections.custom.allowedTools'),
+      'changes.managedTools.names': out('connections.managedTools.names'),
+      'changes.managedTools.version': out('connections.managedTools.version'),
       'changes.refreshTools': writeOnly('Lists the server\'s tools again now; connectionHealth.toolsListedAt says when Chickpea last did.'),
       checkPath: CHECK_PATH,
     },
@@ -202,7 +243,31 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
   },
   set_agent_repositories: {
     read: 'get_agent',
-    fields: { ...agentChange, 'repositories.repository': out('repositories.repository') },
+    fields: {
+      ...agentChange, 'repositories.repository': out('repositories.repository'),
+      'repositories.accountVersion': writeOnly('Only to choose a new account in list_repository_accounts.'),
+    },
+  },
+  save_event_trigger: {
+    read: 'list_event_triggers',
+    fields: {
+      agentId: out('agentId'), triggerId: out('triggers.triggerId'), version: out('triggers.version'),
+      sender: out('triggers.definition.sender'), channelId: out('triggers.definition.channelId'),
+      timezone: out('triggers.definition.timezone'), name: out('triggers.definition.name'), task: out('triggers.definition.task'),
+      'filter.types': out('triggers.definition.filter.types'),
+      'filter.conditions.path': out('triggers.definition.filter.conditions.path'),
+      'filter.conditions.op': out('triggers.definition.filter.conditions.op'),
+      'filter.conditions.value': out('triggers.definition.filter.conditions.value'),
+      groupBy: out('triggers.definition.groupBy'), connectionIds: out('triggers.definition.connectionIds'),
+      idempotencyKey: IDEMPOTENCY,
+    },
+  },
+  control_event_trigger: {
+    read: 'list_event_triggers',
+    fields: {
+      agentId: out('agentId'), triggerId: out('triggers.triggerId'), version: out('triggers.version'),
+      action: out('triggers.paused'), idempotencyKey: IDEMPOTENCY,
+    },
   },
   save_schedule: {
     read: 'list_schedules',
@@ -274,7 +339,11 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
   },
   connect_model_provider: {
     read: 'list_models',
-    fields: { provider: out('providers.provider'), replaceExisting: REPLACE },
+    fields: {
+      provider: out('providers.provider'),
+      method: writeOnly('The person chooses how to connect. A setup link does not select the active method.'),
+      replaceExisting: REPLACE,
+    },
   },
   remove_model_provider_key: {
     read: 'list_models',
@@ -302,7 +371,11 @@ const ROUND_TRIPS: Readonly<Record<string, RoundTrip>> = {
     fields: {
       agentId: readKey('agentId'),
       question: out('runs.question'),
+      'draft.version': writeOnly('An unsaved test has its base version in get_practice_run and no conversation listing.'),
+      'draft.edits.find': writeOnly('A private draft carries only an identifier in get_practice_run.'),
+      'draft.edits.replace': writeOnly('A private draft never saves the replacement to the Agent.'),
       practiceId: out('runs.practiceId'),
+      'press.post': writeOnly('Targets a numbered schedule preview post.'),
       'press.card': writeOnly('Names the card pressed; the press shows on that card in get_practice_run\'s components, and what it told the Agent is the turn\'s question.'),
       'press.button': writeOnly('Names the button pressed; the press shows on its card in get_practice_run\'s components, and in the turn\'s question.'),
       'press.option': writeOnly('Names the option chosen; the answer shows on the question in get_practice_run\'s components, and in the turn\'s question.'),

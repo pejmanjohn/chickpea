@@ -13,7 +13,8 @@ import PLAYBOOK from '../src/management/playbook/playbook.json' with { type: 'js
 import { PLAYBOOK_TOPICS, playbookForReader, playbookSection, type PlaybookTopic } from '../src/management/playbook/index.ts';
 import { guideFindings, guideVocabulary } from '../src/management/playbook/names.ts';
 // @ts-expect-error Build tooling JavaScript helper.
-import { readPlaybook } from '../scripts/build-playbook.mjs';
+import { readPlaybook, readTriggerExamples } from '../scripts/build-playbook.mjs';
+import examples from '../src/management/mcp-v5/event-trigger-examples.json' with { type: 'json' };
 import { createManagementAdapterFixture } from './helpers/management-adapter-fixture.ts';
 
 type ToolResult = {
@@ -69,6 +70,10 @@ async function harness(t: TestContext, suffix: string, cardSession: boolean) {
     (await rpc('tools/call', { name: 'get_guide', arguments: args })) as ToolResult;
   return { rpc, guide };
 }
+
+test('MCP trigger examples track the event names, conditions and grouping in the Admin picker', () => {
+  assert.deepEqual(examples, JSON.parse(JSON.stringify(readTriggerExamples())), 'Run npm run playbook:build');
+});
 
 test('playbook.json is the Markdown, and every include names a partial some section uses', () => {
   assert.deepEqual(PLAYBOOK, readPlaybook(), 'playbook.json is stale: run npm run playbook:build');
@@ -216,8 +221,11 @@ const STARTS_A_JOB = {
   practice_agent: 'test-drive',
   update_agent: 'edit',
   save_schedule: 'schedule',
+  list_event_triggers: 'triggers',
+  save_event_trigger: 'triggers',
   add_agent_to_channel: 'roll-out',
   check_agent: 'check-in',
+  review_agent_threads: 'improve',
 } as const satisfies Record<string, PlaybookTopic>;
 
 for (const cardSession of [true, false]) {
@@ -240,10 +248,10 @@ test('who can message a new Agent reads the same everywhere: its creator, Owners
   const { rpc } = await harness(t, 'guide-reach', true);
   const listed = (await rpc('tools/list', {})).tools as ListedTool[];
   const tool = (name: string) => listed.find((each) => each.name === name)!;
-  const canonical = 'Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves in Admin.';
+  const canonical = 'Until it joins a Channel, only its creator and the workspace\'s Owners and Admins can message it, unless its creator limits that to themselves.';
   // As slack/agent-access.ts admits a DM to a new Agent, and check_agent's admission check says.
   assert.ok(tool('create_agent').description.includes(
-    'Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself in Admin.'));
+    'Until it joins a Channel, only you and the workspace\'s Owners and Admins can message it, unless you limit that to yourself.'));
   assert.ok(JSON.stringify(tool('propose_agent').outputSchema)
     .includes(`"description":"The Slack workspace it would join. ${canonical}"`), 'propose_agent\'s workspaceName');
   for (const [topic, sentence] of [
@@ -301,6 +309,13 @@ test('a card stops the job only when it waits for the person, a goal is consent,
     const section = playbookSection(topic).guide;
     assert.match(section, /call `reconnect_service` with (?:its|the) fix's arguments/, `${topic}: a sign-in fix shows its connect card`);
     assert.doesNotMatch(section, /a card shows its result|even when a card shows it/, `${topic}: no card draws a check`);
+  }
+});
+
+test('the check-in guide distinguishes a saved excerpt from an incomplete read', () => {
+  for (const reader of ['chat-app', 'any'] as const) {
+    const guide = playbookSection('check-in', reader).guide;
+    assert.match(guide, /`responseCut`.+`saved`.+sandbox.+`partial`.+unavailable/);
   }
 });
 

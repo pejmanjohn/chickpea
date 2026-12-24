@@ -532,6 +532,11 @@ test('every practice tool name a served card sends is registered and takes the a
       assert.doesNotMatch(page, /try_agent_once|get_test_run/, `${card} v${version}`);
       // The bundle calls a tool as b("name",{…}): its name and the keys of the object it sends.
       for (const [, name, keys] of page.matchAll(/\b[A-Za-z_$][\w$]*\("(practice_agent|get_practice_run)",\{([^}]*)\}\)/g)) {
+        if (name === 'practice_agent') {
+          const fields = keys!.split(',').map(pair => pair.split(':')[0]!.trim()).sort();
+          assert.deepEqual(fields, card === 'preview-card' ? ['agentId', 'idempotencyKey', 'practiceId', 'press'] :
+            ['agentId', 'idempotencyKey'], `${card} v${version} only sends the intended practice arguments`);
+        }
         sends[name!] = [...new Set([...sends[name!] ?? [], ...keys!.split(',').map((pair) => pair.split(':')[0]!.trim())])];
       }
     }
@@ -543,7 +548,7 @@ test('every practice tool name a served card sends is registered and takes the a
     assert.deepEqual(keys.filter((key) => !(key in tool.inputSchema.properties)), [], `${name} takes ${keys}`);
     assert.deepEqual((tool.inputSchema.required ?? []).filter((key) => !keys.includes(key)), [], `${name} needs nothing a card does not send`);
   }
-  assert.deepEqual(sends.practice_agent!.sort(), ['agentId', 'idempotencyKey'], 'the card never sends a question or a practiceId');
+  assert.deepEqual(sends.practice_agent!.sort(), ['agentId', 'idempotencyKey', 'practiceId', 'press']);
 });
 
 test('a result the card draws never carries a step or a raw result to the card\'s panes', async (t) => {

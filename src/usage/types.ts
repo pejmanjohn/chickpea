@@ -200,6 +200,8 @@ export interface RunStep {
   outcome: RunStepOutcome;
   /** Present when the outcome is not `ok`. */
   reason?: RunStepReason;
+  /** The Agent saw an excerpt. A saved copy lasts only for the run. */
+  responseCut?: 'saved' | 'partial';
   wrote: RunStepWrote;
 }
 
@@ -273,6 +275,7 @@ interface UsageCursor {
  * run history never counts.
  */
 export interface UsageRunHistoryScope {
+  channelsOnly?: true;
   membershipId: string;
   channelIds?: readonly string[];
   rows: 'visible' | 'hidden';

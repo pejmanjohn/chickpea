@@ -805,12 +805,12 @@ async function notionMixHarness(existing: Array<{
   for (const connection of existing) {
     const toolkit = connection.toolkit ?? 'notion';
     const allowedCapabilities = [MANAGED_CONNECTOR_CATALOG.capabilities(toolkit, 'read')[0]!.id];
-    await config.createAgentOwnedConnection({
+    const { account } = await config.createAgentOwnedConnection({
       account: {
         id: connection.id, workspaceId: 'T_MIX', ownerKind: connection.ownerKind,
         ...(connection.ownerKind === 'member' ? { ownerMembershipId: connection.signer } : {}),
         createdByMembershipId: connection.signer, providerId: toolkit, label: connection.id,
-        secretRefId: `secret_${connection.id}`, lifecycle: connection.lifecycle ?? 'ready',
+        secretRefId: `secret_${connection.id}`, lifecycle: 'ready',
         policy: {
           kind: 'managed', adapterId: 'composio', toolkit,
           principalRef: connection.ownerKind === 'team'
@@ -826,6 +826,9 @@ async function notionMixHarness(existing: Array<{
         connectionAccountId: connection.id, providerId: toolkit, allowedCapabilities, enabled: true,
       },
     });
+    if (connection.lifecycle === 'revoked') {
+      await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+    }
   }
   const principal = (membershipId: string, role: 'member' | 'admin' | 'owner'): AuthPrincipal => ({
     userId: `user_${membershipId}`, membershipId, organizationId: 'org_mix', role,

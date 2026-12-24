@@ -484,18 +484,19 @@ test('a delivery takes its row after Slack\'s echo and edit event both arrived f
   });
 });
 
-test('replaying a root after Slack replaced it with a placeholder cannot restore the original', async () => {
+test('a public root replaced by a Slack tombstone stays absent after a replay and reseed, preserving replies', async () => {
   await withStore(async (store) => {
     const root = { workspaceId: 'T1', channelId: 'C1', rootTs: ROOT, messageTs: ROOT, role: 'human' as const, text: 'Original' };
     await store.putSlackPublicContext(root);
-    await store.putSlackPublicContext({ ...root, messageTs: '1005.000100', text: 'Still visible' });
+    const reply = await store.putSlackPublicContext({ ...root, messageTs: '1005.000100', text: 'Still visible' });
     await reconcileSlackPublicContextMutation(store, 'T1', {
       type: 'message', subtype: 'message_changed', channel: 'C1', ts: '1009.000000',
       message: { type: 'message', channel: 'C1', subtype: 'tombstone', ts: ROOT, text: 'This message was deleted.' },
     });
-    await store.putSlackPublicContext(root);
-    assert.deepEqual((await store.listSlackPublicContext('T1', 'C1', ROOT)).map((row) => row.text),
-      ['This message was deleted.', 'Still visible']);
+    assert.deepEqual(await store.listSlackPublicContext('T1', 'C1', ROOT), [reply]);
+    assert.equal(await store.seedSlackPublicContext([root]), 0);
+    await store.putSlackPublicContext({ ...root, contentVersionTs: '1010.000000' });
+    assert.deepEqual(await store.listSlackPublicContext('T1', 'C1', ROOT), [reply]);
   });
 });
 

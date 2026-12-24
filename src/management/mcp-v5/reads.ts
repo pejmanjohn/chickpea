@@ -1,7 +1,10 @@
 import type { z } from 'zod';
 
+import { canManageWebsiteLogin } from '../../auth/permissions.ts';
 import { AGENT_ID_PATTERN, CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
+import { hostedBrowserConfigured, hostedBrowserPolicy } from '../../config/hosted-browser.ts';
+import { deploymentTenancy } from '../../config/installation-scope.ts';
 import { addToolsNote } from '../tools-not-found.ts';
 import { mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { resolveConnectorCatalogPreset } from '../../config/presets.ts';
@@ -59,7 +62,9 @@ export interface FiveZeroDeps {
 type Out<T extends z.ZodType> = z.infer<T>;
 type SnapshotAgent = ManagementWorkspaceSnapshot['agents'][number];
 /** One Agent's connections, as the snapshot lists them. */
-type AgentConnectionView = Pick<SnapshotAgent, 'mcpServers' | 'apiConnections' | 'connectionStatus' | 'connections'>;
+type AgentConnectionView = Pick<SnapshotAgent, 'mcpServers' | 'apiConnections' | 'connectionStatus' | 'connections'> & {
+  managedToolkits?: ReadonlyMap<string, string>;
+};
 type AgentRow = Out<typeof schemas.listAgentsOutput>['agents'][number];
 
 const ROLE_LABEL = { owner: 'Owner', admin: 'Admin', member: 'Member' } as const;
@@ -89,7 +94,8 @@ export async function getWorkspace(deps: FiveZeroDeps): Promise<Out<typeof schem
   const adminUrl = origin ? `${origin}${ADMIN_PATH}` : undefined;
   const name = snapshot.caller.displayName?.trim();
   const settings = snapshot.caller.role === 'member' ? [] : adminOnlySettingsSections(deps.env).map((section) => ({
-    what: ADMIN_SETTINGS_SECTIONS[section],
+    what: section === 'providers' ? 'Model provider sign-in and private setup'
+      : section === 'connectors' ? 'Connector credentials and unused account removal' : ADMIN_SETTINGS_SECTIONS[section],
     ...withUrl(adminSettingsLinks(deps.baseUrl, section, deps.env)?.admin),
   }));
   return {
@@ -496,8 +502,7 @@ export function catalogConnection(agent: AgentConnectionView, connector: Connect
   const lanePreset = new Map([...agent.apiConnections, ...agent.mcpServers].map(({ id, presetId }) => [id, presetId]));
   return connectionRows(agent).find((row) => row.kind === 'service' && row.owner === ownerKind &&
     (lanePreset.get(row.connectionId) === connector.id ||
-      agent.connections?.some(({ id, providerId }) => id === row.connectionId && toolkit !== undefined &&
-        (providerId === toolkit || providerId === connector.id))));
+      toolkit !== undefined && agent.managedToolkits?.get(row.connectionId) === toolkit));
 }
 
 export async function getAgent(
@@ -509,6 +514,8 @@ export async function getAgent(
   const handle = agentHandle(agent);
   const presence = agent.slackPresence;
   const links = agentLinks(deps.baseUrl, agent.id, await deps.service.slackAppLink(context));
+  const websitesOffered = deploymentTenancy(deps.env) !== 'installation' || (hostedBrowserConfigured() && hostedBrowserPolicy().enabled);
+  const channels = snapshot.channels.filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'));
   const output: Out<typeof schemas.getAgentOutput> = {
     agentId: agent.id,
     name: agent.name,
@@ -519,6 +526,7 @@ export async function getAgent(
     version: agentVersion(snapshot, agent),
     instructions: agent.instructions,
     whoCanEdit: agent.editPolicy ?? 'creator_and_admins',
+    ...(agent.dmAccess ? { dmAccess: agent.dmAccess } : {}),
     model: {
       model: agent.effectiveModels.model,
       source: agent.effectiveModels.modelSource,
@@ -544,14 +552,25 @@ export async function getAgent(
       deps, context, agent,
       await (await import('./check.ts')).withConnectionHealth(deps, context, agent, await withKeyHeaders(deps, context, agent, connectionRows(agent))),
     ),
-    websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host }) => ({ loginId, site: host })),
+    websiteLogins: (agent.websiteLogins ?? []).map(({ loginId, host, level, enabled }) => ({ loginId, site: host, level, enabled })),
     repositories: agent.repositories.map((grant) => ({
       repository: grant.allRepos ? `${grant.accountLogin}/*` : grant.fullName,
+      ...(!grant.enabled ? { enabled: false as const } : {}),
     })),
-    channels: snapshot.channels
-      .filter(({ grants }) => grants.some((grant) => grant.agentId === agent.id && grant.status === 'active'))
-      .map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
-    ...(links ? { links } : {}),
+    channels: channels.map(({ channelId, label }) => ({ channelId, ...(label ? { name: label } : {}) })),
+    ...(links ? { links: {
+      ...links,
+      picture: `${links.admin}#agent-avatar`,
+      connections: `${links.admin}?tab=connections`,
+      repositories: `${links.admin}?tab=repositories`,
+      ...(agent.dmAccess ? {
+        dmAccess: `${links.admin}#p-unplaced-dm-access`,
+      } : {}),
+      ...(websitesOffered ? { websites: `${links.admin}?tab=websites` } : {}),
+      ...(websitesOffered && canManageWebsiteLogin(snapshot.caller) ? {
+        addWebsiteLogin: `${links.admin}?tab=websites&setup=website-login`,
+      } : {}),
+    } } : {}),
   };
   return input.includeSkillText || input.skill !== undefined || input.offset !== undefined
     ? withSkillText(output, agent.skills, input)
@@ -632,6 +651,8 @@ export async function listServices(
 
 export async function listModels(deps: FiveZeroDeps): Promise<Out<typeof schemas.listModelsOutput>> {
   const { snapshot } = await readWorkspace(deps);
+  const offers = snapshot.caller.role === 'member' ? undefined
+    : await (await import('./model-subscriptions.ts')).subscriptionOffers(deps.env);
   const roleVersion = (role: string, revision: number) =>
     versionToken('workspace_model', role, revision, snapshot.organizationId);
   const defaults = snapshot.workspaceModels;
@@ -653,6 +674,8 @@ export async function listModels(deps: FiveZeroDeps): Promise<Out<typeof schemas
       providers: snapshot.providers.map((provider) => ({
         provider: provider.id,
         ready: provider.available,
+        ...(provider.access && { access: provider.access }),
+        ...(offers && (provider.id === 'openai' || provider.id === 'anthropic') && { subscription: offers[provider.id] }),
         key: provider.source === 'stored' ? 'yours' as const : provider.source === 'env' ? 'chickpea' as const : 'none' as const,
         replaceable: provider.mutable,
       })),
@@ -1187,7 +1210,12 @@ export async function agentConnectionsOf(
   const projected = projectAgentConnectionAccounts(
     managementActorPrincipal(actor), agentId, accounts, visibleConnectionAccountsOf(accounts, actor.membershipId), bindings,
   );
+  // One provider can serve several services (Gmail, Drive, Calendar).
+  const visible = new Set(projected.map(({ id }) => id));
+  const managedToolkits = new Map(accounts.flatMap(({ id, policy }) =>
+    visible.has(id) && policy.kind === 'managed' ? [[id, policy.toolkit] as const] : []));
   return {
+    ...(managedToolkits.size ? { managedToolkits } : {}),
     mcpServers: lanes.mcpServers.map(managementMcpConnection),
     apiConnections: lanes.apiConnections.map(managementApiConnection),
     connectionStatus: managementConnectionStatus(lanes),

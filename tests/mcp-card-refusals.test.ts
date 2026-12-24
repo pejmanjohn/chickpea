@@ -100,10 +100,15 @@ const told = (card: { effects: ReadonlyArray<{ type: string }> }) =>
 test('on a card session the tools a card receives send a refusal as a result, which leads with it; every other tool keeps isError', async (t) => {
   const { call } = await world(t, 'refusal-card-session');
   assert.deepEqual([...CARD_REFUSAL_TOOL_NAMES].sort(), [
-    'archive_agent', 'check_agent', 'confirm_change', 'connect_model_provider', 'connect_service', 'create_agent', 'decline_change',
-    'delete_agent', 'delete_schedule', 'get_agent', 'get_confirmation', 'get_creation_status', 'get_practice_run', 'get_setup_status',
-    'practice_agent', 'propose_agent', 'propose_agent_change', 'reconnect_service', 'remove_connection',
-    'remove_model_provider_key', 'remove_website_login', 'show_test_report', 'undo_change', 'update_agent', 'update_member',
+    'archive_agent', 'change_agent_setup', 'change_sandbox_settings', 'check_agent', 'confirm_change',
+    'connect_model_provider', 'connect_service', 'create_agent', 'decline_change', 'delete_agent',
+    'delete_schedule', 'get_agent', 'get_agent_setup', 'get_confirmation', 'get_connection_access', 'get_creation_status', 'get_practice_run',
+    'get_setup_status', 'list_repositories', 'list_repository_accounts', 'list_slack_channels',
+    'practice_agent', 'propose_agent', 'propose_agent_change', 'reconnect_service',
+    'remove_connection', 'remove_model_provider_key', 'remove_unused_connection', 'remove_website_login',
+    'set_agent_repositories', 'set_connection_access', 'set_slack_app_mode',
+    'show_access_picker', 'show_agent_setup', 'show_schedule_preview',
+    'show_test_report', 'undo_change', 'update_agent', 'update_member', 'update_onboarding',
   ], 'a card draws it, only a card calls it, only a card\'s press calls it, or a card also calls it');
 
   assert.deepEqual(await call('confirm_change', { confirmToken: 'changeset_unknown' }), {

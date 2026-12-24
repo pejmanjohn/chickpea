@@ -672,6 +672,7 @@ export class ConnectionAccountService {
     connectionAccountId: string;
     expectedRevision: number;
     resourceConstraints: ManagedBindingResourceConstraints;
+    requireVisibleSelection?: boolean;
     signal?: AbortSignal;
   }): Promise<{
     account: {
@@ -712,7 +713,8 @@ export class ConnectionAccountService {
         throw new ManagedResourceSelectionError('invalid', 'Managed resource selection is invalid');
       }
       if (resource.required && requestedHandles.length === 0) bindingSelectionComplete = false;
-      if (requestedHandles.length === 0) continue;
+      const previous = input.requireVisibleSelection ? binding.resourceConstraints?.[resource.key] : undefined;
+      if (requestedHandles.length === 0 && !previous?.length) continue;
       const discovered = await this.discoverAllManagedResources({
         policy: account.policy,
         resourceKey: resource.key,
@@ -728,6 +730,10 @@ export class ConnectionAccountService {
           ...(item.currencyCode ? { currencyCode: item.currencyCode } : {}),
         });
       }
+      if (previous?.some((handle) => !byHandle.has(handle))) {
+        throw new ManagedResourceSelectionError('stale', 'A selected resource is no longer listed');
+      }
+      if (requestedHandles.length === 0) continue;
       const selected = requestedHandles.map((handle) => byHandle.get(handle));
       if (selected.some((item) => !item) || new Set(requestedHandles).size !== requestedHandles.length) {
         throw new ManagedResourceSelectionError('invalid', 'Managed resource is not available');
@@ -771,14 +777,11 @@ export class ConnectionAccountService {
     const lifecycle = account.lifecycle === 'needs_attention'
       ? account.lifecycle
       : accountSelectionComplete ? 'ready' as const : 'pending' as const;
-    const updatedAccount = await this.dependencies.config.putConnectionAccount(
-      { ...account, policy, lifecycle },
-      input.expectedRevision,
+    const updated = await this.dependencies.config.saveManagedSelection(
+      { ...account, policy, lifecycle }, binding, { ...binding, resourceConstraints: input.resourceConstraints },
     );
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBinding({
-      ...binding,
-      resourceConstraints: input.resourceConstraints,
-    });
+    if (!updated) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
+    const { account: updatedAccount, binding: updatedBinding } = updated;
     this.captureConnectionReady(account.lifecycle, updatedAccount, updatedBinding);
     if (updatedAccount.lifecycle === 'ready') {
       try {
@@ -1124,10 +1127,14 @@ export class ConnectionAccountService {
     principal: AuthPrincipal;
     connectionAccountId: string;
     onFailure?: RevokeFailureMode;
+    unusedRevision?: number;
   }): Promise<ConnectionAccount> {
     const account = await this.findAccount(input.connectionAccountId);
     this.requireManage(input.principal, account);
-    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed');
+    if (input.unusedRevision !== undefined && (account.lifecycle === 'revoked' || account.revision !== input.unusedRevision)) {
+      throw new ConnectionAccountRevisionConflictError(account.id, input.unusedRevision, account.revision);
+    }
+    return this.revokeOwnedAccount(account, input.onFailure ?? 'stay_closed', input.unusedRevision);
   }
 
   /**
@@ -1144,6 +1151,7 @@ export class ConnectionAccountService {
   private async revokeOwnedAccount(
     account: ConnectionAccount,
     onFailure: RevokeFailureMode,
+    unusedRevision?: number,
   ): Promise<ConnectionAccount> {
     if (account.lifecycle === 'revoked') {
       try {
@@ -1163,10 +1171,10 @@ export class ConnectionAccountService {
     // Pause dependents before making the account unavailable. If secret
     // deletion fails, needs_attention remains a fail-closed intermediate state.
     const scheduleIndex = await buildConnectionScheduleIndex(this.dependencies.config);
-    const needsAttention = await this.dependencies.config.putConnectionAccount(
-      { ...account, lifecycle: 'needs_attention' },
-      account.revision,
-    );
+    const needsAttention = unusedRevision === undefined
+      ? await this.dependencies.config.putConnectionAccount({ ...account, lifecycle: 'needs_attention' }, account.revision)
+      : await this.dependencies.config.beginUnusedDisconnect(account.id, unusedRevision);
+    if (!needsAttention) throw new ConnectionAccountRevisionConflictError(account.id, account.revision, account.revision);
     let revoked: ConnectionAccount | undefined;
     let remote: { provider: ManagedConnectionProvider; policy: ConnectionAccountManagedPolicy } | undefined;
     try {
@@ -1194,26 +1202,33 @@ export class ConnectionAccountService {
         }
       }
     } catch (error) {
-      if (onFailure === 'restore') await this.restoreUnrevokedAccount(account, needsAttention, scheduleIndex);
+      if (onFailure === 'restore') await this.restoreUnrevokedAccount(account, needsAttention, scheduleIndex, unusedRevision !== undefined);
+      else if (unusedRevision !== undefined) await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'needs_attention');
       throw error;
     }
     // A refusal, a timeout or an unreadable reply may follow a deletion that
     // happened, so from here on a failure leaves the account closed.
-    if (remote) {
-      const { provider, policy } = remote;
-      await provider.revoke({ policy }).catch((cause: unknown) => {
-        throw new ManagedConnectionRemoteRevokeError(policy.adapterId, cause);
-      });
+    try {
+      if (remote) {
+        const { provider, policy } = remote;
+        await provider.revoke({ policy }).catch((cause: unknown) => {
+          throw new ManagedConnectionRemoteRevokeError(policy.adapterId, cause);
+        });
+      }
+      await tombstoneConnectionAccountSecret(
+        account.secretRefId,
+        undefined,
+        this.dependencies.settings,
+      );
+    } catch (error) {
+      if (!revoked && unusedRevision !== undefined) {
+        await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'needs_attention');
+      }
+      throw error;
     }
-    await tombstoneConnectionAccountSecret(
-      account.secretRefId,
-      undefined,
-      this.dependencies.settings,
-    );
-    revoked ??= await this.dependencies.config.putConnectionAccount(
-      { ...needsAttention, lifecycle: 'revoked' },
-      needsAttention.revision,
-    );
+    revoked ??= unusedRevision === undefined
+      ? await this.dependencies.config.putConnectionAccount({ ...needsAttention, lifecycle: 'revoked' }, needsAttention.revision)
+      : await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, 'revoked');
     try {
       await markRevokedConnectionDependencies(
         this.dependencies.config,
@@ -1237,12 +1252,11 @@ export class ConnectionAccountService {
     account: ConnectionAccount,
     needsAttention: ConnectionAccount,
     scheduleIndex: ConnectionScheduleIndex,
+    reserved: boolean,
   ): Promise<void> {
     try {
-      await this.dependencies.config.putConnectionAccount(
-        { ...needsAttention, lifecycle: account.lifecycle },
-        needsAttention.revision,
-      );
+      if (reserved) await this.dependencies.config.finishUnusedDisconnect(account.id, needsAttention.revision, account.lifecycle);
+      else await this.dependencies.config.putConnectionAccount({ ...needsAttention, lifecycle: account.lifecycle }, needsAttention.revision);
       await resumeDependentSchedules(this.dependencies.config, account.id, scheduleIndex);
     } catch {
       console.warn(JSON.stringify({
@@ -1524,6 +1538,7 @@ export class ConnectionAccountService {
     agentId: string;
     connectionAccountId: string;
     expectedRevision: number;
+    expectedCapabilities?: readonly string[];
     allowedCapabilities: readonly string[];
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const { account, binding } = await this.requireAgentOwnedAccount(input);
@@ -1534,7 +1549,8 @@ export class ConnectionAccountService {
     }
     const ceiling = account.policy.allowedCapabilities;
     // What the sign-in covers is read from this revision, so the save writes only over it.
-    if (account.revision !== input.expectedRevision) {
+    if (account.revision !== input.expectedRevision ||
+        (input.expectedCapabilities && JSON.stringify(input.expectedCapabilities) !== JSON.stringify(binding.allowedCapabilities))) {
       throw new ConnectionAccountRevisionConflictError(account.id, input.expectedRevision, account.revision);
     }
     const offered = new Set(choosableCapabilities(connector, account, await this.signInGroup(account)));
@@ -1569,11 +1585,12 @@ export class ConnectionAccountService {
     }
     let current: AgentConnectionBinding | undefined = binding;
     for (let attempt = 1; current?.agentId === binding.agentId && current.enabled && attempt <= 3; attempt += 1) {
+      if (JSON.stringify(current.allowedCapabilities) !== JSON.stringify(binding.allowedCapabilities)) break;
       if (resourceConstraintsUnreadable(current)) throw new ManagedCapabilityChoiceError('unavailable');
       const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
         ...current,
         allowedCapabilities: chosen,
-      });
+      }, updatedAccount.revision);
       if (updatedBinding) return { account: updatedAccount, binding: updatedBinding };
       current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
     }
@@ -1635,7 +1652,7 @@ export class ConnectionAccountService {
     const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(binding, {
       ...binding,
       allowedCapabilities: [...new Set([...binding.allowedCapabilities, ...asked])],
-    });
+    }, updatedAccount.revision);
     if (!updatedBinding) {
       throw new ConnectionAccountRevisionConflictError(account.id, account.revision, updatedAccount.revision);
     }
@@ -1652,6 +1669,7 @@ export class ConnectionAccountService {
     connectionAccountId: string;
     expectedRevision: number;
     choice: { mode: 'all' } | { mode: 'only'; pages: readonly string[] };
+    requireVisibleSelection?: boolean;
     signal?: AbortSignal;
   }): Promise<{ account: ConnectionAccount; binding: AgentConnectionBinding }> {
     const requested = requestedPages(input.choice);
@@ -1661,29 +1679,16 @@ export class ConnectionAccountService {
       throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
     }
     const policy = this.pageScopedPolicy(account);
-    const chosen = requested && await this.chosenPages(policy, requested, input.signal);
-    // The listing took a while. As selectManagedResources does, let the store refuse a
-    // revision another edit has moved, then change only the choice on the binding as it is now.
-    let updatedAccount: ConnectionAccount;
-    try {
-      updatedAccount = await this.dependencies.config.putConnectionAccount(account, input.expectedRevision);
-    } catch (error) {
-      if (error instanceof ConnectionAccountRevisionConflictError) {
-        throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
-      }
-      throw error;
-    }
-    const current = await this.dependencies.config.getAgentConnectionBindingForAccount(account.id);
-    if (!current || current.agentId !== binding.agentId) throw new AuthorizationError();
-    if (resourceConstraintsUnreadable(current)) {
+    if (resourceConstraintsUnreadable(binding)) {
       throw new ManagedResourceSelectionError('invalid', 'Notion page choice is invalid');
     }
-    const updatedBinding = await this.dependencies.config.putAgentConnectionBindingIfUnchanged(current, {
-      ...current,
-      resourceConstraints: writeAgentPageChoice(current.resourceConstraints, chosen),
+    const chosen = requested && await this.chosenPages(policy, requested, input.signal,
+      input.requireVisibleSelection ? readAgentPageChoice(binding.resourceConstraints) ?? [] : undefined);
+    const updated = await this.dependencies.config.saveManagedSelection(account, binding, {
+      ...binding, resourceConstraints: writeAgentPageChoice(binding.resourceConstraints, chosen),
     });
-    if (!updatedBinding) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
-    return { account: updatedAccount, binding: updatedBinding };
+    if (!updated) throw new ManagedResourceSelectionError('stale', 'Managed connection changed');
+    return updated;
   }
 
   /** The pages a sign-in lists that an Agent may choose, each with the handle the browser names it by. */
@@ -1703,8 +1708,12 @@ export class ConnectionAccountService {
     policy: ConnectionAccountManagedPolicy,
     handles: readonly unknown[],
     signal?: AbortSignal,
+    previous?: readonly NotionId[],
   ): Promise<NotionId[]> {
-    const { pages } = await this.choosablePages(policy, signal);
+    const { pages, complete } = await this.choosablePages(policy, signal);
+    if (previous && (!complete || previous.some((id) => !pages.some((page) => page.id === id)))) {
+      throw new ManagedResourceSelectionError('stale', 'The page list is incomplete');
+    }
     const byHandle = new Map(pages.map(({ handle, id }) => [handle, id]));
     return [...new Set(handles.map((handle) => {
       const id = typeof handle === 'string' ? byHandle.get(handle) : undefined;
@@ -1735,9 +1744,12 @@ export class ConnectionAccountService {
     return searchAgentFiles(await this.googleFileConnection(input), input.query, input.signal);
   }
 
-  async setAgentFiles(input: AgentFileInput & { choice: AgentFileChoice }): Promise<AgentFiles> {
+  async setAgentFiles(input: AgentFileInput & {
+    choice: AgentFileChoice;
+    expected?: { binding: AgentConnectionBinding; accountRevision: number };
+  }): Promise<AgentFiles> {
     const { setAgentFiles } = await import('./google-file-picker.ts');
-    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal);
+    return setAgentFiles(await this.googleFileConnection(input), input.choice, input.signal, input.expected);
   }
 
   /** Refuses any connection whose connector has no Google file limit, before its choice is read or written. */
@@ -1819,11 +1831,17 @@ export class ConnectionAccountService {
   }
 
   /** The auth-config lane a new sign-in for this managed account must use; see signInGroupAccessLane. */
-  async signInAccessLane(account: ConnectionAccount): Promise<ManagedAccessLane> {
+  async signInAccessLane(account: ConnectionAccount, requested?: ManagedAccessLane): Promise<ManagedAccessLane> {
     const connector = account.policy.kind === 'managed'
       ? this.catalog().connector(account.policy.toolkit)
       : undefined;
     if (!connector) throw new Error('Managed connection connector is unavailable');
+    if (requested === 'write') {
+      if (!connector.capabilities.some(({ accessLane }) => accessLane === 'write')) {
+        throw new ManagedCapabilityChoiceError('not_allowed');
+      }
+      return 'write';
+    }
     return signInGroupAccessLane(connector, await this.signInGroup(account));
   }
 

@@ -44,6 +44,10 @@ export function confirmationAsk(preview: ManagementChangeSetPreview, target: Ask
   if (preview.changes.length !== 1 || !change) return { ...UNSURE, consequence: plain };
   if (turnsAgentOff(preview)) return turnOffAsk(target);
   if (change.statement?.kind === 'archive_agent') return archiveAsk(target);
+  if (change.statement?.kind === 'admin_change') {
+    const { question, consequence, confirm } = change.statement;
+    return { question, consequence, confirm, keep: 'Keep it as it is' };
+  }
   const asked = change.statement ? statementAsk(change.statement, target) : undefined;
   return { ...asked ?? UNSURE, consequence: plain };
 }

@@ -13,6 +13,7 @@ const WRITES_NEEDS_ATTENTION =
   /\blifecycle\s*:\s*(?:[^,;\n]*\?[^,;\n]*)?['"`]needs_attention['"`]|['"`]needs_attention['"`]\s+as\s+const\b/;
 
 const ALLOWED = new Map<string, string>([
+  ['src/config/store.ts', 'Reserves an unused account for disconnect in the same transaction that checks for attachments. It does not diagnose a sign-in failure.'],
   ['src/connections/slack-authorization.ts',
     'Creates a personal account waiting for its first sign-in; it was never on, so there is no reason to give.'],
   ['src/management/mcp-v5/reads.ts', 'An Agent\'s own Slack app status, not a connection lifecycle.'],

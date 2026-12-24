@@ -1423,6 +1423,30 @@
             ]
           }
         },
+        "configBeginUnusedDisconnect": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "revision",
+              "type": "number"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "#ConnectionAccount",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "fallback": true
+        },
         "configCreateAgent": {
           "params": [
             {
@@ -1614,6 +1638,28 @@
             "ref": "#StateRpcResult",
             "args": [
               "#WorkspaceInstallation"
+            ]
+          }
+        },
+        "configFinishUnusedDisconnect": {
+          "params": [
+            {
+              "name": "id",
+              "type": "string"
+            },
+            {
+              "name": "revision",
+              "type": "number"
+            },
+            {
+              "name": "lifecycle",
+              "type": "#ConnectionAccountLifecycle"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              "#ConnectionAccount"
             ]
           }
         },
@@ -2150,6 +2196,11 @@
             {
               "name": "next",
               "type": "#AgentConnectionBindingInput"
+            },
+            {
+              "name": "expectedAccountRevision",
+              "optional": true,
+              "type": "number"
             }
           ],
           "returns": {
@@ -2445,6 +2496,34 @@
               "#ChickpeaCutoverPreflight"
             ]
           }
+        },
+        "configSaveManagedSelection": {
+          "params": [
+            {
+              "name": "account",
+              "type": "#ConnectionAccount"
+            },
+            {
+              "name": "expected",
+              "type": "#AgentConnectionBinding"
+            },
+            {
+              "name": "next",
+              "type": "#AgentConnectionBindingInput"
+            }
+          ],
+          "returns": {
+            "ref": "#StateRpcResult",
+            "args": [
+              {
+                "union": [
+                  "#AgentOwnedConnection",
+                  "null"
+                ]
+              }
+            ]
+          },
+          "fallback": true
         },
         "configSeedSlackPublicContext": {
           "params": [
@@ -4741,6 +4820,105 @@
         "\"operator\"",
         "\"system\"",
         "\"unknown\""
+      ]
+    },
+    "AdministrationChange": {
+      "union": [
+        {
+          "object": {
+            "action": {
+              "union": [
+                "\"cancel_install\"",
+                "\"disable\"",
+                "\"enable\"",
+                "\"request_install\""
+              ]
+            },
+            "kind": "\"sandbox\""
+          }
+        },
+        {
+          "object": {
+            "action": {
+              "union": [
+                "\"complete\"",
+                "\"resume\"",
+                "\"skip\""
+              ]
+            },
+            "kind": "\"onboarding\""
+          }
+        },
+        {
+          "object": {
+            "action": {
+              "union": [
+                {
+                  "object": {
+                    "channelId": "string",
+                    "kind": "\"channel\""
+                  }
+                },
+                {
+                  "object": {
+                    "key": "string",
+                    "kind": "\"remove_schedule\""
+                  }
+                },
+                {
+                  "object": {
+                    "kind": "\"dismiss\""
+                  }
+                },
+                {
+                  "object": {
+                    "kind": {
+                      "union": [
+                        "\"cancel\"",
+                        "\"recover\"",
+                        "\"start\""
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "agentId": "string",
+            "kind": "\"agent_setup\""
+          }
+        },
+        {
+          "object": {
+            "allowedHosts": {
+              "array": {
+                "union": [
+                  "\"files.pythonhosted.org\"",
+                  "\"pypi.org\"",
+                  "\"registry.npmjs.org\""
+                ]
+              }
+            },
+            "kind": "\"sandbox_limits\"",
+            "monthlySessionCap": "number"
+          }
+        },
+        {
+          "object": {
+            "connectionId": "string",
+            "kind": "\"disconnect_unused\""
+          }
+        },
+        {
+          "object": {
+            "kind": "\"slack_mode\"",
+            "mode": {
+              "union": [
+                "\"own_app\"",
+                "\"shared\""
+              ]
+            }
+          }
+        }
       ]
     },
     "AdmissionAgentWake": {
@@ -7641,6 +7819,7 @@
         "kind": "\"chickpea_handoff\"",
         "requestedAction": {
           "union": [
+            "\"admin_change\"",
             "\"archive_agent\"",
             "\"control_routine\"",
             "\"create_agent\"",
@@ -8648,6 +8827,7 @@
         "agentId": "string",
         "attemptId": "string",
         "capability": "string",
+        "checkOnly?": "true",
         "connectionAccountId": "string",
         "effectClass": "#ManagedEffectClass",
         "estimateCurrency": {
@@ -12986,8 +13166,15 @@
         "presentation?": "#ManagementPresentation",
         "receiptMetadata?": {
           "object": {
+            "modelPreferences?": {
+              "union": [
+                "\"openrouter\"",
+                "\"workers-ai\""
+              ]
+            },
             "skillAction?": "#SkillActionReceiptMetadata",
-            "skillImport?": "#SkillImportReceiptMetadata"
+            "skillImport?": "#SkillImportReceiptMetadata",
+            "slackRetryFailed?": "boolean"
           }
         },
         "status": {
@@ -13010,6 +13197,7 @@
               "itemId": "string",
               "operationKind": {
                 "union": [
+                  "\"admin_change\"",
                   "\"archive_agent\"",
                   "\"control_routine\"",
                   "\"create_agent\"",
@@ -13131,6 +13319,14 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "confirm": "string",
+                      "consequence": "string",
+                      "kind": "\"admin_change\"",
+                      "question": "string"
                     }
                   },
                   {
@@ -13245,6 +13441,7 @@
               "itemId": "string",
               "operationKind": {
                 "union": [
+                  "\"admin_change\"",
                   "\"archive_agent\"",
                   "\"control_routine\"",
                   "\"create_agent\"",
@@ -13366,6 +13563,14 @@
                       "agent?": "#ManagementAgentLabel",
                       "kind": "\"reassign_routine_agent\"",
                       "routine?": "string"
+                    }
+                  },
+                  {
+                    "object": {
+                      "confirm": "string",
+                      "consequence": "string",
+                      "kind": "\"admin_change\"",
+                      "question": "string"
                     }
                   },
                   {
@@ -13512,6 +13717,7 @@
     },
     "ManagementItemOutcome": {
       "object": {
+        "adminSummary?": "string",
         "changed?": {
           "array": "#ManagementObjectRef"
         },
@@ -13530,6 +13736,7 @@
         "links?": "#ManagementResultLinks",
         "operationKind": {
           "union": [
+            "\"admin_change\"",
             "\"archive_agent\"",
             "\"control_routine\"",
             "\"create_agent\"",
@@ -13636,6 +13843,7 @@
             "\"memory\"",
             "\"provider\"",
             "\"routine\"",
+            "\"settings\"",
             "\"workspace_model\""
           ]
         },
@@ -13913,6 +14121,17 @@
             "itemId": "string",
             "kind": "\"remove_website_login\"",
             "loginId": "string"
+          }
+        },
+        {
+          "object": {
+            "change": "#AdministrationChange",
+            "dependsOn?": {
+              "array": "string"
+            },
+            "itemId": "string",
+            "kind": "\"admin_change\"",
+            "version": "string"
           }
         },
         {
@@ -14328,6 +14547,17 @@
                 "itemId": "string",
                 "kind": "\"remove_website_login\"",
                 "loginId": "string"
+              }
+            },
+            {
+              "object": {
+                "change": "#AdministrationChange",
+                "dependsOn?": {
+                  "array": "string"
+                },
+                "itemId": "string",
+                "kind": "\"admin_change\"",
+                "version": "string"
               }
             },
             {
@@ -16768,12 +16998,26 @@
           "index": "string"
         },
         "nextStep?": "string",
+        "onPost?": {
+          "object": {
+            "button?": "string",
+            "card?": "string",
+            "form?": {
+              "object": {},
+              "index": "string"
+            },
+            "nextStep?": "string",
+            "option?": "string",
+            "post": "number"
+          }
+        },
         "option?": "string"
       }
     },
     "PracticeRan": {
       "object": {
         "agentVersion": "string",
+        "draftId?": "string",
         "effort?": "string",
         "memory": "boolean",
         "model": "string",
@@ -17409,6 +17653,7 @@
         "agentId": "string",
         "attemptId": "string",
         "capability": "string",
+        "checkOnly?": "true",
         "connectionAccountId": "string",
         "effectClass": "#ManagedEffectClass",
         "estimateCurrency": {
@@ -21307,6 +21552,12 @@
             "\"unknown\""
           ]
         },
+        "responseCut?": {
+          "union": [
+            "\"partial\"",
+            "\"saved\""
+          ]
+        },
         "service?": "string",
         "tool": "string",
         "wrote": {
@@ -22890,6 +23141,7 @@
         "event": "#SlackEvent",
         "eventId": "string",
         "eventTime": "number",
+        "externallyShared?": "boolean",
         "receivedAt": "number",
         "workspaceId": "string"
       }
@@ -24624,6 +24876,8 @@
           "array": "#SlackPublicContextImage"
         },
         "messageTs": "string",
+        "publicReply?": "true",
+        "replyToTs?": "string",
         "role": "#SlackPublicContextRole",
         "rootTs": "string",
         "text": "string",
@@ -24649,6 +24903,8 @@
           "array": "#SlackPublicContextImage"
         },
         "messageTs": "string",
+        "publicReply?": "true",
+        "replyToTs?": "string",
         "role": "#SlackPublicContextRole",
         "rootTs": "string",
         "text": "string",
@@ -26201,6 +26457,7 @@
             }
           }
         },
+        "comparisonDigest?": "string",
         "components?": {
           "array": {
             "object": {
@@ -26419,6 +26676,7 @@
                     }
                   }
                 },
+                "comparisonDigest?": "string",
                 "fixes?": {
                   "array": "#PracticeFix"
                 },
@@ -26562,6 +26820,7 @@
             "null"
           ]
         },
+        "idempotencyKey?": "string",
         "practiceId": {
           "union": [
             "null",
@@ -28859,6 +29118,7 @@
         "channelIds?": {
           "array": "string"
         },
+        "channelsOnly?": "true",
         "membershipId": "string",
         "rows": {
           "union": [

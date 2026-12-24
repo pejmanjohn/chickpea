@@ -2084,6 +2084,33 @@ export class CfConfigStore implements ConfigStore {
     );
   }
 
+  async beginUnusedDisconnect(id: string, revision: number): Promise<ConnectionAccount | undefined> {
+    return (await rpcVia(this.stub, 'configBeginUnusedDisconnect', (stub) =>
+      withStoreFallback<StateRpcResult<ConnectionAccount | null>>(
+        'configBeginUnusedDisconnect',
+        () => stub.configBeginUnusedDisconnect(id, revision),
+        async () => ({ ok: true, value: null }),
+      ))) ?? undefined;
+  }
+
+  async finishUnusedDisconnect(id: string, revision: number, lifecycle: ConnectionAccount['lifecycle']): Promise<ConnectionAccount> {
+    return rpcVia(this.stub, 'configFinishUnusedDisconnect', (stub) => stub.configFinishUnusedDisconnect(id, revision, lifecycle));
+  }
+
+  async saveManagedSelection(
+    account: ConnectionAccount, expected: AgentConnectionBinding, next: AgentConnectionBindingInput,
+  ): Promise<AgentOwnedConnection | undefined> {
+    return (await rpcVia(this.stub,
+      'configSaveManagedSelection',
+      (stub) => withStoreFallback<StateRpcResult<AgentOwnedConnection | null>>(
+        'configSaveManagedSelection',
+        () => stub.configSaveManagedSelection(account, expected, next),
+        // An older store cannot commit both limits atomically. Ask the caller to refresh.
+        async () => ({ ok: true, value: null }),
+      ),
+    )) ?? undefined;
+  }
+
   async applySignInGroup(change: SignInGroupChange): Promise<ConnectionAccount[]> {
     return rpcVia(this.stub,
       'configApplySignInGroup',
@@ -2130,10 +2157,11 @@ export class CfConfigStore implements ConfigStore {
   async putAgentConnectionBindingIfUnchanged(
     expected: AgentConnectionBinding,
     next: AgentConnectionBindingInput,
+    expectedAccountRevision?: number,
   ): Promise<AgentConnectionBinding | undefined> {
     return orUndefined(await rpcVia(this.stub,
       'configPutAgentConnectionBindingIfUnchanged',
-      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next),
+      (stub) => stub.configPutAgentConnectionBindingIfUnchanged(expected, next, expectedAccountRevision),
     ));
   }
 
