@@ -197,7 +197,7 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   const tools = new Map<string, string>();
   const reads = bindings.map(({ name, alias }) => {
     const tool = mounted.find((item) => item.name === name);
-    if (!tool || !alias || alias.startsWith('!') || tools.has(alias)) throw new Error('Unavailable Slack tool.');
+    if (!tool || !alias || tools.has(alias)) throw new Error('Unavailable Slack tool.');
     tools.set(alias, name);
     return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
   });
@@ -772,11 +772,7 @@ export class SlackHarnessTurn {
         session.answer = event.text;
         return event;
       }
-      // A cut-off declaration can continue only through the unmounted
-      // placeholder. An actual tool still cannot follow a declared answer.
-      const continuation = event.kind === 'read' && event.name === '!' + REJECTED_TOOL && session.link.job.harness === 'claude-code';
-      if ((latest && (!host || answerOnly) && !continuation) ||
-          (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
+      if ((latest && (!host || answerOnly)) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
         throw new Error('Slack worker ended or lost its place.');
       }
       if (event.kind === 'model') {
@@ -790,15 +786,14 @@ export class SlackHarnessTurn {
           ...(followUp ? { followUp: followUp.text } : {}) };
         continue;
       }
-      const bound = session.bindings.tools.get(event.name);
-      const name = bound ?? REJECTED_TOOL;
+      const placeholder = event.name === REJECTED_TOOL;
+      const name = placeholder ? REJECTED_TOOL : session.bindings.tools.get(event.name);
       const { seq, args } = event;
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
-      // Only more unbound calls can follow a rejection without an intervening model request.
-      if ((!permitted && !(afterTool && rejected && !bound)) || this.calls.has(callId) ||
-          (!bound && (summary || !/^!?[\w-]{1,128}$/.test(event.name) ||
-            getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL))) || bound === REJECTED_TOOL) {
+      // Only another rejection in the same batch can share the previous permit.
+      if (!name || (!permitted && !(afterTool && rejected && placeholder)) || this.calls.has(callId) ||
+          (name === REJECTED_TOOL && (summary || getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL)))) {
         throw new Error('Unexpected Slack tool.');
       }
       await this.authorize(session, signal, 'read');

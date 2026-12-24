@@ -13,6 +13,7 @@ import {
   packageRegistrySandboxOutbound, SANDBOX_BLOCKED_STATUS, type SandboxEgressStub,
 } from '../src/sandbox/egress-outbound.ts';
 import { MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker.ts';
+import type { UsageReport } from '../src/sandbox/native/engine-policy.ts';
 import type { EngineTrace } from '../src/sandbox/native/engine-timing.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
 import {
@@ -874,6 +875,20 @@ test('the scanner classifies the last Claude message without reporting tool name
     assert.deepEqual(reports.at(-1), { responseId: 'msg', state: 'final',
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ending: { stop, blocks: ['thinking', 'text', 'tool', 'unknown_tool'] } });
+  }
+});
+
+test('an empty text block stays blank until the first visible delta', async () => {
+  for (const text of ['', 'partial']) {
+    const reports: UsageReport[] = [];
+    const events = [
+      { type: 'message_start', message: { id: 'msg' } },
+      { type: 'content_block_start', content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+      { type: 'message_delta', delta: { stop_reason: 'max_tokens' } },
+    ];
+    await new Response(new Response(sse(events)).body!.pipeThrough(usageScanner(async r => { reports.push(r); }))).text();
+    assert.deepEqual(reports.at(-1)?.ending, { stop: 'max_tokens', blocks: text ? ['text'] : [] });
   }
 });
 

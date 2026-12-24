@@ -110,9 +110,9 @@ createInterface({ input: process.stdin }).on('line', async line => {
     }
     switch (mode) {
       case 'slack-rejected': {
-        notify('rawResponseItem/completed', { item: { type: 'function_call', call_id: 'call_missing', name: 'missing', arguments: '{"n":1}' } });
+        notify('rawResponseItem/completed', { item: { type: 'function_call', call_id: 'call_missing', name: 'missing.tool', arguments: '{"n":1}' } });
         notify('rawResponse/completed', { usage });
-        notify('rawResponseItem/completed', { item: { type: 'function_call_output', call_id: 'call_missing', output: 'unsupported call: missing' } });
+        notify('rawResponseItem/completed', { item: { type: 'function_call_output', call_id: 'call_missing', output: 'unsupported call: missing.tool' } });
         reportUsage();
         await model();
         return finish();

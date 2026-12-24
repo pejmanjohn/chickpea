@@ -152,7 +152,7 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
         await send({ kind: 'permit', seq: seq++ });
       };
       if (mode !== 'mixed') {
-        assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'Read', args: { path: 'a' }, callId: 'call_first' });
+        assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_first' });
         if (mode === 'stop') {
           assert.deepEqual(await send({ kind: 'stop' }), { kind: 'stopped' });
           assert.deepEqual(await send({ kind: 'poll' }), { kind: 'stopped' });
@@ -160,7 +160,7 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
         }
         await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
         if (mode === 'two') {
-          assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'bash', args: { path: 'a' }, callId: 'call_second' });
+          assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_second' });
           await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
         }
         await permit();
@@ -178,20 +178,18 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
   });
 }
 
-for (const reason of ['repeat', 'terminal', 'cuts']) {
-  test('Claude SDK bounds incomplete replies - ' + reason, async () => {
+for (const reason of ['repeat', 'terminal']) {
+  test('Claude SDK stops after a blank with no usable follow-up - ' + reason, async () => {
     using fake = fakeLaunch('ending-' + reason);
     const { start, send, until } = coordinator(fake.launch);
     try {
       await start();
       await send({ kind: 'permit', seq: 1 });
-      for (let seq = 2; seq <= (reason === 'cuts' ? 6 : 2); seq += 2) {
-        const call = await until('read');
-        assert.ok(call.kind === 'read' && call.name === '!cp_rejected_tool' && call.seq === seq);
-        await send({ kind: 'result', seq, error: true, output: 'Unavailable' });
-        assert.deepEqual(await until('model'), { kind: 'model', seq: seq + 1 });
-        await send({ kind: 'permit', seq: seq + 1 });
-      }
+      const call = await until('read');
+      assert.ok(call.kind === 'read' && call.name === 'cp_rejected_tool' && call.seq === 2);
+      await send({ kind: 'result', seq: 2, error: true, output: 'Unavailable' });
+      assert.deepEqual(await until('model'), { kind: 'model', seq: 3 });
+      await send({ kind: 'permit', seq: 3 });
       await until('stopped');
     } finally {
       await send({ kind: 'stop' });

@@ -318,21 +318,17 @@ async function respond() {
     const emit = (type, fields) => print({ type: 'stream_event', session_id: session, parent_tool_use_id: null, event: { type, ...fields } });
     if (!streamed) emit('message_start');
     if (reason === 'thinking') emit('content_block_start', { content_block: { type: 'thinking' } });
-    if (reason === 'max_tokens' && !streamed) delta('Partial');
     const stop_reason = reason === 'max_tokens' || reason === 'refusal' ? reason : 'end_turn';
     emit('message_delta', { delta: { stop_reason } });
     emit('message_stop');
   }
 
-  if (mode === 'host-cut' || mode === 'declared-cut') {
-    if (mode === 'declared-cut') {
-      await modelRequest();
-      await singleCall(use('stream_answer', {}));
-    }
+  if (mode === 'host-cut') {
     await modelRequest(true);
     ending('max_tokens', true);
     await modelRequest();
-    return answer('Completed.');
+    // The CLI continues mid-answer and reports only the continuation.
+    return answer('remaining words.');
   }
   if (mode === 'host' || mode === 'host-tool' || mode === 'host-activate') {
     const early = await modelRequest(true);
@@ -346,12 +342,8 @@ async function respond() {
   await modelRequest();
   if (mode.startsWith('ending-')) {
     const reason = mode.slice(7);
-    if (reason === 'cuts') {
-      for (let i = 0; i < 4; i++) ending('max_tokens');
-      return answer('');
-    }
     ending(reason);
-    if (reason === 'repeat') ending('empty');
+    if (reason === 'repeat') ending('max_tokens');
     if (reason !== 'terminal' && reason !== 'repeat') await modelRequest();
     return answer(reason === 'terminal' || reason === 'repeat' ? '' : 'Done');
   }
@@ -362,7 +354,7 @@ async function respond() {
       await singleCall(lookup);
       await batch(missing, { tool_name: lookup.name, tool_input: lookup.input, tool_use_id: lookup.id });
     } else {
-      if (mode === 'reject-two') await batch(missing, { ...missing, tool_name: 'bash', tool_use_id: 'call_second' });
+      if (mode === 'reject-two') await batch(missing, { ...missing, tool_name: 'missing.odd tool', tool_use_id: 'call_second' });
       else await batch(missing);
       if (mode === 'reject-recover') await singleCall(lookup);
     }

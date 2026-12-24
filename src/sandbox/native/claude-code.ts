@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
-import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
+import { isBlankReply } from './engine-ending.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
 import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-spec.ts';
@@ -159,7 +159,7 @@ function processFor(launch: DriverLaunch) {
           if (!released || !current?.rejectedTool) throw new Error('Unexpected tool batch.');
           for (const call of input.tool_calls) {
             live();
-            await current.rejectedTool(call.tool_name, call.tool_input, call.tool_use_id);
+            await current.rejectedTool(call.tool_use_id);
           }
           await beforeResult!();
           return {};
@@ -504,9 +504,9 @@ function processFor(launch: DriverLaunch) {
 
   async function readResult(query: Query, turn: DriverTurn, permit: () => Promise<void>) {
     const first = timing.start('cli', 'first_answer');
-    let text = false, tool = false;
+    let hasContent = false;
     let stopReason: string | null = null;
-    let previousBlank = false, continuations = 0;
+    let previousBlank = false;
     for (;;) {
       const { value: message, done } = await query.next();
       if (done || stopping) throw new Error('Claude Code stopped.');
@@ -534,28 +534,24 @@ function processFor(launch: DriverLaunch) {
         removeHistory();
         const event = message.event;
         if (event.type === 'message_start') {
-          text = tool = false;
+          hasContent = false;
           stopReason = null;
         } else if (event.type === 'content_block_start') {
-          if (event.content_block.type === 'tool_use') tool = true;
-          if (event.content_block.type === 'text' && event.content_block.text) text = true;
+          const block = event.content_block;
+          if (block.type === 'tool_use' || block.type === 'text' && block.text) hasContent = true;
         } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-          if (event.delta.text) { text = true; first(); }
+          if (event.delta.text) { hasContent = true; first(); }
           turn.onAnswerDelta?.(event.delta.text);
         } else if (event.type === 'message_delta') {
           stopReason = event.delta.stop_reason;
         } else if (event.type === 'message_stop') {
-          // Tool batches already own their permit, even when cut short. The
-          // pin retries a blank once and a truncated answer up to three times.
-          const blank = stopReason === 'end_turn' && !text && !tool;
-          const cut = stopReason === 'max_tokens' && !tool;
-          if (blank || cut) {
-            if (!turn.rejectedTool || (blank && previousBlank) || ++continuations > 3) {
-              throw new Error('Claude Code reply incomplete.');
-            }
-            await turn.rejectedTool(REJECTED_TOOL, {}, randomUUID());
+          // The CLI returns only the last result, so never continue visible text.
+          const blank = isBlankReply(stopReason, hasContent);
+          if (blank) {
+            if (previousBlank || !turn.rejectedTool) throw new Error('Claude Code reply incomplete.');
+            await turn.rejectedTool(randomUUID());
             await permit();
-          } else continuations = 0;
+          }
           previousBlank = blank;
         }
       }

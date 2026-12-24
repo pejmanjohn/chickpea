@@ -307,7 +307,7 @@ export function usageScanner(
   async function readLine(bytes: Uint8Array) {
     const line = decoder.decode(bytes);
     if (!line.startsWith('data:') ||
-      (!/"(?:message_(?:start|delta)|content_block_start)"/.test(line) && !(onText && line.includes('"content_block_delta"')))) return;
+      (!/"(?:message_(?:start|delta)|content_block_start)"/.test(line) && (blocks.has('text') || !line.includes('"content_block_delta"')))) return;
     let event: unknown;
     try {
       event = JSON.parse(line.slice('data:'.length));
@@ -315,9 +315,10 @@ export function usageScanner(
       return;
     }
     if (!isRecord(event)) return;
-    if (onText && event.type === 'content_block_delta' && isRecord(event.delta) &&
+    if (event.type === 'content_block_delta' && isRecord(event.delta) &&
         event.delta.type === 'text_delta' && typeof event.delta.text === 'string' && event.delta.text) {
-      onText();
+      blocks.add('text');
+      onText?.();
       onText = undefined;
     }
     if (event.type === 'message_start' && isRecord(event.message) && typeof event.message.id === 'string') {
@@ -330,7 +331,7 @@ export function usageScanner(
     } else if (event.type === 'content_block_start' && message && isRecord(event.content_block)) {
       const { type, name } = event.content_block;
       if (type === 'thinking' || type === 'redacted_thinking') blocks.add('thinking');
-      if (type === 'text') blocks.add('text');
+      if (type === 'text' && event.content_block.text) blocks.add('text');
       if (type === 'tool_use') blocks.add(typeof name === 'string' && tools?.has(name) ? 'tool' : 'unknown_tool');
     } else if (event.type === 'message_delta' && message) {
       message = { ...message, usage: usageFrom(event.usage, message.usage) };

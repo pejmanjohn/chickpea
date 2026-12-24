@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { prepareExecution } from '../src/sandbox/native/daemon.ts';
 import type { EngineEgressCall, EngineEgressResult } from '../src/sandbox/native/engine-contract.ts';
@@ -90,6 +91,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual([reply.status, sent, f.grant()?.spent], [200, [1], 1]);
     assert.equal(f.grant()?.report?.state, 'final');
     assert.deepEqual(operations.filter(op => op !== 'report'), ['check', 'spend', 'spend']);
+    const unexpected = f.rawEgress({ op: 'check', placeholder }, false);
+    assert.notEqual(await Promise.race([unexpected, setImmediate('held')]), 'held');
     assert.equal((await send()).status, 520);
     assert.deepEqual(sent, [1]);
   });
@@ -238,7 +241,9 @@ for (const engine of ['claude-code', 'codex'] as const) {
         return Response.json({ models: [{ slug: binding.model }] });
       }
       sent.push(f.grant()!.spent);
-      return new Response(isCodex ? sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
+      const rejected = isCodex && mode && sent.length === 1
+        ? sse({ type: 'response.output_item.done', item: { type: 'function_call', name: 'missing.tool' } }) : '';
+      return new Response(isCodex ? rejected + sse({ type: 'response.completed', response: { id: 'resp', status: 'completed',
         usage: { input_tokens: 12, input_tokens_details: { cached_tokens: 2 }, output_tokens: 3, total_tokens: 15 } } }) :
         sse({ type: 'message_start', message: { id: 'msg', usage: { input_tokens: 10, cache_read_input_tokens: 2 } } }) +
         sse({ type: 'message_delta', delta: { stop_reason: mode === 'refusal' ? 'refusal' : 'end_turn' }, usage: { output_tokens: 3 } }));
@@ -266,8 +271,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const response = await send(isCodex && retryState ? new Request(endpoint, {
         method: 'POST', headers: { ...headers, authorization: 'Bearer ' + placeholder },
         body: JSON.stringify({ ...body, input: [body.input[0],
-          { ...body.input[1], call_id: 'call_missing', name: 'missing' },
-          { ...body.input[2], call_id: 'call_missing', output: 'unsupported call: missing' }] }),
+          { ...body.input[1], call_id: 'call_missing', name: 'missing.tool' },
+          { ...body.input[2], call_id: 'call_missing', output: 'unsupported call: missing.tool' }] }),
       }) : model(placeholder));
       if (retryState) status.resolve(response.status);
       res.writeHead(response.status).end(await response.text());
@@ -310,13 +315,13 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.equal(host.takeReport()?.ending?.stop, 'refusal');
       return;
     }
-    assert.ok(tool.kind === 'read' && tool.name === (mode ? isCodex ? '!missing' : '!cp_rejected_tool' : 'echo'));
+    assert.ok(tool.kind === 'read' && tool.name === (mode ? 'cp_rejected_tool' : 'echo'));
     if (mode) {
       const timer = setTimeout(() => retry.reject(new Error('Missing continuation request.')), 5000);
       try { await retry.promise; } finally { clearTimeout(timer); }
       assert.equal(f.grant()!.permittedSeq, 1);
       if (isCodex) assert.equal(tool.callId, 'call_missing');
-      assert.deepEqual(tool.args, isCodex ? { n: 1 } : {});
+      assert.deepEqual(tool.args, {});
       if (mode === 'stop') {
         await link.exchange({ job: link.job, command: { kind: 'stop' } });
         assert.equal(await status.promise, 520);

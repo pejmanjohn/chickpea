@@ -224,7 +224,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   let modelSteps = 0;
   let echoBytes = 0;
   let batchContinuation = false;
-  let rejected: { name: string; callId: string; args: unknown }[] = [];
+  let rejected: string[] = [];
 
   function live() {
     if (stopping || !running || !child.pid || child.exitCode !== null || child.signalCode !== null) {
@@ -433,10 +433,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       const item = object(p.item, 'item');
       if (item.type === 'function_call' && !reads.some(read => read.name === item.name)) {
         const callId = id(item.call_id, 'call_id');
-        check(typeof item.name === 'string' && /^[\w-]{1,128}$/.test(item.name) &&
-          typeof item.arguments === 'string' && !calls.has(callId), 'tool');
+        check(typeof item.name === 'string' && !calls.has(callId), 'tool');
         calls.add(callId);
-        rejected.push({ name: item.name, callId, args: JSON.parse(item.arguments) });
+        rejected.push(callId);
       }
       return;
     }
@@ -453,9 +452,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       rejected = [];
       if (!batchContinuation && batch.length) {
         serial = serial.then(async () => {
-          for (const call of batch) {
+          for (const callId of batch) {
             live();
-            await turn!.rejectedTool!(call.name, call.args, call.callId);
+            await turn!.rejectedTool!(callId);
           }
           await permit();
         }).catch(fail);

@@ -218,10 +218,10 @@ export async function engineSandboxStandIn(enabled: () => boolean, installationI
         usage: { input: 1_000 + request, output: cut ? 0 : 20 + request, cacheRead: 300, cacheWrite: 40 },
       };
       const first = seen.script?.calls[0];
-      const reason = seen.mode === 'host-cut' || seen.mode === 'declared-cut' ? 'max_tokens' : first?.name === '$ENDING' ? first.args.reason : undefined;
-      if (seq === (seen.mode === 'declared-cut' ? 3 : 1) && reason) report.ending = {
+      const reason = seen.mode === 'host-cut' ? 'max_tokens' : first?.name === '$ENDING' ? first.args.reason : undefined;
+      if (seq === 1 && reason) report.ending = {
         stop: reason === 'max_tokens' ? reason : 'end_turn',
-        blocks: reason === 'thinking' ? ['thinking'] : reason === 'max_tokens' ? ['text'] : [],
+        blocks: reason === 'thinking' ? ['thinking'] : seen.mode === 'host-cut' ? ['text'] : [],
       };
       if (seen.limit) Object.assign(report, { state: 'unknown', responseId: '',
         refusal: { v: 1, kind: 'plan_limit' }, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });

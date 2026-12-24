@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 
 import { normalizeContext, type AssistantMessage, type Message } from '@earendil-works/pi-ai';
@@ -340,19 +341,32 @@ test('a plan refusal reaches the occurrence even when the CLI failed and its usa
   assert.doesNotMatch(JSON.stringify(message), /plan_limit|CLI exited/);
 });
 
+// Read the actual throw sites, independently of the logger's exact-message map.
+const thrown = ['agents/slack-harness', 'agents/slack-harness-stream', 'agents/native-engine-provider', 'sandbox/native/engine-host']
+  .flatMap(file => [...readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8')
+    .matchAll(/throw new Error\(['"]([^'"]+)['"]\)/g)].map(match => match[1]!));
+function failure(fragment: string) {
+  const matches = new Set(thrown.filter(message => message.includes(fragment)));
+  assert.equal(matches.size, 1, fragment);
+  return new Error([...matches][0]);
+}
+
 test('a failed engine step reports one closed reason and only the opaque turn reference', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
   const job = 'unlogged-input';
-  for (const [detail, reason] of [
-    ['Slack worker ended or lost its place.', 'worker'], ['Unexpected Slack tool.', 'tool'],
-    ['Unexpected second Slack model request.', 'second_request'], ['Slack worker expired.', 'expired'],
-    ['Slack turn access ended.', 'access'], ['Missing or mismatched Slack tool result.', 'result'],
-    ['Unexpected Slack answer.', 'answer'], ['Unexpected Slack answer prefix.', 'prefix'],
-    ['Unexpected Slack follow-up receipt.', 'receipt'], ['Slack worker cleanup unconfirmed.', 'cleanup'],
-    ['Missing Slack usage report.', 'usage'], ['link', 'link'], ['untrusted error with content', 'other'],
+  for (const [error, reason] of [
+    [failure('lost its place'), 'worker'], [failure('Unexpected Slack tool'), 'tool'],
+    [failure('second Slack model'), 'second_request'], [failure('worker expired'), 'expired'],
+    [failure('turn access ended'), 'access'], [failure('mismatched Slack tool'), 'result'],
+    [failure('Unexpected Slack answer.'), 'answer'], [failure('answer prefix'), 'prefix'],
+    [failure('follow-up receipt'), 'receipt'], [failure('cleanup unconfirmed'), 'cleanup'],
+    [failure('revocation unconfirmed'), 'cleanup'], [failure('usage unavailable'), 'usage'],
+    [failure('Missing Slack usage'), 'usage'], [failure('Unreported model'), 'usage'],
+    [failure('Changed Slack answer'), 'answer'], [failure('Invalid Slack tool'), 'tool'],
+    [new EngineLinkRefused('lost'), 'link'], [new Error('untrusted error with content'), 'other'],
   ] as const) {
     warn.mock.resetCalls();
-    const { turn } = engineTurn(async () => { throw detail === 'link' ? new EngineLinkRefused('lost') : new Error(detail); });
+    const { turn } = engineTurn(async () => { throw error; });
     assert.equal((await request('reply', { ...turn, failureJobId: () => job })).message.stopReason, 'error');
     assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{
       event: 'chickpea.native_engine.step_failed', reason, turnRef: opaqueTurnRef(job), stopReason: 'none', blocks: 'none',
@@ -391,7 +405,7 @@ test('a CLI that exits before its follow-up keeps the last ending without chargi
   const job = 'input';
   let first = true;
   const { turn } = engineTurn(async () => {
-    if (!first) throw new Error('Slack worker ended or lost its place.');
+    if (!first) throw failure('lost its place');
     first = false;
     return { kind: 'tool', name: 'cp_rejected_tool', args: {}, callId: 'retry' };
   }, { ...finalReport, ending: { stop: 'end_turn', blocks: ['thinking'] } });

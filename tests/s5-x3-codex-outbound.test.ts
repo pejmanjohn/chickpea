@@ -130,7 +130,7 @@ const completed = (counts: object, text = '') => JSON.stringify({
   type: 'response.completed', response: { id: 'resp_1', status: 'completed', usage: counts, text },
 });
 const final = { ending: { stop: 'end_turn', blocks: [] }, state: 'final', responseId: 'resp_1', usage: { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 } };
-async function scan(data: string, width = 7, onText?: () => void) {
+async function scan(data: string, width = 7, onText?: () => void, tools?: ReadonlySet<string>) {
   const reports: CodexUsage[] = [];
   const bytes = new TextEncoder().encode(data);
   const stream = new ReadableStream<Uint8Array>({
@@ -139,7 +139,7 @@ async function scan(data: string, width = 7, onText?: () => void) {
       controller.close();
     },
   });
-  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }, undefined, onText));
+  const passed = stream.pipeThrough(codexUsageScanner(async report => { reports.push(report); }, undefined, onText, tools));
   assert.equal(await new Response(passed).text(), data);
   return reports;
 }
@@ -610,12 +610,12 @@ test('a legacy or stripped Codex grant reply cannot trigger an operator read', a
   }
 });
 
-test('a held Codex POST must end in the matching local rejection', async () => {
-  const check = (id: string, output: string) => decideCodexEgress(new Request(endpoint, {
-    method: 'POST', headers, body: JSON.stringify({ ...body, input: [message,
-      { ...body.input[1], name: 'missing' }, { ...body.input[2], output }] }),
-  }), { ...binding, rejectedCallId: id });
-  assert.equal((await check('call_1', 'unsupported call: missing')).kind, 'responses');
-  assert.equal((await check('call_2', 'unsupported call: missing')).kind, 'deny');
-  assert.equal((await check('call_1', 'ok')).kind, 'deny');
+test('Codex classifies completed calls against the checked catalog without recording names', async () => {
+  const checked = await decide();
+  assert.equal(checked.kind, 'responses');
+  const data = ['echo', 'missing.tool'].map(name => 'data: ' + JSON.stringify({
+    type: 'response.output_item.done', item: { type: 'function_call', name },
+  }) + '\n\n').join('') + 'data: ' + completed(usage) + '\n\n';
+  assert.deepEqual(await scan(data, 3, undefined, checked.tools),
+    [{ ...final, ending: { stop: 'end_turn', blocks: ['tool', 'unknown_tool'] } }]);
 });
