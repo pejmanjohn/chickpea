@@ -52,7 +52,11 @@ const PRESENTATION_FAILURES: Record<string, string> = {
 };
 
 /** The durable read carries a serialized cause, even if live observations were lost. */
-export function settlementFailureFacts(error: unknown, model = false): Record<string, unknown>[] {
+export function settlementFailureFacts(
+  error: unknown,
+  model = false,
+  inspect?: (value: Record<string, unknown>, reason: unknown) => void,
+): Record<string, unknown>[] {
   const facts: Record<string, unknown>[] = [];
   const seen = new Set<unknown>();
   for (let current = error; current && typeof current === 'object' &&
@@ -62,6 +66,7 @@ export function settlementFailureFacts(error: unknown, model = false): Record<st
     const type = typeof value.type === 'string' ? value.type : value.name;
     const meta = value.meta && typeof value.meta === 'object'
       ? value.meta as Record<string, unknown> : undefined;
+    inspect?.(value, meta?.reason);
     facts.push({
       kind: knownErrorKind(type) ? type : 'unknown',
       ...(model ? modelErrorFacts(value, meta) : {}),
@@ -70,6 +75,7 @@ export function settlementFailureFacts(error: unknown, model = false): Record<st
       ...(typeof value.message === 'string' && Object.hasOwn(PRESENTATION_FAILURES, value.message)
         ? { presentationFailureKind: PRESENTATION_FAILURES[value.message] } : {}),
       ...platformResetFacts(value.message),
+      ...platformResetFacts(meta?.reason),
       // A fixed-vocabulary code such as work_execution_conflict, never prose.
       ...(value.name === 'WorkStateError' && typeof value.code === 'string' &&
           WORK_STATE_CODE.test(value.code)
@@ -238,13 +244,11 @@ export function knownPlatformReset(value: unknown): value is string {
   return PLATFORM_RESETS.some(([, reset]) => reset === value);
 }
 
-/** Structured SDK errors and the fixed native engine markers retained by Flue. */
+/** Structured SDK errors retained by Flue. */
 function modelErrorFacts(value: Record<string, unknown>, meta?: Record<string, unknown>) {
   const status = meta?.status ?? value.status;
   const code = value.code ?? value.name;
   const reason = meta?.reason ?? value.message;
-  if (reason === 'Slack worker failed.' || reason === 'Agent turn failed: Slack worker failed.' ||
-      value.type === 'routine_engine_close') return { engineStepFailed: true };
   const context = code === 'context_length_exceeded' || reason === '(request_too_large)';
   if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
     return { providerFailureKind: 'http', providerHttpStatus: status,
@@ -277,7 +281,8 @@ export function closedProviderFacts(facts: Record<string, unknown>) {
   const code = word(facts.providerErrorCode);
   return {
     ...(typeof facts.providerFailureKind === 'string' && PROVIDER_KINDS.has(facts.providerFailureKind) ? { providerFailureKind: facts.providerFailureKind } : {}),
-    ...(typeof facts.providerHttpStatus === 'number' ? { providerHttpStatus: facts.providerHttpStatus } : {}),
+    ...(typeof facts.providerHttpStatus === 'number' && Number.isInteger(facts.providerHttpStatus) &&
+      facts.providerHttpStatus >= 100 && facts.providerHttpStatus <= 599 ? { providerHttpStatus: facts.providerHttpStatus } : {}),
     ...(type ? { providerErrorType: type } : {}),
     ...(code ? { providerErrorCode: code } : {}),
   };

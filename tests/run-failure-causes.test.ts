@@ -5,6 +5,9 @@ import { AgentRunError, type AgentInstanceHandle } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
+import { prompt } from '../src/observability/prompt.ts';
+import { providerSetupRequired } from '../src/config/installation-model-access.ts';
+import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable, SUBSCRIPTION_BUSY_MARKER } from '../src/slack/agent-failure.ts';
 import { InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, CreditsExhaustedError, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import type { RunFailureCause, RunStage } from '../src/observability/run-failure.ts';
@@ -39,13 +42,13 @@ const INJECT = {
   context_too_long: { stage: 'model', reason: '400 {"error":{"code":"context_length_exceeded"}}',
     detail: { providerHttpStatus: 400, providerErrorCode: 'context_length_exceeded' } },
   deadline_exceeded: { stage: 'prepare' },
-  access_denied: { stage: 'authorization' },
+  access_denied: { stage: 'prepare' },
   credential_unavailable: { stage: 'prepare' },
   result_invalid: { stage: 'result' },
-  uncertain_write: { stage: 'tool' },
-  out_of_usage: { stage: 'admission' },
-  installation_not_admitted: { stage: 'admission' },
-  keyring_unavailable: { stage: 'prepare' },
+  uncertain_write: { stage: 'model' },
+  out_of_usage: { stage: 'model' },
+  installation_not_admitted: { stage: 'model' },
+  keyring_unavailable: { stage: 'model' },
   engine_stopped: { stage: 'model' },
   engine_step_failed: { stage: 'model', reason: 'Slack worker failed.' },
   event_not_kept: { stage: 'admission' },
@@ -53,12 +56,32 @@ const INJECT = {
   schedule_skipped: { stage: 'admission', detail: { skipReason: 'overlap' } },
   delivery_failed: { stage: 'delivery', detail: { slackErrorCode: 'not_in_channel' } },
   unknown: { stage: 'model', detail: { swallowedAt: 'flue_internal_error' } },
-} satisfies Record<RunFailureCause, Injection>;
+} satisfies Record<string, Injection>;
+
+type Injected = keyof typeof INJECT;
+const markers = {
+  engine_step_failed: 'Slack worker failed.', engine_stopped: 'Slack turn stopped.',
+  installation_not_admitted: new InstallationNotAdmittedError().message,
+  web_access_unavailable: WebAccessUnavailable.marker, monthly_hours: monthlyHoursMarker(503),
+  subscription_busy: SUBSCRIPTION_BUSY_MARKER, engine_plan_limit: SubscriptionPlanLimit.marker,
+  context_too_long: '(request_too_large)',
+} as const;
+const kinds = ['tool_input_validation', 'tool_output_validation', 'submission_timeout',
+  'submission_interrupted', 'submission_retry_exhausted'] as const;
+// Refusals are exercised through the report exchange in routine-engine-limits.
+type Covered = Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
+  | 'cancelled' | 'superseded' | `engine_${import('../src/routines/engine-report.ts').OccurrenceRefusal}`;
+type AllCovered<T extends never> = T;
+export type MissingCause = AllCovered<Exclude<RunFailureCause, Covered>>;
 
 function capture(t: TestContext) {
   const calls: unknown[][] = [];
   for (const level of ['info', 'error', 'warn', 'log', 'debug'] as const) {
-    t.mock.method(console, level, (...args: unknown[]) => { calls.push(args); });
+    t.mock.method(console, level, (...args: unknown[]) => {
+      const [record] = args;
+      if (record && typeof record === 'object') calls.push([{ ...record, level }, ...args.slice(1)]);
+      else calls.push(args);
+    });
   }
   return (event: string) => {
     assert.ok(!inspect(calls, { depth: null, maxStringLength: null }).includes(canary), 'private input in console');
@@ -66,7 +89,7 @@ function capture(t: TestContext) {
   };
 }
 
-async function occurrence(t: TestContext, cause: RunFailureCause) {
+async function occurrence(t: TestContext, cause: Injected) {
   if (cause === 'engine_step_failed' || cause === 'engine_stopped') {
     const { subject, routines, payer, agent, control, stores, state } = await fixture(t);
     if (cause === 'engine_stopped') {
@@ -94,14 +117,14 @@ async function occurrence(t: TestContext, cause: RunFailureCause) {
   return { store, occurrenceId: run.id, attempt };
 }
 
-function observeStep(reason: string, submissionId: string) {
+function observeStep(reason: string, submissionId: string, name = canary) {
   const steps = new ModelStepMarks();
   const base = { turnId: 'step', submissionId, purpose: 'agent' };
-  const input = { systemPrompt: canary, messages: [
-    { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: canary, arguments: { key: canary } }] },
-    { role: 'toolResult', toolCallId: 'call', toolName: canary, content: [{ type: 'text', text: canary }] },
+  const input = { systemPrompt: canary, tools: [{ name: 'slack_read' }], messages: [
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name, arguments: { key: canary } }] },
+    { role: 'toolResult', toolCallId: 'call', toolName: name, content: [{ type: 'text', text: canary }] },
   ] };
-  steps.observe({ ...base, type: 'turn_request', request: { input } } as never);
+  steps.observe({ ...base, type: 'turn_request', request: { input } } as never, undefined, CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME);
   steps.observe({ ...base, type: 'turn', isError: true, durationMs: 12,
     request: { providerId: 'anthropic', requestedModel: 'claude-sonnet-4-6' },
     response: { finishReason: 'error', error: { message: reason } },
@@ -109,8 +132,9 @@ function observeStep(reason: string, submissionId: string) {
   steps.observe({ type: 'compaction', submissionId, isError: false, durationMs: 5 } as never);
 }
 
-function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: RunFailureCause,
-  read?: AgentInstanceHandle['read']) {
+function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: Injected,
+  read?: AgentInstanceHandle['read'], options: { prepare?: Error; revoke?: boolean; dispatch?: Error } = {}) {
+  let accesses = 0;
   const { engine } = input;
   const client = { chat: { async postMessage() {
     if (cause === 'delivery_failed') throw { data: { ok: false, error: 'not_in_channel' } };
@@ -120,6 +144,8 @@ function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: RunFailur
     now: () => engine ? START + 5 : now + (cause === 'deadline_exceeded' ? 60_001 : 10),
     usageRecordingEnabled: false, codingWorkspaceConfigured: async () => false, resolveCredential: async () => null,
     resolveAccess: async (_, routine) => {
+      if (options.prepare) throw options.prepare;
+      if (options.revoke && accesses++ > 0) throw new RoutineRuntimeError('access_denied', 'Unavailable.');
       if (cause === 'access_denied' || cause === 'credential_unavailable') throw new RoutineRuntimeError(cause, 'Unavailable.');
       const agent = engine?.agent ?? { id: 'agent_test', kind: 'user' as const, revision: 1, name: 'Test', instructions: 'Read.',
         enabled: true, model, skills: [], mcpServers: [], apiConnections: [], repositories: [] };
@@ -137,7 +163,10 @@ function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: RunFailur
         source: 'app_mention', contextMode: 'channel_history' },
     }),
     handle: { id: 'routineagent_test', async abort() {},
-      async dispatch() { return { submissionId, acceptedAt: new Date(now).toISOString(), uid: 'uid_test' }; },
+      async dispatch() {
+        if (options.dispatch) throw options.dispatch;
+        return { submissionId, acceptedAt: new Date(now).toISOString(), uid: 'uid_test' };
+      },
       read: read ?? (async (receipt, options) => {
         const submissionId = typeof receipt === 'string' ? receipt : receipt.submissionId;
         if (cause === 'result_invalid' || cause === 'delivery_failed') return { submissionId, uid: 'uid_test', text: '',
@@ -160,7 +189,7 @@ function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: RunFailur
   });
 }
 
-for (const cause of Object.keys(INJECT) as RunFailureCause[]) test('run.failed records ' + cause + ' once', async t => {
+for (const cause of Object.keys(INJECT) as Injected[]) test('run.failed records ' + cause + ' once', async t => {
   const logs = capture(t);
   const { stage, detail, reason }: Injection = INJECT[cause];
   if (cause === 'out_of_usage') {
@@ -185,6 +214,7 @@ for (const cause of Object.keys(INJECT) as RunFailureCause[]) test('run.failed r
   const line = lines[0]!;
   assert.deepEqual([line.cause, line.stage, line.kind, line.outcome, line.failureClass],
     [cause, stage, cause === 'event_not_kept' ? 'event' : 'scheduled', run.status, run.failureClass]);
+  assert.equal(line.level, run.status === 'skipped' ? 'warn' : 'error');
   assert.equal(line.runRef, opaqueRunRef(run.canonicalRunId ?? run.id));
   assert.equal(line.engine, input.engine ? 'claude_subscription' : run.flueAgentEnvelope ? 'api_anthropic' : 'none');
   assert.equal('swallowedAt' in line, cause === 'unknown');
@@ -217,8 +247,8 @@ test('a recovered failed settlement logs only at the winning transition', async 
     at: stores.routines.now(), failureClass: 'tool_failed' } as const;
   stores.routines.transitionRun(input);
   stores.routines.transitionRun(input);
-  assert.deepEqual(logs('run.failed').map(r => [r.engine, r.cause, r.swallowedAt, r.flueSubmissionRefs]),
-    [['claude_subscription', 'unknown', 'saved_settlement', [opaqueId('fluesubmission', subject.submissionId)]]]);
+  assert.deepEqual(logs('run.failed').map(r => [r.engine, r.cause, r.stage, r.swallowedAt, r.flueSubmissionRefs]),
+    [['claude_subscription', 'unknown', 'model', 'saved_settlement', [opaqueId('fluesubmission', subject.submissionId)]]]);
 });
 
 test('a local interruption waits for a retry and a broken log sink cannot fail the run', async t => {
@@ -273,4 +303,180 @@ test('a malformed diagnostic cannot smuggle a field or produce an unknown cause 
   await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'tool_failed',
     diagnostic: { cause: 'unknown', stage: 'model', errorKind: canary, detail: { providerErrorType: canary } } as never });
   assert.deepEqual(logs('run.failed').map(r => [r.cause, r.swallowedAt]), [['unknown', 'saved_settlement']]);
+});
+
+for (const [cause, marker] of Object.entries(markers)) test('engine suffix survives Flue: ' + cause, async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: {
+      type: 'operation_failed', message: canary + ': ' + marker, meta: { reason: canary },
+    } });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage]), [[cause, 'model']]);
+});
+
+for (const type of kinds) test('Flue settlement identifies ' + type, async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: { type, message: canary } as never });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage, l.errorKind]),
+    [[type, type.startsWith('tool_') ? 'tool' : 'model', type]]);
+});
+
+for (const [reason, cause, reset, boundary] of [
+  ['Network connection lost.', 'provider_stream_cut', 'connection_lost', undefined],
+  ['Durable Object reset because its code was updated. ' + canary, 'unknown', 'code_updated', 'durable_object_reset'],
+] as const) test('Flue meta.reason preserves reset alongside ' + cause, async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: {
+      type: 'operation_failed', message: canary, meta: { reason },
+    } });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.platformReset, l.swallowedAt]), [[cause, reset, boundary]]);
+});
+
+test('a reset in the message survives a more specific engine cause', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', async () => {
+    throw new Error('Network connection lost.', { cause: new Error(canary + SUBSCRIPTION_BUSY_MARKER) });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.platformReset]), [['subscription_busy', 'connection_lost']]);
+});
+
+test('preparation keeps a route refusal and marks where an unexplained error was lost', async t => {
+  const logs = capture(t);
+  for (const prepare of [providerSetupRequired('anthropic', true), new TypeError(canary)]) {
+    await execute(await occurrence(t, 'unknown'), 'unknown', undefined, { prepare });
+  }
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage, l.swallowedAt]), [
+    ['model_route_unavailable', 'prepare', undefined], ['unknown', 'prepare', 'routine_prepare'],
+  ]);
+});
+
+test('access revoked after the reply ends at delivery authorization', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'delivery_failed'), 'delivery_failed', undefined, { revoke: true });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage]), [['access_denied', 'authorization']]);
+});
+
+test('a valid RPC cause never opens the other fields to arbitrary values', async t => {
+  const logs = capture(t);
+  const { stores, subject } = await fixture(t);
+  stores.routines.execute({ kind: 'transition_run', input: { occurrenceId: subject.occurrenceId,
+    from: ['running'], to: 'failed', at: START + 5, failureClass: 'tool_failed',
+    diagnostic: { cause: 'provider_http', stage: 'dispatch', swallowedAt: canary,
+      errorKind: canary, platformReset: canary, engineRefusal: canary, slackErrorCode: canary + '!',
+      modelSteps: canary, extra: canary, detail: { providerFailureKind: canary, providerHttpStatus: canary,
+        providerErrorType: canary, providerErrorCode: canary, extra: canary } } as never,
+  } }, 1);
+  const [line] = logs('run.failed');
+  assert.deepEqual([line?.cause, line?.stage], ['provider_http', 'dispatch']);
+});
+
+test('RPC status and counts stay integral and bounded', async t => {
+  const logs = capture(t);
+  for (const value of [-1, 99, 100, 429.5, 599, 600, Number.MAX_SAFE_INTEGER]) {
+    const { store, occurrenceId } = await occurrence(t, 'unknown');
+    await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'tool_failed',
+      toolCallCount: Number.isInteger(value) && value >= 0 ? value : 0,
+      diagnostic: { cause: 'provider_http', stage: 'model', modelSteps: value, detail: { providerHttpStatus: value } } });
+    const line = logs('run.failed').at(-1)!;
+    assert.equal(line.providerHttpStatus, value === 100 || value === 599 ? value : undefined);
+    assert.equal(line.modelSteps, Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined);
+    assert.ok(line.toolCalls === undefined || Number(line.toolCalls) <= 1_000_000);
+  }
+});
+
+test('a deferred admission stays quiet and a thrown dispatch names its retry', async t => {
+  const logs = capture(t);
+  const input = await occurrence(t, 'unknown');
+  await input.store.resolveAdmission({ occurrenceId: input.occurrenceId, attempt: 1, outcome: 'absent', at: now + 1 });
+  assert.deepEqual(logs('run.deferred'), []);
+  const pending = await occurrence(t, 'unknown');
+  assert.equal(await execute(pending, 'unknown', undefined, { dispatch: new TypeError(canary) }), 'resumable');
+  assert.deepEqual(logs('run.failed'), []);
+  assert.deepEqual(logs('run.deferred').map(l => [l.stage, l.reason, l.errorKind, l.level]),
+    [['dispatch', 'dispatch_threw', 'TypeError', 'warn']]);
+});
+
+test('a rolled back ending reports only the storage error and lets the original error escape', async t => {
+  const logs = capture(t);
+  const { db, stores, subject } = await fixture(t);
+  const transaction = db.transaction.bind(db);
+  const failure = new Error(canary);
+  const mock = t.mock.method(db, 'transaction', (write: () => unknown) => transaction(() => { write(); throw failure; }));
+  const input = { occurrenceId: subject.occurrenceId, from: ['running'], to: 'failed',
+    at: START + 10, failureClass: 'tool_failed' } as const;
+  assert.throws(() => stores.routines.transitionRun(input), error => error === failure);
+  mock.mock.restore();
+  assert.equal(stores.routines.getRun(subject.occurrenceId)?.status, 'running');
+  assert.deepEqual(logs('run.failed').map(l => [l.stage, l.cause, l.outcome]), [['storage', 'storage_failed', 'unconfirmed']]);
+  stores.routines.transitionRun(input);
+  assert.deepEqual(logs('run.failed').map(l => l.stage), ['storage', 'model']);
+});
+
+test('cancelled and superseded runs emit only when the status is saved', async t => {
+  const logs = capture(t);
+  for (const to of ['cancelled', 'superseded'] as const) {
+    const { store, occurrenceId } = await occurrence(t, 'unknown');
+    for (let i = 0; i < 2; i++) await store.transitionRun({ occurrenceId, from: ['admitting'], to, at: now + 1 });
+  }
+  assert.deepEqual(logs('run.failed').map(l => [l.outcome, l.cause, l.stage, l.level]),
+    [['cancelled', 'cancelled', 'admission', 'warn'], ['superseded', 'superseded', 'admission', 'warn']]);
+});
+
+test('routine steps keep only a requested tool and preserve the original stopped error outcome', t => {
+  const logs = capture(t);
+  prompt.run({ stopped: true, check: async () => true, pending: [] }, () => observeStep('terminated', submissionId, 'slack_read'));
+  observeStep('terminated', submissionId);
+  assert.deepEqual(logs('model_step').map(l => [l.largestToolResultTool, l.outcome]),
+    [['slack_read', 'error'], [undefined, 'error']]);
+});
+
+test('recovery uses the last checkpoint for the stage even on deadline failure', async t => {
+  const logs = capture(t);
+  for (const checkpoint of ['dispatch', 'model', 'delivery']) {
+    const { stores, subject } = await fixture(t, checkpoint !== 'dispatch');
+    const { occurrenceId } = subject;
+    if (checkpoint === 'delivery') stores.routines.recordAgentSettlement({ occurrenceId, settlement: {
+      schemaVersion: 1, outcome: 'completed', settledAt: START + 2,
+      result: { message: 'Done.', status: 'succeeded', toolCallCount: 0, changeKeyHash: null, suppressedAsNoOp: false,
+        usage: { requestedModel: model, returnedModel: null, inputTokens: null, outputTokens: null, cacheReadTokens: null,
+          cacheWriteTokens: null, totalTokens: null, completeness: 'not_reported' } },
+    } });
+    stores.routines.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at: START + 3, failureClass: 'deadline_exceeded' });
+  }
+  assert.deepEqual(logs('run.failed').map(l => l.stage), ['dispatch', 'model', 'delivery']);
+});
+
+test('a pause cancels queued work and supersedes a later attempt to begin admitted work', async t => {
+  const logs = capture(t);
+  for (const admitted of [false, true]) {
+    const { store, occurrenceId } = await occurrence(t, 'unknown');
+    const { routineId } = (await store.getRun(occurrenceId))!;
+    if (!admitted) await store.resolveAdmission({ occurrenceId, attempt: 1, outcome: 'absent', at: now + 1 });
+    await store.control({ action: 'pause', routineId, actorId: 'user_test', actorClass: 'operator', expectedVersion: 1,
+      idempotencyKey: 'pause' });
+    if (admitted) assert.equal(await store.beginOccurrence({ occurrenceId, flueRunId: 'flue_test', startedAt: now + 3 }), 'superseded');
+  }
+  assert.deepEqual(logs('run.failed').map(l => l.cause), ['cancelled', 'superseded']);
+});
+
+test('a settlement write failure names storage even before the terminal transition', async t => {
+  const logs = capture(t);
+  const { db, settle } = await fixture(t);
+  const failure = new Error('Durable Object reset because its code was updated. ' + canary);
+  t.mock.method(db, 'transaction', () => { throw failure; });
+  assert.throws(settle, error => error === failure);
+  assert.deepEqual(logs('run.failed').map(l => [l.stage, l.cause, l.platformReset]), [['storage', 'storage_failed', 'code_updated']]);
+});
+
+test('an unfamiliar Slack token reaches the ending from a valid diagnostic', async t => {
+  const logs = capture(t);
+  const { store, occurrenceId } = await occurrence(t, 'unknown');
+  await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'delivery_unknown',
+    diagnostic: { cause: 'delivery_failed', stage: 'delivery', slackErrorCode: 'new_slack_code2' } });
+  assert.deepEqual(logs('run.failed').map(l => l.slackErrorCode), ['new_slack_code2']);
 });

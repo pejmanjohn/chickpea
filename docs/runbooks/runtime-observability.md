@@ -336,36 +336,59 @@ because Slack was rate-limited or the state store was being replaced; the
 attempt retries, and Slack still shows "Thinking…". Record the thread, its
 route owner, and the triggering message rather than resending the request.
 
-## Failed and skipped routine runs
+## Unsuccessful routine runs
 
 Find `component: "runtime"`, `event: "run.failed"` by `runRef`. Compute it
 with `opaqueRunRef` on the canonical Run ID, falling back to the occurrence
 ID when the run has no canonical link. The store logs the first commit of
-a failed or skipped occurrence, including a skip at creation. An attempt
-that will retry, a replay of the same ending and a successful run emit none.
-As with other console events, a lost log write is never retried.
+a failed occurrence at error level. Skips (including at creation),
+cancellations and superseded occurrences log at warn level. A replay, a
+successful run or a deferred admission emits no ending. As with other
+console events, a lost log write is never retried.
+
+Two events describe attempts whose ending is still open.
+
+- A thrown dispatch before the deadline emits a warning with
+  `event: "run.deferred"`, `stage: "dispatch"` and `reason: "dispatch_threw"`.
+  A later heartbeat can retry the same frozen request.
+- A storage error saving a settlement or terminal transition can leave
+  the outcome uncertain. Look for `run.failed` with `stage: "storage"`,
+  `cause: "storage_failed"` and `outcome: "unconfirmed"`. When the store could
+  not read the canonical link, use the occurrence ID for the lookup.
+  This record does not establish that the run ended.
 
 - `kind` is `scheduled` (including Run now) or `event`. `engine` identifies
   the API provider or subscription from the frozen plan. It is `none` if
   the route is unavailable, for example before preparation.
-- `outcome` is `failed` or `skipped`. `failureClass` is the stored category,
-  which can be null. `skipReason` identifies a recognized skip. `stage` and
-  `cause` explain where and why the run ended. The record precedes any
-  subsequent notice and cannot confirm that Slack received it.
+- A committed `outcome` is `failed`, `skipped`, `cancelled` or `superseded`.
+  `failureClass` is the stored category, which can be null. `skipReason`
+  identifies a recognized skip. `cause` explains why the run ended. The
+  record precedes any subsequent notice and cannot confirm Slack received it.
+- `stage` identifies where the executor observed the failure. With only
+  saved checkpoints, expect `admission` before a dispatch envelope, `dispatch`
+  before a receipt, `model` after a receipt or failed settlement, and
+  `delivery` after a completed settlement.
 - `attempt` is the last admission attempt number, or zero without one.
   `elapsedMs` starts at execution or, if it never started, at queueing.
   `toolCalls` counts recorded calls. `modelSteps`, when available, counts
   distinct starts observed during the read that failed.
 - `errorKind`, `platformReset`, `slackErrorCode`, `providerFailureKind`,
   `providerHttpStatus`, `providerErrorType` and `providerErrorCode` retain
-  recognized evidence only. No error body or message is needed for the join.
+  recognized evidence only. A reset can appear alongside another cause.
+  `engineRefusal` records a confirmed refusal and determines the engine cause.
+  A marker alone cannot confirm the refusal. No error body or message is
+  needed for the join.
 
 | Where to investigate | Causes |
 | --- | --- |
 | Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` |
 | Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` |
 | Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` |
-| Subscription engine | `engine_step_failed`, `engine_stopped` |
+| Subscription engine | `engine_step_failed`, `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
+| Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` |
+| Model route and Flue submission | `model_route_unavailable`, `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
+| Tool validation | `tool_input_validation`, `tool_output_validation` |
+| Run withdrawn or replaced | `cancelled`, `superseded` |
 | External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` |
 | Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` |
 

@@ -1192,7 +1192,7 @@ function partDigest(text: string | undefined): { hash: string; bytes: number } |
 }
 
 /** Sizes and short hashes only: the input is measured, never kept. */
-function modelRequestSize(input: ModelRequestInput): ModelRequestSize {
+function modelRequestSize(input: ModelRequestInput, routine: boolean): ModelRequestSize {
   const systemPrompt = partDigest(input.systemPrompt);
   const tools = partDigest(input.tools && JSON.stringify(input.tools));
   const sizes: number[] = [];
@@ -1210,7 +1210,8 @@ function modelRequestSize(input: ModelRequestInput): ModelRequestSize {
     ...(largest ? {
       toolResultTopBytes: sizes.sort((a, b) => b - a).slice(0, TOOL_RESULT_TOP_LIMIT).join(','),
       largestToolResultBytes: largest.bytes,
-      largestToolResultTool: largest.tool,
+      // A model can invent a tool name. Keep only names the routine actually offered it.
+      ...(!routine || input.tools?.some(tool => tool.name === largest!.tool) ? { largestToolResultTool: largest.tool } : {}),
     } : {}),
     ...(systemPrompt ? { systemPromptHash: systemPrompt.hash, systemPromptBytes: systemPrompt.bytes } : {}),
     ...(tools ? { toolsHash: tools.hash, toolsBytes: tools.bytes } : {}),
@@ -1380,7 +1381,7 @@ export class ModelStepMarks {
         const startedAt = this.now();
         let size: ModelRequestSize | undefined;
         try {
-          size = modelRequestSize(event.request.input);
+          size = modelRequestSize(event.request.input, agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME);
         } catch {
           // A request that cannot be measured is still timed.
         }
@@ -1407,7 +1408,6 @@ export class ModelStepMarks {
       const { usage, output, finishReason } = event.response;
       const { request } = event;
       const routine = agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME;
-      if (routine && open?.size) delete open.size.largestToolResultTool;
       const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
         flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
         ...(!stopped && routine ? routineModelStepFacts(event) : {}),
@@ -1433,7 +1433,7 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
-      if (event.isError) classifyPromptFailure(write);
+      if (event.isError && !routine) classifyPromptFailure(write);
       else write(false);
     } catch {
       // Observability is best effort and never changes the model request.

@@ -1,4 +1,5 @@
-import { runFailure, type RunFailure } from '../observability/run-failure.ts';
+import { emitDispatchDeferred, runFailure } from './execution-failure.ts';
+import type { RunFailure } from '../observability/run-failure.ts';
 import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
 import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
@@ -354,9 +355,9 @@ async function executeObservedOccurrence(
         failureClass: 'assignment_missing',
         publicError: failure.publicError,
         skipReason: 'unresolved_assignment',
-      });
+      }, diagnostic);
     } else if (agentAppAway) {
-      await skipRun(input.store, current.id, now(), { ...failure, skipReason: 'agent_app_unavailable' });
+      await skipRun(input.store, current.id, now(), { ...failure, skipReason: 'agent_app_unavailable' }, diagnostic);
     } else {
       await failUnsettledRun(
         input.store,
@@ -445,7 +446,10 @@ async function executeObservedOccurrence(
         // cannot make a released Agent understand it. Let the next heartbeat retry.
         admitted = await handle.dispatch({ message, initialData, idempotencyKey });
       } catch (error) {
-        if (now() < prepared.run.deadlineAt) return 'resumable';
+        if (now() < prepared.run.deadlineAt) {
+          emitDispatchDeferred(prepared.run, error);
+          return 'resumable';
+        }
         throw error;
       }
       const checkpoint = boundedReceipt(admitted);
@@ -540,6 +544,7 @@ async function executeObservedOccurrence(
       await (await import('./engine-report.ts')).occurrenceRefusal(input.env, {
         occurrenceId: prepared.run.id, attemptId: prepared.envelope.attemptId, submissionId: receipt.submissionId,
       }) : undefined;
+    if (refusal) diagnostic.engineRefusal = refusal;
     const provider = runtimePlan.installation && runtimePlan.runtimeModelRoute?.source === 'native_engine'
       ? runtimePlan.runtimeModelRoute.engine === 'codex' ? 'ChatGPT' : 'Claude' : undefined;
     if (runtimePlan.runtimeModelRoute?.source === 'native_engine' && error instanceof AgentRunError &&
@@ -598,7 +603,7 @@ async function executeObservedOccurrence(
     // is skipped, and nothing is posted or counted against the routine.
     if (!own) withoutResult = undefined;
     withoutResult ??= await installationRefusesWork(input.env) ? REFUSED_SKIP : undefined;
-    if (withoutResult) return await skipWithoutResult(prepared, withoutResult, now());
+    if (withoutResult) return await skipWithoutResult(prepared, withoutResult, now(), own ? diagnostic : undefined);
     const finalized = await finalizeSettlement(prepared, saved, now(), receipt?.submissionId,
       own ? failureCause : undefined, own ? diagnostic : undefined);
     // Last, after the result and any notice reached Slack.
@@ -1597,10 +1602,11 @@ async function skipRun(
   occurrenceId: string,
   at: number,
   reason: SkipReason,
+  diagnostic?: RunFailure,
 ): Promise<RoutineRun | undefined> {
   const run = await store.getRun(occurrenceId);
   if (!run || (run.status !== 'admitting' && run.status !== 'running')) return;
-  return store.transitionRun({ occurrenceId: run.id, from: [run.status], to: 'skipped', at, ...reason });
+  return store.transitionRun({ occurrenceId: run.id, from: [run.status], to: 'skipped', at, ...reason, ...(diagnostic ? { diagnostic } : {}) });
 }
 
 /**
@@ -1740,12 +1746,13 @@ async function skipWithoutResult(
   prepared: PreparedExecution,
   reason: SkipReason,
   at: number,
+  diagnostic?: RunFailure,
 ): Promise<RoutineExecutionOutcome> {
   await prepared.workLifecycle?.settleWithoutDelivery({
     terminalDisposition: 'skipped',
     safeFailureCode: reason.skipReason,
   });
-  prepared.run = await skipRun(prepared.store, prepared.run.id, at, reason) ?? prepared.run;
+  prepared.run = await skipRun(prepared.store, prepared.run.id, at, reason, diagnostic) ?? prepared.run;
   return 'completed';
 }
 

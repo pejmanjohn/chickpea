@@ -234,7 +234,7 @@ async function respond() {
   }
 
   let viewed;
-  async function modelRequest(stream = false) {
+  async function modelRequest(stream = false, tries = 1) {
     if (!process.env.ANTHROPIC_BASE_URL) return;
     if (receipt === 'pinned' && consumed.length) {
       print({ type: 'system', subtype: 'status', status: 'requesting', user_message_uuids: consumed });
@@ -242,6 +242,11 @@ async function respond() {
     const response = await fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
       method: 'POST', body: JSON.stringify({ viewed, placeholder: process.env.CLAUDE_CODE_OAUTH_TOKEN, model: flags.get('--model') }),
     });
+    if (!response.ok && tries > 1) {
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return modelRequest(stream, tries - 1);
+    }
     if (!response.ok) process.exit(2);
     if (!stream) return response.text();
     let text = '';
@@ -326,7 +331,8 @@ async function respond() {
   if (mode === 'host-cut') {
     await modelRequest(true);
     ending('max_tokens', true);
-    await modelRequest();
+    // Give the driver time to process message_stop and grant a continuation if it misread visible text as blank.
+    await modelRequest(false, 16);
     // The CLI continues mid-answer and reports only the continuation.
     return answer('remaining words.');
   }

@@ -502,7 +502,12 @@ for (const reason of [...hostedKinds, 'plan_limit'] as const) {
     assert.ok(reports);
     if (reason === 'plan_limit') await reports.onPlanLimit();
     else await reports.onRefusal(reason);
+    const lines: Record<string, unknown>[] = [];
+    t.mock.method(console, 'error', (line: Record<string, unknown>) => {
+      if (line.event === 'run.failed') lines.push(line);
+    });
     const run = await h.run('interrupted');
+    assert.deepEqual(lines.map(l => [l.cause, l.engineRefusal, l.stage]), [['engine_' + reason, reason, 'model']]);
     assert.equal(h.state().refusal.kind, reason);
     if (reason === 'capacity') {
       assert.equal(run.failureClass, 'capacity_limited');
@@ -526,7 +531,12 @@ test('capacity opens no incident even when the observer loses the settlement', a
   const current = runningEngine(h.stores.routines, h.initial.id)!;
   const reports = await prepareOccurrenceReports(h.stub, { ...current.target, attemptId: h.subject.attemptId });
   await reports!.onRefusal('capacity');
+  const lines: Record<string, unknown>[] = [];
+  t.mock.method(console, 'error', (line: Record<string, unknown>) => {
+    if (line.event === 'run.failed') lines.push(line);
+  });
   assert.equal(settleExpiredRuns(h.stores.routines, START + 86_400_000), 1);
+  assert.deepEqual(lines.map(l => [l.cause, l.engineRefusal, l.stage]), [['engine_capacity', 'capacity', 'model']]);
   assert.equal(h.stores.routines.getRun(h.initial.id)?.failureClass, 'capacity_limited');
   assert.deepEqual(await h.routines.listUnreportedOperatorIncidents(), []);
 });

@@ -12400,15 +12400,24 @@
       "union": [
         "\"access_denied\"",
         "\"admission_failed\"",
+        "\"cancelled\"",
         "\"context_too_long\"",
         "\"credential_unavailable\"",
         "\"deadline_exceeded\"",
         "\"delivery_failed\"",
+        "\"engine_agent_changed\"",
+        "\"engine_capacity\"",
+        "\"engine_member_inactive\"",
+        "\"engine_plan_limit\"",
+        "\"engine_renewal_failed\"",
+        "\"engine_route_changed\"",
         "\"engine_step_failed\"",
         "\"engine_stopped\"",
         "\"event_not_kept\"",
         "\"installation_not_admitted\"",
         "\"keyring_unavailable\"",
+        "\"model_route_unavailable\"",
+        "\"monthly_hours\"",
         "\"out_of_usage\"",
         "\"provider_connection_failed\"",
         "\"provider_http\"",
@@ -12417,7 +12426,15 @@
         "\"provider_timeout\"",
         "\"result_invalid\"",
         "\"schedule_skipped\"",
-        "\"uncertain_write\""
+        "\"submission_interrupted\"",
+        "\"submission_retry_exhausted\"",
+        "\"submission_timeout\"",
+        "\"subscription_busy\"",
+        "\"superseded\"",
+        "\"tool_input_validation\"",
+        "\"tool_output_validation\"",
+        "\"uncertain_write\"",
+        "\"web_access_unavailable\""
       ]
     },
     "LedgerContentRecord": {
@@ -27008,6 +27025,16 @@
                     "providerHttpStatus?": "number"
                   }
                 },
+                "engineRefusal?": {
+                  "union": [
+                    "\"agent_changed\"",
+                    "\"capacity\"",
+                    "\"member_inactive\"",
+                    "\"plan_limit\"",
+                    "\"renewal_failed\"",
+                    "\"route_changed\""
+                  ]
+                },
                 "errorKind?": "string",
                 "modelSteps?": "number",
                 "platformReset?": "string",
@@ -27038,6 +27065,16 @@
                     "providerFailureKind?": "string",
                     "providerHttpStatus?": "number"
                   }
+                },
+                "engineRefusal?": {
+                  "union": [
+                    "\"agent_changed\"",
+                    "\"capacity\"",
+                    "\"member_inactive\"",
+                    "\"plan_limit\"",
+                    "\"renewal_failed\"",
+                    "\"route_changed\""
+                  ]
                 },
                 "errorKind?": "string",
                 "modelSteps?": "number",

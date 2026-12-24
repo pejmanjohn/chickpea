@@ -1,4 +1,5 @@
-import { emitRunFailed, knownRunFailure, type RunFailure } from '../observability/run-failure.ts';
+import type { OccurrenceRefusal } from './engine-report.ts';
+import { emitRunFailed, emitStorageFailure, type RunFailure } from '../observability/run-failure.ts';
 import { readConnectionInTransaction } from '../config/workspace-connection-record.ts';
 import { matchesConnection, routingEnv, workspaceVendor } from '../config/model-routing.ts';
 import { engineEnv } from '../config/installation-admission.ts';
@@ -1546,7 +1547,7 @@ export class RoutineStoreLogic {
     }
     assertIdempotencyKey(input.idempotencyKey);
     let stopped = false;
-    const result = this.db.transaction(() => {
+    const result = this.saveRuns(saved => {
       const replay = this.audit.findByIdempotencyKey(input.idempotencyKey);
       if (replay?.subjectId) {
         return required(this.getRoutineOrTrigger(replay.subjectId), 'Routine control replay was unavailable.');
@@ -1561,7 +1562,7 @@ export class RoutineStoreLogic {
            WHERE routine_id = ? AND status = 'running' AND json_extract(engine_run_json, '$.v') IN (1, 2)`,
           routine.id,
         ).changes > 0;
-        if (routine.state === target) this.cancelQueuedOccurrences(routine.id, input.action, at, 'engine');
+        if (routine.state === target) this.cancelQueuedOccurrences(saved, routine.id, input.action, at, 'engine');
       }
       if (routine.state === target) return routine;
       // On resume too: whatever paused it, what arrived before then is not run after.
@@ -1656,7 +1657,7 @@ export class RoutineStoreLogic {
       this.copyRequestProvenance(routine.id, routine.version, nextVersion, definitionContent(routine));
       if (input.action !== 'resume') {
         // The executor still has to settle the admission that found the missing assignment.
-        this.cancelQueuedOccurrences(routine.id, input.action, at,
+        this.cancelQueuedOccurrences(saved, routine.id, input.action, at,
           editor === 'system' && input.reasonCode === 'assignment_missing' ? 'queued' : 'all');
       }
       const updated = required(this.getRoutineOrTrigger(routine.id), 'Routine was not readable after control.');
@@ -1679,12 +1680,25 @@ export class RoutineStoreLogic {
 
   // Publish only new endings, and only after the transaction (including a
   // whole batch of due schedules) commits. A replay returns the old row.
-  private saveRuns<T>(write: (saved: (run: RoutineRun) => void) => T, diagnostic?: RunFailure): T {
-    const endings: RoutineRun[] = [];
-    const result = this.db.transaction(() => write(run => {
-      if (run.status === 'failed' || run.status === 'skipped') endings.push(run);
-    }));
-    for (const run of endings) emitRunFailed(run, () => this.listAdmissions(run.id), diagnostic);
+  private saveRuns<T>(
+    write: (saved: (run: RoutineRun, refusal?: OccurrenceRefusal) => void) => T,
+    occurrenceId?: string,
+    diagnostic?: RunFailure,
+  ): T {
+    const endings: { run: RoutineRun; refusal: OccurrenceRefusal | undefined }[] = [];
+    let result: T;
+    try {
+      result = this.db.transaction(() => write((run, refusal) => {
+        if (run.status === 'failed' || run.status === 'skipped' ||
+            run.status === 'cancelled' || run.status === 'superseded') endings.push({ run, refusal });
+      }));
+    } catch (error) {
+      const first = endings[0]?.run;
+      const id = first?.canonicalRunId ?? first?.id ?? occurrenceId;
+      if (id && !(error instanceof RoutineStateError)) emitStorageFailure(id, error);
+      throw error;
+    }
+    for (const { run, refusal } of endings) emitRunFailed(run, () => this.listAdmissions(run.id), diagnostic, refusal);
     return result;
   }
 
@@ -1916,11 +1930,18 @@ export class RoutineStoreLogic {
       // Opaque occurrence IDs cannot contain commas.
       if (typeof active?.obsolete === 'string') {
         for (const id of active.obsolete.split(',')) {
-          activeCount -= this.db.run(
+          const changed = this.db.run(
             `UPDATE routine_runs SET status = 'cancelled', finished_at = ?,
                admission_owner = NULL, admission_lease_until = NULL WHERE id = ? AND status = 'queued'`,
             input.now, id,
           ).changes;
+          activeCount -= changed;
+          if (changed) {
+            try {
+              const cancelled = this.getRun(id);
+              if (cancelled) saved(cancelled);
+            } catch { /* A malformed obsolete row must still release its slot. */ }
+          }
         }
       }
       for (const candidate of candidates) {
@@ -2153,7 +2174,7 @@ export class RoutineStoreLogic {
       );
       saved(updated);
       return updated;
-    });
+    }, input.outcome === 'unknown' ? input.occurrenceId : undefined);
   }
 
   beginOccurrence(input: BeginRoutineOccurrenceInput): 'started' | 'superseded' {
@@ -2170,7 +2191,7 @@ export class RoutineStoreLogic {
     ) {
       throw routineError('routine_admission_invalid', 'Routine admission is invalid.');
     }
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
       // The older executor cannot narrow an event run.
       if (engine || run.triggerSource === 'event') return 'superseded';
@@ -2193,6 +2214,7 @@ export class RoutineStoreLogic {
         );
         this.markAdmissionSuperseded(input.occurrenceId, input.flueRunId, input.startedAt);
         const superseded = required(this.getRun(run.id), 'Routine occurrence was not readable.');
+        saved(superseded);
         this.appendRunAudit(
           'routine.occurrence_superseded',
           superseded,
@@ -2285,7 +2307,7 @@ export class RoutineStoreLogic {
 
   prepareAgentDispatch(input: PrepareRoutineAgentDispatchInput, requireEngine = false): 'started' | 'superseded' {
     validateAgentDispatchInput(input);
-    return this.db.transaction(() => {
+    return this.saveRuns(saved => {
       let { run, engine } = this.dispatchRun(input.occurrenceId);
       const admission = required(
         this.getAdmission(input.occurrenceId, input.attempt),
@@ -2363,6 +2385,7 @@ export class RoutineStoreLogic {
           input.occurrenceId,
           input.attempt,
         );
+        saved({ ...run, status: 'superseded', finishedAt: input.startedAt });
         return 'superseded';
       }
       const plan = (input.envelope.initialData as RoutineExecutionInitialData | null)?.runtimePlan;
@@ -2447,7 +2470,7 @@ export class RoutineStoreLogic {
   /** The first saved settlement stands; an older build's differing one still conflicts. */
   recordAgentSettlement(input: RecordRoutineAgentSettlementInput): RoutineRun {
     validateAgentSettlement(input.settlement);
-    return this.db.transaction(() => {
+    return this.saveRuns(() => {
       const { run, engine } = this.dispatchRun(input.occurrenceId);
       if (engine?.stopPending || (engine && run.status !== 'running')) {
         throw routineError('routine_run_transition_invalid', 'Routine agent settlement was superseded.');
@@ -2467,7 +2490,7 @@ export class RoutineStoreLogic {
         input.occurrenceId,
       );
       return required(this.getRun(input.occurrenceId), 'Routine agent settlement was not readable.');
-    });
+    }, input.occurrenceId);
   }
 
   transitionRun(input: TransitionRoutineRunInput, stoppedJob?: string): RoutineRun {
@@ -2550,9 +2573,10 @@ export class RoutineStoreLogic {
         input.at,
         input.failureClass,
       );
-      saved(updated);
+      // A recovering observer can still have the engine's durable report.
+      saved(updated, !input.diagnostic && input.to === 'failed' && engine?.refusal?.v === 1 ? engine.refusal.kind : undefined);
       return updated;
-    }, stoppedJob ? knownRunFailure('engine_stopped') : input.diagnostic);
+    }, input.occurrenceId, stoppedJob ? { cause: 'engine_stopped', stage: 'model' } : input.diagnostic);
   }
 
   /** `busy` while another run of the routine holds a lease within `reportDay`. */
@@ -3998,6 +4022,7 @@ export class RoutineStoreLogic {
 
   /** Member controls leave ordinary manual requests alone. An Agent hold must cancel those too. */
   private cancelQueuedOccurrences(
+    saved: (run: RoutineRun) => void,
     routineId: string,
     action: 'pause' | 'disable' | typeof SCHEDULE_UNAVAILABLE,
     at: number,
@@ -4022,6 +4047,7 @@ export class RoutineStoreLogic {
     );
     for (const run of queued) {
       const cancelled = required(this.getRun(run.id), 'Cancelled routine occurrence was not readable.');
+      saved(cancelled);
       this.appendRunAudit(
         'routine.occurrence_cancelled',
         cancelled,

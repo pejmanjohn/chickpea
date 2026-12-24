@@ -1,0 +1,71 @@
+import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
+import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
+import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
+import { opaqueRunRef } from '../observability/runtime-latency.ts';
+import { monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
+import { closedProviderFacts, settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
+import type { RoutineRun } from './types.ts';
+
+const installationMarker = new InstallationNotAdmittedError().message;
+
+function marker(text: unknown) {
+  if (typeof text !== 'string') return;
+  if (text.endsWith('Slack worker failed.')) return 'engine_step_failed';
+  if (text.endsWith('Slack turn stopped.')) return 'engine_stopped';
+  if (text.endsWith(installationMarker)) return 'installation_not_admitted';
+  if (text.endsWith(WebAccessUnavailable.marker)) return 'web_access_unavailable';
+  if (monthlyHoursFromMessage(text)) return 'monthly_hours';
+  if (text.endsWith(SUBSCRIPTION_BUSY_MARKER)) return 'subscription_busy';
+  if (text.endsWith(SubscriptionPlanLimit.marker)) return 'engine_plan_limit';
+  if (text.endsWith('(request_too_large)')) return 'context_too_long';
+}
+
+/** Capture the facts before reducing the error to its public class. */
+export function runFailure(error: unknown, stage: RunStage): RunFailure {
+  const fallback = { cause: 'unknown', swallowedAt: stage === 'prepare' ? 'routine_prepare' : 'flue_internal_error', stage } as const;
+  try {
+    let engine: ReturnType<typeof marker>;
+    const facts = settlementFailureFacts(error, stage === 'model', (value, reason) => {
+      engine ??= value.type === 'routine_engine_close' ? 'engine_step_failed' : marker(reason) ?? marker(value.message);
+    });
+    const reset = facts.find(f => f.platformReset)?.platformReset;
+    const kind = facts.findLast(f => f.kind !== 'unknown')?.kind;
+    const evidence = {
+      stage,
+      ...(typeof kind === 'string' ? { errorKind: kind } : {}),
+      ...(typeof reset === 'string' ? { platformReset: reset } : {}),
+    };
+    if (stage === 'delivery') {
+      const code = (error as { slackErrorCode?: string } | undefined)?.slackErrorCode;
+      return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };
+    }
+    if (error instanceof ModelRouteUnavailableError) return { ...evidence, cause: 'model_route_unavailable' };
+    if (engine) return { ...evidence, cause: engine };
+    if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };
+    const provider = facts.findLast(f => f.providerFailureKind || f.providerErrorCode);
+    if (provider && stage === 'model') {
+      const detail = closedProviderFacts(provider);
+      const cause = detail.providerErrorCode === 'context_length_exceeded' ? 'context_too_long'
+        : detail.providerHttpStatus ? 'provider_http'
+        : detail.providerFailureKind === 'request_timeout' ? 'provider_timeout'
+        : detail.providerFailureKind === 'provider_stream_error' ? 'provider_stream_error'
+        : detail.providerFailureKind === 'fetch_failed' || detail.providerFailureKind === 'connection_error'
+          ? 'provider_connection_failed' : 'provider_stream_cut';
+      return { ...evidence, cause, detail };
+    }
+    if (kind === 'submission_timeout' || kind === 'submission_interrupted' || kind === 'submission_retry_exhausted') {
+      return { ...evidence, cause: kind };
+    }
+    return { ...fallback, ...evidence, swallowedAt: reset ? 'durable_object_reset' : fallback.swallowedAt };
+  } catch {
+    return fallback;
+  }
+}
+
+export function emitDispatchDeferred(run: RoutineRun, error: unknown) {
+  try {
+    const { errorKind, platformReset } = runFailure(error, 'dispatch');
+    console.warn({ component: 'runtime', event: 'run.deferred', runRef: opaqueRunRef(run.canonicalRunId ?? run.id),
+      stage: 'dispatch', reason: 'dispatch_threw', errorKind, platformReset });
+  } catch { /* A retry never depends on logging. */ }
+}
