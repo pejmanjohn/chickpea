@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import type { TestContext } from 'node:test';
 import { fauxAssistantMessage, normalizeContext, type Message } from '@earendil-works/pi-ai';
+import type { Sandbox } from '@flue/runtime';
 import { lookupAttemptModelAccess } from '../../src/agents/model-access-lookup.ts';
 import { nativeEngineInterceptor } from '../../src/agents/native-engine-gate.ts';
 import type { RuntimePlanV2 } from '../../src/agents/runtime-plan.ts';
@@ -11,11 +12,13 @@ import { createSlackTurnInput, serializeSlackTurnInput, useAgentObjectStorageFor
 import type { EngineAuthorityRequest } from '../../src/config/engine-authority.ts';
 import { engineAuthorityReply, rejectEngineCredential, requestEngineRenewal } from '../../src/config/engine-source.ts';
 import { requireInstallationScope } from '../../src/config/installation-scope.ts';
-import { configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests } from '../../src/config/model-access.ts';
+import { currentRunFees, configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests } from '../../src/config/model-access.ts';
 import { registeredPiProvider } from '../../src/config/pi-provider-registry.ts';
 import { runFeeInterceptor } from '../../src/config/run-fee-interceptor.ts';
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
-import { serializeCurrentRequestEnvelope } from '../../src/memory/tool-policy.ts';
+import { bindFileDeliveryCheck, observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../../src/slack/presentation-tool-policy.ts';
+import { createFileDeliveryCompletion, fileCheckSignal, type FileDeliveryState } from '../../src/slack/file-delivery-completion.ts';
+import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, observeMemoryToolPolicy, serializeCurrentRequestEnvelope } from '../../src/memory/tool-policy.ts';
 import { engineSandboxId } from '../../src/sandbox/native/engine-config.ts';
 import type { EngineReadResult } from '../../src/sandbox/native/practice-worker.ts';
 import type { EngineLinkCall } from '../../src/sandbox/native/engine-contract.ts';
@@ -42,6 +45,8 @@ const id = (name: string) => ({ name, toString: () => createHash('sha256').updat
 const operation = { type: 'agent', operationKind: 'prompt', operationId: 'op' } as const;
 
 export function linkedRunner(t: TestContext, f: {
+  sandboxWork?: 'bash' | 'write' | 'completed';
+  beforeCheck?(): void;
   view?: { name: string; args: Record<string, unknown>; run(callId: string): Promise<string> };
   expectedToken?: string; failure?: () => Promise<Response>; fromSlack?: boolean; env: PlatformEnv; stores: TagStateStores; request: EngineAuthorityRequest; plan: RuntimePlanV2;
 }, limits?: string) {
@@ -52,12 +57,26 @@ export function linkedRunner(t: TestContext, f: {
   const codex = harness === 'codex';
   const context = { instanceId, submissionId, agentName: 'chickpea-slack-v2' };
   // In the limits case the scripted model repeats the capability sentence it received.
-  const { view } = f;
-  const toolName = view?.name ?? 'read_slack_channel';
+  const { view, sandboxWork } = f;
+  const toolName = view?.name ?? (sandboxWork === 'completed' ? 'bash' : sandboxWork) ?? 'read_slack_channel';
+  const complete = 'complete_file_delivery';
+  const tools = sandboxWork ? [toolName, complete] : [toolName];
+  const uploads: string[] = [];
+  const files = sandboxWork === 'write' ? [{ path: '/home/user/order.txt', filename: 'order.txt' }] : [];
   const viewed: EngineReadResult[] = [];
-  const runtime = setup(t, f.failure || limits || view ? async () => ({
+  const runtime = setup(t, f.failure || limits || view || sandboxWork ? async launch => ({
     async execute(turn, permit) {
       await permit();
+      if (sandboxWork) {
+        if (!launch.fileCheck) {
+          await turn.reads[0]!.call(files[0] ? { path: files[0].path, content: 'shipped' } : { command: 'pwd' }, 'toolu_1');
+          await permit();
+          if (sandboxWork !== 'completed') return 'Unchecked draft';
+        }
+        await turn.reads.find(read => read.name === complete)!.call({ files }, 'toolu_2');
+        await permit();
+        return 'Order checked.';
+      }
       if (view) {
         viewed.push(await turn.reads[0]!.callWithImages!(view.args, 'toolu_1'));
         await permit();
@@ -107,11 +126,11 @@ export function linkedRunner(t: TestContext, f: {
   wake();
   const model = f.plan.model.split('/')[1]!;
   const codexBody = { ...defaultBody, model, input: defaultBody.input.slice(0, 1),
-    tools: [{ ...defaultBody.tools[0], name: toolName, description: 'Read' }],
+    tools: tools.map(name => ({ ...defaultBody.tools[0], name, description: 'Read' })),
     client_metadata: { ...defaultBody.client_metadata,
       'x-codex-turn-metadata': JSON.stringify({ ...meta, model, reasoning_effort: 'medium' }) } };
   const spend = () => outbound(new Request(codex ? endpoint : 'https://api.anthropic.com' + messagesRequest.url, {
-    method: 'POST', headers: { ...codex ? codexHeaders : messagesRequest.headers, authorization: 'Bearer ' + container.launches[0]!.placeholder },
+    method: 'POST', headers: { ...codex ? codexHeaders : messagesRequest.headers, authorization: 'Bearer ' + container.launches.at(-1)!.placeholder },
     body: JSON.stringify(codex ? codexBody : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
   }), companion, { containerId: String(id(target)), installationId, engine: harness });
   container.state.beforeFetch = async body => {
@@ -126,13 +145,25 @@ export function linkedRunner(t: TestContext, f: {
     await response.text();
     assert.equal((await spend()).status, 520);
   };
+  const claims: Extract<EngineLinkCall, { op: 'claim' }>[] = [];
+  const proofs: string[] = [];
+  const streamed: boolean[] = [];
   const links = {
     id: id(target),
     async engineLink(call: EngineLinkCall, max?: number) {
       const kind = call.op === 'exchange' ? call.request.command.kind : call.op;
       if (kind !== 'poll') commands.push(kind);
       assert.ok(call.installationId === installationId && call.deploymentId === installationId);
-      if (call.op === 'claim') assert.ok(call.turn.installation === installationId && !call.replaces);
+      if (call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit') {
+        proofs.push(call.source!.proof);
+        streamed.push('streamAnswer' in call.request.command && call.request.command.streamAnswer === true);
+      }
+      if (call.op === 'claim') {
+        assert.equal(call.turn.installation, installationId);
+        if (!sandboxWork) assert.ok(!call.replaces);
+        claims.push(structuredClone(call));
+        if (call.replaces) codexBody.tools = codexBody.tools.filter(tool => tool.name === complete);
+      }
       return engine.engineLink(call, max);
     },
   };
@@ -179,7 +210,8 @@ export function linkedRunner(t: TestContext, f: {
     installationGrants: async () => assert.fail('unexpected key'),
   });
   configureModelRequestRecorder(async row => { records.push(row.fundingSource); });
-  const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001', { schemaVersion: 2 });
+  const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001',
+    { schemaVersion: 2, progressiveStreamingOffered: !!sandboxWork });
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
   async function run(tool = async () => {}, prior = '', signal?: AbortSignal) {
@@ -197,9 +229,8 @@ export function linkedRunner(t: TestContext, f: {
       assert.deepEqual(models.map(m => m.id), [f.plan.model.split('/')[1]]);
       const model = models[0]!;
       const messages: Message[] = [
-        { role: 'system', content: limits ?? 'Answer.', timestamp: 0, toolsAdded: [
-          { name: toolName, description: 'Read', parameters: inputSchema },
-        ] },
+        { role: 'system', content: limits ?? 'Answer.', timestamp: 0,
+          toolsAdded: tools.map(name => ({ name, description: 'Read', parameters: inputSchema })) },
         { role: 'user', timestamp: 0, content: user },
       ];
       if (prior) messages.unshift({ role: 'user', timestamp: 0,
@@ -214,6 +245,63 @@ export function linkedRunner(t: TestContext, f: {
         errorMessage = reply?.errorMessage;
         return reply!;
       };
+      if (sandboxWork) {
+        // Drive the same model and tool operations Flue issues around its would-stop signal.
+        bindCurrentRequestConversation(f.plan.conversation);
+        // A shell with repository access qualifies as one task. A sandbox write alone does not.
+        if (toolName === 'bash') currentRunFees()!.repositoryShell = true;
+        let state: FileDeliveryState = { pending: [], shellPending: false, generation: 0, outcomes: [], repairRequested: false, stagingAttempted: false };
+        const delivery = createFileDeliveryCompletion(value => { state = typeof value === 'function' ? value(state) : value; });
+        const written = new Map<string, Uint8Array>();
+        const sandbox = {
+          cwd: '/home/user', resolvePath: (path: string) => path,
+          async stat(path: string) { return { isFile: true, isDirectory: false, size: written.get(path)!.byteLength }; },
+          async readFileBuffer(path: string) { return written.get(path)!.slice(); },
+        } as Sandbox;
+        bindFileDeliveryCheck(delivery.unresolved, () => state.stagingAttempted, () => state.repairRequested);
+        for (let step = 0; step < 4; step++) {
+          const observation = { type: 'turn_request', purpose: 'agent', request: { input: { messages } } } as const;
+          observeMemoryToolPolicy(observation as never, context as never);
+          observePresentationToolPolicy(observation as never, context as never);
+          const reply = await request();
+          messages.push(reply);
+          if (reply.stopReason === 'toolUse') {
+            const call = reply.content.find(part => part.type === 'toolCall')!;
+            let text = 'Done';
+            await chain({ type: 'tool', toolName: call.name, toolCallId: call.id }, { ...inner, turnId: 'step' }, async () => {
+              if (call.name === toolName) {
+                if (files[0]) written.set(String(call.arguments.path), new TextEncoder().encode(String(call.arguments.content)));
+                return delivery.mark(files[0]?.path);
+              }
+              assert.equal(call.name, complete);
+              assert.deepEqual(call.arguments, { files });
+              text = JSON.stringify(await delivery.complete(sandbox, files, {
+                sandboxKind: 'bash', channel: f.plan.conversation.channelId, threadTs: f.plan.conversation.threadTs,
+                async stageArtifact({ filename, bytes }) {
+                  assert.ok(bytes instanceof Uint8Array);
+                  uploads.push(filename + '=' + Buffer.from(bytes).toString());
+                  return { attached: true, byteLength: bytes.byteLength, fileId: 'F123' };
+                },
+              }));
+            });
+            messages.push({ role: 'toolResult', toolName: call.name, toolCallId: call.id, isError: false,
+              timestamp: 0, content: [{ type: 'text', text }] });
+          } else if (reply.stopReason === 'stop' && delivery.unresolved() && !state.repairRequested) {
+            state.repairRequested = true;
+            const check = fileCheckSignal(f.plan, { type: 'slack.message', attributes: {
+              turnJobId, slackUserId: 'U12345678', messageTs: '1800000000.000001',
+            } }, envelope);
+            const attributes = Object.entries(check.attributes).map(([key, value]) => key + '="' + value + '"').join(' ');
+            messages.push({ role: 'user', timestamp: 0,
+              content: `<${check.tagName} type="${check.type}" ${attributes}>\n${check.body}\n</${check.tagName}>` });
+            f.beforeCheck?.();
+          } else {
+            result = reply.content.map(part => part.type === 'text' ? part.text : '').join('') || reply.stopReason;
+            return;
+          }
+        }
+        assert.fail('No final answer');
+      }
       const first = await request();
       if (first.stopReason !== 'toolUse') {
         result = first.content.map(part => part.type === 'text' ? part.text : '').join('') || first.stopReason;
@@ -233,16 +321,19 @@ export function linkedRunner(t: TestContext, f: {
       if (!last) { result = 'error'; return; }
       result = last.content.map(part => part.type === 'text' ? part.text : '').join('') || last.stopReason;
     };
-    await chain({ ...operation, operationId: submissionId }, context, () => chain(operation, inner, execute));
+    const submit = () => chain({ ...operation, operationId: submissionId }, context, () => chain(operation, inner, execute));
+    if (sandboxWork) await memoryToolPolicyInterceptor(operation, context, () => presentationToolPolicyInterceptor(operation, context, submit));
+    else await submit();
     await settle();
     return result;
   }
   const invoke = (toolName: string, next: () => Promise<void>) => access({ type: 'tool', toolName } as never, context, next);
   const nested = (identity: 'absent' | 'joined') => access(operation, identity === 'absent'
     ? { submissionId, agentName: context.agentName } : { ...context, submissionId: 'joined' }, async () => {});
+  const unstage = () => sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
   const replacePlan = (plan: RuntimePlanV2) => {
-    sql.exec('DELETE FROM chickpea_turn_inputs WHERE turn_job_id = ?', turnJobId);
+    unstage();
     stage(plan);
   };
-  return { viewed, storage: runtime.storage, get errorMessage() { return errorMessage; }, get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
+  return { claims, proofs, streamed, uploads, unstage, viewed, storage: runtime.storage, get errorMessage() { return errorMessage; }, get renewals() { return renewals; }, get engine() { return engine; }, run, invoke, nested, replacePlan, env, stageInput, observation, history: () => carriedHistory, phases, links, rpc, stage, commands, sends, records, seats, wake, container, settle, spend };
 }

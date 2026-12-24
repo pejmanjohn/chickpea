@@ -7,7 +7,8 @@ import type { WebClient } from '@slack/web-api';
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
 import { routineModelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { prompt } from '../src/observability/prompt.ts';
-import { providerSetupRequired } from '../src/config/installation-model-access.ts';
+import { ModelResolutionError } from '../src/config/errors.ts';
+import { ModelSelectionReadError, providerSetupRequired, RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
 import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable, SUBSCRIPTION_BUSY_MARKER } from '../src/slack/agent-failure.ts';
 import { InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
 import { configurePlatformFunding, CreditsExhaustedError, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -79,7 +80,8 @@ const markers = {
 const kinds = ['tool_input_validation', 'tool_output_validation', 'submission_timeout',
   'submission_interrupted', 'submission_retry_exhausted'] as const;
 // Refusals are exercised through the report exchange in routine-engine-limits.
-type Covered = Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
+type Covered = import('../src/observability/engine-failure.ts').EngineStepCause | Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
+  | 'model_connection_missing' | 'model_connection_unread' | 'model_unsupported'
   | 'cancelled' | 'superseded' | `engine_${import('../src/routines/engine-report.ts').OccurrenceRefusal}`;
 type AllCovered<T extends never> = T;
 export type MissingCause = AllCovered<Exclude<RunFailureCause, Covered>>;
@@ -143,7 +145,7 @@ function observeStep(reason: string, submissionId: string, name = canary) {
 }
 
 function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: Injected,
-  read?: AgentInstanceHandle['read'], options: { prepare?: Error; revoke?: boolean; dispatch?: Error } = {}) {
+  read?: AgentInstanceHandle['read'], options: { prepare?: Error; revoke?: boolean; dispatch?: Error; late?: boolean } = {}) {
   let accesses = 0;
   const { engine } = input;
   const client = { chat: { async postMessage() {
@@ -151,7 +153,7 @@ function execute(input: Awaited<ReturnType<typeof occurrence>>, cause: Injected,
     return { ok: true, channel: 'C_TEST', ts: '1795000200.000100' };
   } } } as unknown as WebClient;
   return executeRoutineOccurrence({ ...input, env: {} }, {
-    now: () => engine ? START + 5 : now + (cause === 'deadline_exceeded' ? 60_001 : 10),
+    now: () => engine ? START + 5 : now + (cause === 'deadline_exceeded' || options.late ? 60_001 : 10),
     usageRecordingEnabled: false, codingWorkspaceConfigured: async () => false, resolveCredential: async () => null,
     resolveAccess: async (_, routine) => {
       if (options.prepare) throw options.prepare;
@@ -365,6 +367,38 @@ test('preparation keeps a route refusal and marks where an unexplained error was
   ]);
 });
 
+test('a job with no usable model connection names it in the log and to the reader', async t => {
+  const logs = capture(t);
+  const setup = 'The model provider needs setup before this routine can run.';
+  const other = "The Agent's model is not available. Choose another model for the Agent.";
+  const repair = { providerId: 'anthropic', path: canary };
+  const cases = [
+    [providerSetupRequired('openrouter'), 'model_connection_missing', setup],
+    [new RuntimeModelReadinessError('unsupported', 'anthropic', canary), 'model_unsupported', other],
+    [new ModelResolutionError(canary, { ...repair, status: 'unsupported' }), 'model_unsupported', other],
+    [new ModelResolutionError(canary, { ...repair, status: 'provider_setup_required' }), 'model_connection_missing', setup],
+    [new RuntimeModelReadinessError('provider_setup_required', 'openrouter', canary, true), 'model_connection_unread',
+      'The model provider could not be reached before this routine ran.'],
+  ] as const;
+  for (const [prepare, cause, text] of cases) {
+    const input = await occurrence(t, 'unknown');
+    await execute(input, 'unknown', undefined, { prepare });
+    const line = logs('run.failed').at(-1);
+    assert.deepEqual([line?.cause, line?.stage, line?.swallowedAt], [cause, 'prepare', undefined]);
+    assert.equal((await input.store.getRun(input.occurrenceId))?.publicError, text);
+  }
+});
+
+test('a job that waited on an unreadable connection until its deadline names the connection', async t => {
+  const logs = capture(t);
+  const input = await occurrence(t, 'unknown');
+  const prepare = new ModelSelectionReadError('anthropic');
+  assert.equal(await execute(input, 'unknown', undefined, { prepare }), 'resumable');
+  assert.deepEqual(logs('run.failed'), []);
+  assert.equal(await execute(input, 'unknown', undefined, { prepare, late: true }), 'completed');
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage]), [['model_connection_unread', 'prepare']]);
+});
+
 test('access revoked after the reply ends at delivery authorization', async t => {
   const logs = capture(t);
   await execute(await occurrence(t, 'delivery_failed'), 'delivery_failed', undefined, { revoke: true });
@@ -564,4 +598,47 @@ test('a connection lost in preparation does not imply a Durable Object reset', a
   await execute(await occurrence(t, 'unknown'), 'unknown', undefined, { prepare: new Error('Network connection lost.') });
   assert.deepEqual(logs('run.failed').map(l => [l.stage, l.platformReset, l.swallowedAt]),
     [['prepare', 'connection_lost', 'routine_prepare']]);
+});
+
+test('the scheduled ending carries only the closed engine cause, stop and blocks', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'engine_step_failed'), 'engine_step_failed', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: { type: 'operation_failed', message: canary,
+      meta: { reason: 'Engine reply (tool_use/text+unknown_tool). Slack worker failed (engine_sequence).' } } });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stopReason, l.blocks, l.failureClass]),
+    [['engine_sequence', 'tool_use', 'text+unknown_tool', 'tool_failed']]);
+  const { store, occurrenceId } = await occurrence(t, 'unknown');
+  await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'tool_failed',
+    diagnostic: { cause: 'engine_sequence', stage: 'model', ending: { stopReason: canary, blocks: canary } } as never });
+  assert.equal(logs('run.failed').length, 2);
+  for (const word of [canary, 'constructor', 'engine_sequence503']) {
+    assert.equal(runFailure(new Error('Slack worker failed (' + word + ').'), 'model', 'native_engine').cause, 'unknown');
+  }
+});
+
+const stepFailure = 'Engine reply (tool_use/text). Slack worker failed (engine_sequence).';
+for (const cause of ['engine_stopped', 'monthly_hours', 'engine_step_failed'] as const) {
+  test('an outer ' + cause + ' and an inner step keep the most specific ending', () => {
+    const error = { message: markers[cause], cause: { message: stepFailure } };
+    const failure = runFailure(error, 'model', 'native_engine');
+    assert.equal(failure.cause, cause === 'engine_step_failed' ? 'engine_sequence' : cause);
+    if (cause !== 'engine_step_failed') {
+      assert.equal(failure.ending, undefined);
+      assert.equal(runFailure({ ...error, meta: { reason: markers.engine_step_failed } }, 'model', 'native_engine').cause, cause);
+    } else {
+      assert.deepEqual(failure.ending, { stopReason: 'tool_use', blocks: 'text' });
+    }
+  });
+}
+
+test('a step marker must end the error and come from a subscription engine', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'unknown'), 'unknown', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: { type: 'operation_failed', message: stepFailure } });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.blocks]), [['unknown', undefined]]);
+  for (const suffix of [' extra', '\n', '.']) {
+    assert.equal(runFailure(new Error(stepFailure + suffix), 'model', 'native_engine').cause, 'unknown');
+  }
 });

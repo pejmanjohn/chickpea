@@ -40,7 +40,7 @@ async function launch(prior: Message[], harness = 'codex', reads = false) {
     }),
   });
   const run = turn.step([...prior, system, current], new AbortController().signal);
-  if (reads) await assert.rejects(run, /Unexpected Slack tool/);
+  if (reads) await assert.rejects(run, { reason: 'engine_tool_not_bound' });
   else await run;
   const start = sent[0];
   assert.ok(start?.kind === 'start');

@@ -1,3 +1,5 @@
+import { opaqueId } from '../src/work/admission.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
@@ -48,8 +50,8 @@ async function fixture(t: TestContext) {
   t.mock.method(console, 'warn', (...args: unknown[]) => {
     if ((args[0] as { event?: string })?.event === event) rows.push(args);
   });
-  const expect = (site: HostedSite, reason: HostedReason, turnRef = reference) =>
-    assert.deepEqual(rows, [[{ event, site, reason, turnRef }]]);
+  const expect = (site: HostedSite, reason: HostedReason, turnRef = reference, submissionId = context.submissionId) =>
+    assert.deepEqual(rows, [[{ event, site, reason, turnRef, ...(submissionId && { flueSubmissionRef: opaqueId('fluesubmission', submissionId) }) }]]);
   configureInstallationAdmission(async () => 'admitted');
   configureWorkspaceSubscriptionEnrollment(async id => id === installationId);
   configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
@@ -458,6 +460,41 @@ scenario('another engine host cannot reopen an attempted launch', async f => {
   f.expect('host', 'relaunch');
 });
 
+scenario('only the same live attempt may restore one file check after confirmed erase', async f => {
+  const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
+  const outside = AsyncLocalStorage.snapshot();
+  await f.run(async () => {
+    let erased = false;
+    const host = engineHost(f.env, turnJobId, { sandbox: { async engineLink(call) {
+      assert.ok(call.op === 'exchange' && call.request.command.kind === 'erase');
+      return { ok: true, installationId, spent: 0, reply: { job: call.request.job, progress: { kind: erased ? 'erased' : 'stopped' } } };
+    } } });
+    const first = host.open(turn);
+    const { expiresAt } = first.job;
+    const repair = () => host.open(turn, expiresAt, undefined, undefined, 'file_check');
+    const erase = () => first.exchange({ job: first.job, command: { kind: 'erase' } });
+    assert.throws(repair, noGrant);
+    await erase();
+    assert.throws(repair, noGrant);
+    erased = true;
+    await erase();
+    assert.throws(() => host.open(turn), noGrant);
+    assert.throws(() => host.open(turn, expiresAt + 1, undefined, undefined, 'file_check'), noGrant);
+    assert.throws(() => host.open(turn, expiresAt, undefined, {} as never, 'file_check'), noGrant);
+    assert.throws(() => host.open({ ...turn, installation: 'other' }, expiresAt, undefined, undefined, 'file_check'), noGrant);
+    assert.throws(() => host.open({ ...turn, connection: 'other' }, expiresAt, undefined, undefined, 'file_check'), noGrant);
+    const attempt = currentHostedAttempt();
+    await outside(() => f.run(async () => {
+      assert.notEqual(currentHostedAttempt(), attempt);
+      assert.throws(repair, noGrant);
+    }));
+    const second = repair();
+    assert.throws(() => second.restore!([]), noGrant);
+    assert.throws(() => second.restore!([], { previousAnswer: 'Draft', continuation: 'Check' }), noGrant);
+    assert.throws(repair, noGrant);
+  });
+});
+
 scenario('a permit without a claim revision never reaches the companion', async f => {
   const { engineHost } = await import('../src/sandbox/native/engine-host.ts');
   await f.run(async () => {
@@ -480,7 +517,7 @@ for (const reason of ['instance', 'submission', 'stage_missing'] as const) scena
       code: 'scope_missing', message: 'No persisted run binds model access for this attempt.',
     });
   });
-  f.expect('lookup', reason);
+  f.expect('lookup', reason, reference, reason === 'submission' ? '' : context.submissionId);
 });
 
 scenario('a new reason and a fresh attempt each get their own warning', async f => {
@@ -491,7 +528,7 @@ scenario('a new reason and a fresh attempt each get their own warning', async f 
     await assert.rejects(f.access(model, { ...session, taskId: 'child' }, never), denied);
   });
   assert.deepEqual(f.rows, ['harness', 'task', 'harness', 'task'].map(reason =>
-    [{ event, site: 'model', reason, turnRef: reference }]));
+    [{ event, site: 'model', reason, turnRef: reference, flueSubmissionRef: opaqueId('fluesubmission', context.submissionId) }]));
 });
 
 scenario('an engine stage read failure keeps its error and logs a fixed reason', async f => {

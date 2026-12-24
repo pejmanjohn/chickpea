@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
+import { submissionFields, submissionRefFields } from '../../observability/engine-log.ts';
 import { isSandboxDisconnect } from '../reconnect.ts';
 import { clock } from './engine-clock.ts';
 import type { EngineLinkCall, EngineLinkRefusal, EngineLinkResult } from './engine-contract.ts';
@@ -71,9 +72,13 @@ export function companionCall<T>(work: () => Promise<T>): Promise<T> {
 }
 
 type Work = () => Promise<EngineLinkResult>;
-type Companion = { stage: 'verify' | 'route' | 'pop' | 'take' | 'boot'; takeAttempt?: 1 | 2 };
-type Main = { stage: 'preflight' | 'scope' | 'rpc' | 'reply'; attempt: number; stub: 'fresh' | 'reused' };
+type Companion = { flueSubmissionRef?: string; stage: 'verify' | 'route' | 'pop' | 'take' | 'boot'; takeAttempt?: 1 | 2 };
+type Main = { flueSubmissionRef?: string; stage: 'preflight' | 'scope' | 'rpc' | 'reply'; attempt: number; stub: 'fresh' | 'reused' };
 const current = new AsyncLocalStorage<Companion>();
+export function linkSubmission(refs?: { flueSubmissionRef?: string }) {
+  return submissionRefFields(refs?.flueSubmissionRef ?? current.getStore()?.flueSubmissionRef);
+}
+
 export function linkStage(stage: 'route' | 'pop' | 'boot' | 'take', attempt?: 1 | 2) {
   const link = current.getStore();
   if (link) {
@@ -89,7 +94,11 @@ function observe(turnRef: string | undefined, call: EngineLinkCall, context: Mai
   const start = clock();
   let label: ReturnType<typeof operation> = 'unknown';
   try { label = operation(call); } catch { /* An invalid call still goes through verification. */ }
-  const fields = { process: main ? 'main' : 'companion', turnRef, operation: label };
+  try {
+    if (call && 'turn' in call) Object.assign(context, submissionFields(call.turn?.flueSubmissionId));
+    else if (call?.op === 'exchange' && call.release) Object.assign(context, submissionFields(call.release.turn.flueSubmissionId));
+  } catch { /* Unverified input. */ }
+  const fields = { ...submissionRefFields(context.flueSubmissionRef), process: main ? 'main' : 'companion', turnRef, operation: label };
   if (!main) {
     try { console.log({ event: 'chickpea.native_engine.link_entry', ...fields }); } catch { /* Best effort. */ }
   }
@@ -115,14 +124,14 @@ function observe(turnRef: string | undefined, call: EngineLinkCall, context: Mai
 // Reconnect and the independent cleanup retry replay the same call object.
 // Count at dispatch, so overlapping attempts keep their own number.
 const attempts = new WeakMap<EngineLinkCall, number>();
-export function traceMainLink(turnRef: string | undefined, call: EngineLinkCall, reused: boolean, work: (state: Main) => Promise<EngineLinkResult>) {
+export function traceMainLink(turnRef: string | undefined, call: EngineLinkCall, reused: boolean, work: (state: Main) => Promise<EngineLinkResult>, submissionId?: string) {
   const attempt = (attempts.get(call) ?? 0) + 1;
   if (call && typeof call === 'object') attempts.set(call, attempt);
-  const state: Main = { stage: 'preflight', attempt, stub: reused ? 'reused' : 'fresh' };
+  const state: Main = { ...submissionFields(submissionId), stage: 'preflight', attempt, stub: reused ? 'reused' : 'fresh' };
   return observe(turnRef, call, state, () => work(state));
 }
 
-export function traceCompanionLink(turnRef: string | undefined, call: EngineLinkCall, work: Work) {
-  const state: Companion = { stage: 'verify' };
+export function traceCompanionLink(turnRef: string | undefined, call: EngineLinkCall, work: Work, ref?: string) {
+  const state: Companion = { ...submissionRefFields(ref), stage: 'verify' };
   return observe(turnRef, call, state, () => current.run(state, work));
 }

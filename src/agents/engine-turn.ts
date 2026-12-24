@@ -1,3 +1,5 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
+import { EngineStepError } from '../observability/engine-failure.ts';
 import { decodeEngine, specs, encodeEngine } from '../sandbox/native/engine-spec.ts';
 import type { HostedReason } from '../config/hosted-refusal.ts';
 import { currentHostedAttempt } from '../config/model-access.ts';
@@ -90,11 +92,12 @@ export async function engineStepRefusal(turn: EngineTurnContext): Promise<Engine
 
 export async function authorizeEngineStep(turn: EngineTurnContext): Promise<boolean> {
   const refusal = await engineStepRefusal(turn);
-  if (refusal) console.warn({ event: 'chickpea.native_engine.step_refused', refusal });
+  if (refusal) engineLog('warn', { ...submissionFields(turn.submissionId), event: 'chickpea.native_engine.step_refused', refusal });
   return refusal === undefined;
 }
 
 export interface EngineTurn {
+  readonly submissionId?: string;
   failureJobId?(): string | undefined;
   readonly pictureReceiver?: SlackHarnessTurn['pictureReceiver'];
   beginStep?(): void;
@@ -123,6 +126,7 @@ export interface OpenEngineTurn {
 export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   const { plan, turnJobId, instanceId, submissionId } = input;
   const claude = currentHostedAttempt();
+  const refs = submissionFields(submissionId);
   if (claude) {
     const refuse = (reason: HostedReason) => {
       claude.report('turn', reason);
@@ -159,7 +163,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let stopped = false;
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
-    env: input.env, turnJobId, singleLaunch: !!claude, settings: engineSettings(plan, engine, input.env),
+    env: input.env, turnJobId, submissionId, hostedChat: !!claude, settings: engineSettings(plan, engine, input.env),
     compaction: { model: plan.model, harness: engine, env: input.env },
     history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
       'reason' in input.shadow && input.shadow.reason === 'thread_history',
@@ -167,12 +171,12 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     shadow: claude ? undefined : input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
     tools: 'mounted',
-    exportOnlyRepair: !!plan.codingWorkspace,
+    exportOnlyRepair: !!claude || !!plan.codingWorkspace,
     hostRelease: () => hostAnswerRelease(input.env, undefined, plan.conversation.channelId),
     reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.
-      terminal: (completed, fileCheck) => !!claude || fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
+      terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
       release,
     },
     async authorize(phase) {
@@ -201,17 +205,20 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       const current = route();
       // A message folded into the turn could come from another requester.
       const replacement = reason === 'summary' || reason === 'memory' || reason === 'file_check' || (reason === 'tools' && spec.fixedTools);
-      const denied = !!claude && (!!launches || !!reason) || launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
+      const hostedLaunch = launches === 0 ? reason === undefined : launches === 1 && reason === 'file_check' && !releasing;
+      const denied = claude ? !hostedLaunch : launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
-        console.warn({ event: 'chickpea.native_engine.launch_refused', refusal });
-        throw new Error('The engine launch was refused.');
+        engineLog('warn', { ...refs, event: 'chickpea.native_engine.launch_refused', refusal });
+        throw new EngineStepError('engine_launch_refused');
       }
       launches++;
-      return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined);
+      return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined,
+        claude && reason === 'file_check' ? reason : undefined);
     },
   });
   return {
+    submissionId,
     failureJobId: () => stopped ? undefined : turnJobId,
     ...(!claude && { prepareSummary: harness.prepareSummary }),
     get pictureReceiver() { return harness.pictureReceiver; },
@@ -258,7 +265,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         await harness.close();
       } catch {
         // An interrupted step still needs revocation even if Stop or erase failed.
-        console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
+        engineLog('warn', { ...refs, event: 'chickpea.native_engine.cleanup_unconfirmed' });
       }
       const sessionMs = Date.now() - started;
       let released = false;
@@ -266,11 +273,11 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
         released = await release();
       } finally {
         timing.firstLink?.('refused');
-        timing.flush('main', { turnRef: opaqueTurnRef(turnJobId)!, launchRef: timing.launchRef });
+        timing.flush('main', { ...refs, turnRef: opaqueTurnRef(turnJobId)!, launchRef: timing.launchRef });
       }
-      if (!released) console.warn({ event: 'chickpea.native_engine.cleanup_unconfirmed' });
-      console.log({ event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
-      if (pendingDraft && !released) throw new Error('Engine revocation unconfirmed.');
+      if (!released) engineLog('warn', { ...refs, event: 'chickpea.native_engine.cleanup_unconfirmed' });
+      engineLog('log', { ...refs, event: 'chickpea.native_engine.closed', sessionMs, releaseMs: Date.now() - started - sessionMs, released });
+      if (pendingDraft && !released) throw new EngineStepError('engine_revocation_unconfirmed');
     },
   };
 }

@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import { routeAssignment } from '../src/config/model-routing.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -440,7 +441,8 @@ async function renewalGate(t: TestContext, lifetime: number) {
   const settle = () => stores.turnJobs.markError(queued.id);
   const outcomes = () => log.mock.calls.map(c => c.arguments[0]).filter(v => v?.event === 'chickpea.native_engine.renewal')
     .map(v => {
-      assert.deepEqual(Object.keys(v).sort(), ['event', 'outcome', 'turnRef']);
+      assert.deepEqual(Object.keys(v).sort(), ['event', 'flueSubmissionRef', 'outcome', 'turnRef']);
+      assert.equal(v.flueSubmissionRef, opaqueId('fluesubmission', context.submissionId));
       assert.notEqual(v.turnRef, queued.id);
       return v.outcome;
     });

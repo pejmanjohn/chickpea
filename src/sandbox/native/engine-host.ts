@@ -1,3 +1,5 @@
+import { engineLog, submissionFields } from '../../observability/engine-log.ts';
+import { EngineStepError } from '../../observability/engine-failure.ts';
 import { CoreError } from '../../core-error.ts';
 import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
 import { hostedSourceRefusal } from '../../config/hosted-source-verifier.ts';
@@ -26,7 +28,7 @@ import {
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
+import { readProgress, engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
 
 /**
  * The Agent object's side of a native engine's link. Each turn has one
@@ -87,7 +89,7 @@ export interface EngineHostLink extends SlackHarnessLink {
 export interface EngineHost {
   authorizeSource?(source: ClaimSource): boolean;
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
-  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
+  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference, replacement?: 'file_check'): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(onUnspent?: () => void): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
@@ -95,8 +97,8 @@ export interface EngineHost {
 }
 
 /** One content-free line per page view that ends without a picture on this side. */
-export function unrendered(outcome: 'unsupported' | 'refused', reason: EngineLinkRefusal | 'host' | 'mismatch' | 'error'): undefined {
-  console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
+export function unrendered(outcome: 'unsupported' | 'refused', reason: EngineLinkRefusal | 'host' | 'mismatch' | 'error', submissionId?: string): undefined {
+  engineLog('info', { ...submissionFields(submissionId), event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
 }
 
 export function engineHost(
@@ -154,11 +156,11 @@ export function occurrenceHost(
       const { source, occurrenceProof: proof } = decision;
       const reason = hostedSourceRefusal(env, source, specs[engine].provider.slice(0, -1) as ClaimSource['provider'], route.connection,
         { target, route, proof, nonce });
-      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env);
+      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env, turn.flueSubmissionId);
       if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
-        return hostedRefusal('source', 'source_expired', turn.turnJobId, env);
+        return hostedRefusal('source', 'source_expired', turn.turnJobId, env, turn.flueSubmissionId);
       }
-      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env);
+      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env, turn.flueSubmissionId);
     },
     takeReport: host.takeReport,
     get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
@@ -201,7 +203,7 @@ function createHost(
   const id = engineSandboxId(turnJobId, installationId);
   const attempt = installationId && currentHostedAttempt() || undefined;
   function reportRefusal(reason: HostedReason) {
-    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env);
+    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env, owner?.turn.flueSubmissionId);
     else attempt?.report('host', reason);
   }
   function refuse(reason: HostedReason) {
@@ -231,6 +233,7 @@ function createHost(
   let report: EngineReport | undefined;
   let source: ClaimSource | undefined;
   let revision: string | undefined;
+  let erasedForRepair = false;
 
   function authorizeSource(next: ClaimSource) {
     if (!validSource(next)) return false;
@@ -285,7 +288,10 @@ function createHost(
       const target = attempt || hostedOccurrence || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
-        if (attempt) source = attempt.takeSource();
+        if (attempt) {
+          if (currentHostedAttempt() !== attempt) throw refuse('relaunch');
+          source = attempt.takeSource();
+        }
         if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') {
           reportRefusal(source ? 'source_provider' : 'source_missing');
           return { ok: false, reason: 'no_grant' };
@@ -380,26 +386,38 @@ function createHost(
       prediction ??= { turn, first: jobFor(turn) };
       return link({ op: 'prepare', engine: decodeEngine(turn), turn, readyBy });
     },
-    open(turn, expiresAt, trace, early) {
+    open(turn, expiresAt, trace, early, replacement) {
       turn = { ...turn };
+      const refs = submissionFields(turn.flueSubmissionId);
       timing ??= trace;
       if (releasing) throw refuse('ended');
       if (turn.turnJobId !== turnJobId) throw refuse('active_turn');
       if (attempt) {
         const engine = decodeEngine(turn);
         if (early) throw refuse('early');
-        if (firstJobId || openedAttempts.has(attempt)) throw refuse('relaunch');
+        if (firstJobId || currentHostedAttempt() !== attempt) throw refuse('relaunch');
+        if (owner) {
+          // A different host cannot inherit the erased grant, even for the same staged job.
+          if (replacement !== 'file_check' || opened.length !== 1 || !erasedForRepair ||
+              expiresAt !== owner.first.expiresAt) throw refuse('relaunch');
+          if (turn.connection !== undefined && turn.connection !== owner.turn.connection) throw refuse('source_generation');
+        } else if (replacement || openedAttempts.has(attempt)) throw refuse('relaunch');
+        if (turn.installation !== undefined && turn.installation !== attempt.installationId) throw refuse('installation');
         if (!attempt.live()) throw new EngineLinkRefused('no_grant');
         if (turn.instanceId !== attempt.instanceId) throw refuse('instance');
         if (turn.flueSubmissionId !== attempt.submissionId) throw refuse('submission');
         if (turn.agentId !== attempt.plan.agentId) throw refuse('agent');
         if (engine !== attempt.plan.harness) throw refuse('harness');
         if (specs[engine].provider + turn.apiModel !== attempt.plan.model) throw refuse('model_mismatch');
-        openedAttempts.add(attempt);
-        turn.installation = attempt.installationId;
+        if (owner) turn = { ...owner.turn };
+        else {
+          openedAttempts.add(attempt);
+          turn.installation = attempt.installationId;
+        }
       }
-      const job = attempt ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS,
-        firstSubmission(attempt.installationId, turn)) : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
+      const job = attempt
+        ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS, owner ? undefined : firstSubmission(attempt.installationId, turn))
+        : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
       if (installationId) Object.freeze(job);
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
@@ -417,9 +435,9 @@ function createHost(
       let pageBoot: string | undefined;
       async function renderPage(seq: number, pdf: Uint8Array, page: number, pages: number) {
         const boot = pageBoot;
-        if (!boot || !pagePdf(pdf)) return unrendered('unsupported', 'host');
+        if (!boot || !pagePdf(pdf)) return unrendered('unsupported', 'host', turn.flueSubmissionId);
         const { pageJpeg } = await import('./pdf-page.ts');
-        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return unrendered('unsupported', 'host');
+        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return unrendered('unsupported', 'host', turn.flueSubmissionId);
         // A stored ZIP member may be a view onto the entire archive.
         const body = pdf.byteLength === pdf.buffer.byteLength ? pdf : Uint8Array.from(pdf);
         // Bypass reconnect. A lost reply must not deliver the document twice.
@@ -427,20 +445,22 @@ function createHost(
           ...(early && consumer ? { consumer } : {}) }, true);
         if (result?.ok && result.pageBoot === boot && pageBoot === boot && result.seq === seq &&
             !releasing && opened.at(-1) === job.submissionId && pageJpeg(result.jpeg)) return result.jpeg;
-        unrendered('refused', result?.ok === false ? closedReason(result.reason) : result ? 'mismatch' : 'error');
+        unrendered('refused', result?.ok === false ? closedReason(result.reason) : result ? 'mismatch' : 'error', turn.flueSubmissionId);
       }
       let followUp = false;
+      let rejectedTool: number | undefined;
       // A denied first authority check precedes start. There is no session to erase.
       let unclaimed = hostedOccurrence && !replaces;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
+        get rejectedTool() { return rejectedTool; },
         get followUp() { return followUp; },
         get unclaimed() { return unclaimed; },
         get media() { return maxImageBytes > 0; },
         get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[decodeEngine(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
-          if (attempt) throw new EngineLinkRefused('no_grant');
+          if (attempt && (!replaces || !restoredFileCheck || !completed.length || history.restoredFileCheck)) throw refuse('relaunch');
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
         async exchange(request, terminal = false, retry) {
@@ -459,6 +479,7 @@ function createHost(
           let result: EngineLinkResult;
           const connection = connections || 1;
           if (command.kind === 'start') {
+            if (attempt && replaces && !history.restoredFileCheck) throw refuse('relaunch');
             unclaimed = false;
             maxImageBytes = 0;
             sealed = false;
@@ -472,7 +493,7 @@ function createHost(
               result = mismatch === 'none'
                 ? await link({ op: 'claim', turn, request: { job, command }, attachBy: early.attachBy, consumer })
                 : { ok: false, reason: 'no_grant' };
-              console.info({ event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
+              engineLog('info', { ...refs, event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
                 attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch,
                 pages: result.ok && result.media === true && !!result.pageBoot });
             } else {
@@ -497,7 +518,7 @@ function createHost(
                   if (unclaimed) releasing ??= Promise.resolve(true);
                 }
               }
-              if (attempt && result.ok) currentRunFees()?.postChatFee();
+              if (attempt && !replaces && result.ok) currentRunFees()?.postChatFee();
               if (firstJobId && result.ok && result.occurrenceReport !== 1) throw new EngineLinkRefused('unavailable');
             }
           } else {
@@ -518,7 +539,7 @@ function createHost(
                 result.reason !== 'lost' && result.reason !== 'unavailable') sealed = true;
             const hours = result.reason === 'capacity' ? result.monthlyHours : undefined;
             if (command.kind === 'start' && sealed && typeof hours === 'number' && hours > 0 && Number.isSafeInteger(hours)) {
-              console.warn({ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'monthly_hours', hours });
+              engineLog('warn', { ...refs, event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'monthly_hours', hours });
               if (!replaces && !prediction) {
                 unclaimed = true;
                 releasing ??= Promise.resolve(true);
@@ -533,7 +554,7 @@ function createHost(
               await dependencies.onRefusal?.('capacity');
             }
             const kind = command.kind;
-            console.warn({ event: 'chickpea.native_engine.link_refused',
+            engineLog('warn', { ...refs, event: 'chickpea.native_engine.link_refused',
               command: ['start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase'].includes(kind) ? kind : 'unknown',
               reason: closedReason(result.reason) });
             if (unclaimed && result.reason === 'capacity' && hours === undefined) throw new SubscriptionBusy();
@@ -546,6 +567,9 @@ function createHost(
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
           }
+          if (attempt && !replaces && !terminal && command.kind === 'erase') {
+            erasedForRepair = readProgress(job, result.reply).kind === 'erased';
+          }
           if (command.kind === 'stop' || command.kind === 'erase') {
             sealed = true;
             maxImageBytes = 0;
@@ -553,6 +577,7 @@ function createHost(
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.refusal || result.report?.seq === permit) report = result.report;
+          rejectedTool = result.rejectedTool;
           return result.reply;
         },
       };
@@ -565,7 +590,7 @@ function createHost(
       permit = undefined;
       // A second tool in the same response can close a step without a spend.
       // A reconstructed Stop observes only the last spend. It never drives a step.
-      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
+      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new EngineStepError('engine_usage_unreported');
       accounted = spent;
       return taken;
     },

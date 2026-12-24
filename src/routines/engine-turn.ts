@@ -1,3 +1,4 @@
+import { EngineStepError, linkCause, stepMarker } from '../observability/engine-failure.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
 import { FlueError, type DeliveredMessage } from '@flue/runtime';
@@ -19,7 +20,7 @@ import { type PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub } from '../config/state-rpc.ts';
 import { currentRequestEnvelopeText, isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { currentWorkspaceRegistry } from '../sandbox/workspace-registry.ts';
-import { occurrenceHost } from '../sandbox/native/engine-host.ts';
+import { EngineLinkRefused, occurrenceHost } from '../sandbox/native/engine-host.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { FILE_DELIVERY_PENDING_TOOLS, fileCheckSignal } from '../slack/file-delivery-completion.ts';
@@ -65,11 +66,13 @@ function scheduledPrompt(signal: Signal, repair: Signal, messages: Message[]) {
     const content = item.content;
     if (typeof content === 'string') return [content];
     if (content.length === 1 && content[0]?.type === 'text') return [content[0].text];
-    return refuse();
+    throw new EngineStepError('engine_turn_invalid');
   });
   const [message, fileCheck] = users;
   if (users.length > 2 || message !== rendered(signal) || !parseModelVisibleCurrentRequestEnvelope(message) ||
-      (fileCheck !== undefined && fileCheck !== rendered(repair))) return refuse();
+      (fileCheck !== undefined && fileCheck !== rendered(repair))) {
+    throw new EngineStepError('engine_turn_invalid');
+  }
   return { instructions: getCurrentSystemPrompt(messages), message, ...(fileCheck ? { fileCheck } : {}) };
 }
 
@@ -98,7 +101,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     const reason = !route || !workspaceVendor(route.provider) || !plan.runtimeModel ? 'route'
       : await warmRefusal(env, route.provider) || routeRefusal(env, plan);
     if (reason) {
-      hostedOccurrenceRefusal('bind', reason, target.occurrenceId, env);
+      hostedOccurrenceRefusal('bind', reason, target.occurrenceId, env, submissionId);
       return refuse();
     }
   }
@@ -108,12 +111,12 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     const by = Math.min(target.expiresAt, Date.now() + 15_000);
     const decision = await boundedOwnerWait(() => check(starting, nonce), by).catch(() => undefined);
     if (decision === undefined) {
-      hostedOccurrenceRefusal(site, 'timeout', target.occurrenceId, env);
+      hostedOccurrenceRefusal(site, 'timeout', target.occurrenceId, env, submissionId);
       return 'turn_ended' as const;
     }
     if (typeof decision === 'string' && decision !== 'allowed') {
       if (decision === 'stopped') stopped = true;
-      hostedOccurrenceRefusal(site, decision, target.occurrenceId, env);
+      hostedOccurrenceRefusal(site, decision, target.occurrenceId, env, submissionId);
       if (decision === 'route_changed' || decision === 'renewal_failed' ||
           decision === 'member_inactive' || decision === 'agent_changed') await reports.onRefusal(decision);
     }
@@ -128,7 +131,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   let verified = false;
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
-    env, turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
+    env, turnJobId, submissionId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
     exportOnlyRepair: 'schedule',
     prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
     cleanup: {
@@ -145,7 +148,9 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       return typeof decision === 'object' && decision.kind === 'workspace' && host.authorizeSource(decision.source);
     },
     open(_expiresAt, reason) {
-      if (terminal || (launches && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) return refuse();
+      if (terminal || (launches && reason !== 'memory' && reason !== 'file_check' && !(reason === 'tools' && spec.fixedTools))) {
+        throw new EngineStepError('engine_launch_refused');
+      }
       launches++;
       return host.open();
     },
@@ -154,10 +159,13 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     try {
       try { await harness.close(); }
       finally {
-        if (!await host.release()) throw new Error('Engine revocation unconfirmed.');
+        if (!await host.release()) throw new EngineStepError('engine_revocation_unconfirmed');
       }
     } catch (cause) {
-      throw new FlueError({ type: 'routine_engine_close', message: 'The routine could not complete safely.',
+      throw new FlueError({ type: 'routine_engine_close',
+        message: cause instanceof EngineStepError ? stepMarker(cause.reason)
+          : cause instanceof EngineLinkRefused ? stepMarker(linkCause(cause.reason))
+          : 'The routine could not complete safely.',
         details: '', dev: '', cause });
     } finally {
       // Finish the occurrence's workspaces before the terminal tool can release a result.

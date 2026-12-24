@@ -10,7 +10,7 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { decodeEngine, engineIds, engineSpec } from './engine-spec.ts';
 import {
-  bootPreparation, MAX_PAGE_PDF_BYTES, pagePdf, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, MAX_PAGE_PDF_BYTES, pagePdf, REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
@@ -48,6 +48,7 @@ export interface DaemonInput {
 }
 
 export interface DaemonOutput {
+  rejectedTool?: number;
   status: number;
   jpeg?: Uint8Array;
   /** formatPageResult output for the companion's log. */
@@ -80,7 +81,8 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
       // A near-limit answer must still fit the existing response budget.
       if (Buffer.byteLength(JSON.stringify(timed)) <= 512 * 1024) return { status: 200, body: timed };
     }
-    return { status: 200, body };
+    const code = reply.progress.kind === 'read' ? session?.worker.rejectedTool : undefined;
+    return { status: 200, body, ...(code !== undefined && { rejectedTool: code }) };
   }
   const refuse = (error: DaemonError): DaemonOutput => ({
     status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error,
@@ -389,12 +391,13 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
       }
       const body = (await readBody(req, MAX_ENGINE_MEDIA_LINK_BYTES))?.toString('utf8');
       if (body === undefined) return res.writeHead(413).end();
-      const { status, body: reply } = await handle({
+      const { status, body: reply, rejectedTool } = await handle({
         method: req.method ?? '', path: req.url ?? '', key: typeof header === 'string' ? header : undefined, body,
       });
       if (reply === undefined) return res.writeHead(status).end();
       // Old companions validate the JSON envelope strictly and ignore HTTP headers.
       res.writeHead(status, {
+        ...(rejectedTool !== undefined && { [REJECTED_TOOL_HEADER]: rejectedTool }),
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
         [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: followUpHeader,
         [THREAD_HISTORY_HEADER]: '1', [PDF_PAGE_HEADER]: '1',

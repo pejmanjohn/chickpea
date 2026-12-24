@@ -1,3 +1,4 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
 import { CoreError } from '../core-error.ts';
 import { defineTool, useAgentFinish, useTool } from '@flue/runtime';
 import * as v from 'valibot';
@@ -383,11 +384,12 @@ export function createReadSlackFileTool(options: ReadSlackFileToolOptions) {
           error: `${data.file} is not one of this conversation's files. Use a handle from the request's file list or the attachment manifest.`,
         } satisfies ReadSlackFileResult);
       }
-      const receiver = options.pictures ? (await import('../agents/native-engine-provider.ts')).currentPictureReceiver() : undefined;
+      const provider = options.pictures ? await import('../agents/native-engine-provider.ts') : undefined;
+      const receiver = provider?.currentPictureReceiver();
       const pages = !!receiver?.renderPage;
       if (physical !== undefined && !pages) {
         // The text read below still answers. Name the first link that lacked pages.
-        console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported',
+        engineLog('info', { ...submissionFields(provider?.currentEngineSubmission()), event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported',
           reason: receiver ? 'capability' : 'receiver' });
       }
       if (physical !== undefined && pages) {

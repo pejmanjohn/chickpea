@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/opaque-id.ts';
 import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -476,7 +477,8 @@ test('the connection wrapper passes only the PDF member to the current read and 
   assert.deepEqual(await link.renderPage(2, member, 2, 2), jpeg);
   assert.equal(await link.renderPage(2, jpeg, 2, 2), undefined);
   assert.deepEqual(logs.mock.calls.map(({ arguments: [line] }) => line), [['refused', 'mismatch'], ['unsupported', 'host']]
-    .map(([outcome, reason]) => ({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason })));
+    .map(([outcome, reason]) => ({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason,
+      flueSubmissionRef: opaqueId('fluesubmission', turn.flueSubmissionId) })));
   assert.deepEqual(received[2], [{ op: 'render', deploymentId: claudeSource.installationId, job: link.job, boot, seq: 2, page: 2, pages: 2, pdf }]);
   assert.equal((received[2]![0] as { pdf: Uint8Array }).pdf.buffer.byteLength, pdf.length);
   const stopping = link.exchange({ job: link.job, command: { kind: 'stop' } });

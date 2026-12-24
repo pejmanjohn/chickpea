@@ -1,10 +1,11 @@
+import { EngineStepError } from '../../observability/engine-failure.ts';
 import { CoreError } from '../../core-error.ts';
 import * as v from 'valibot';
 
 import { engineSpec } from './engine-spec.ts';
 import { threadHistory } from './thread-history.ts';
 import type { PrivateTurn } from '../../agents/native-practice.ts';
-import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
+import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode } from '../../agents/rejected-tool.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
@@ -128,7 +129,7 @@ function sameJob(a: PracticeJob, b: PracticeJob) {
 
 export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
   const reply = v.parse(response, raw);
-  if (!sameJob(job, reply.job) || job.generation !== reply.job.generation) throw new Error('Foreign practice reply.');
+  if (!sameJob(job, reply.job) || job.generation !== reply.job.generation) throw new EngineStepError('engine_reply_foreign');
   return reply.progress;
 }
 
@@ -154,6 +155,7 @@ export interface WorkerExecution {
 }
 
 type Pending = {
+  rejectedTool?: number | undefined;
   rendering?: AbortController;
   event: Extract<LinkProgress, { kind: 'model' | 'read' }>;
   result: PromiseWithResolvers<EngineReadResult & { followUp?: string }>;
@@ -166,6 +168,8 @@ export class PracticeWorker {
   private owner?: PracticeJob;
   private readonly lifetime = new AbortController();
   private readonly pending: Pending[] = [];
+  private mounted: v.InferOutput<typeof reads> = [];
+  get rejectedTool() { return this.pending[0]?.rejectedTool; }
   private sequence = 0;
   private received: number | undefined;
   private reported: number | undefined;
@@ -251,16 +255,17 @@ export class PracticeWorker {
     return AbortSignal.any([head.rendering.signal, this.lifetime.signal]);
   }
 
-  private async ask(event: Pending['event']) {
+  private async ask(event: Pending['event'], rejectedTool?: number) {
     this.lifetime.signal.throwIfAborted();
     this.prefix = undefined;
     const result = Promise.withResolvers<EngineReadResult & { followUp?: string }>();
-    this.pending.push({ event, result });
+    this.pending.push({ event, result, rejectedTool });
     this.limits.changed?.();
     return result.promise;
   }
 
   private bind(tools: v.InferOutput<typeof reads>): PrivateTurn['reads'] {
+    this.mounted = tools;
     return tools.map(tool => {
       const read = (args: Record<string, unknown>, callId?: string) => this.ask({
         kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
@@ -283,10 +288,11 @@ export class PracticeWorker {
           this.limits.changed?.();
         },
         reads: this.bind(turn.reads),
-        rejectedTool: async callId => {
+        rejectedTool: async (callId, name) => {
           if (typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId)) throw new Error('Invalid rejected call.');
           try {
-            await this.ask({ kind: 'read', seq: ++this.sequence, name: REJECTED_TOOL, args: {}, callId });
+            await this.ask({ kind: 'read', seq: ++this.sequence, name: REJECTED_TOOL, args: {}, callId },
+              name === null ? BLANK_REPLY : rejectedToolCode(name, this.mounted));
           } catch (error) {
             if (error instanceof ToolFailure) return;
             throw error;

@@ -147,6 +147,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
         });
         return output.body === undefined ? new Response(null, { status: output.status }) : Response.json(output.body, {
           status: output.status, headers: { 'x-chickpea-image-bytes': '8388608',
+            ...(output.rejectedTool !== undefined && { 'x-chickpea-rejected-tool': String(output.rejectedTool) }),
             ...(state.codexImages ? { 'x-chickpea-codex-image-bytes': '8388608' } : {}),
             ...(state.render ? { 'x-chickpea-pdf-page': '1' } : {}),
             ...(state.history ? { 'x-chickpea-thread-history': '1' } : {}) },

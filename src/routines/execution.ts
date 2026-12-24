@@ -1,8 +1,8 @@
 import { CoreError } from '../core-error.ts';
-import { emitDispatchDeferred, runFailure } from './execution-failure.ts';
+import { emitDispatchDeferred, modelProblem, runFailure } from './execution-failure.ts';
 import type { RunFailure } from '../observability/run-failure.ts';
 import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
-import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
+import { ModelRouteUnavailableError, providerSetupRequired } from '../config/installation-model-access.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import {
   AgentRunError,
@@ -535,7 +535,7 @@ async function executeObservedOccurrence(
       sideEffects: await sideEffects(),
     };
   } catch (error) {
-    diagnostic = runFailure(error, modelSettled ? 'result' : receipt ? 'model' : 'dispatch');
+    diagnostic = runFailure(error, modelSettled ? 'result' : receipt ? 'model' : 'dispatch', runtimePlan.runtimeModelRoute?.source);
     diagnostic.modelSteps = steps.size;
     const toolCallCount = tracker?.toolCallCount ?? 0;
     const effects = await sideEffects();
@@ -656,7 +656,8 @@ async function prepareExecution(
     throw new RoutineRuntimeError('credential_unavailable', 'The model provider needs setup before this routine can run.');
   }
   const native = access.engine?.resolvedModel;
-  if (!frozenInitialData && input.admission.engine && !native) throw new Error('Engine funding unavailable.');
+  // The connection changed from a subscription to a key after this run was admitted.
+  if (!frozenInitialData && input.admission.engine && !native) throw providerSetupRequired(access.config.model.split('/')[0]!, true);
   const runtimeModel = frozenInitialData
     ? {
         model: frozenInitialData.runtimePlan.runtimeModel ?? frozenInitialData.runtimePlan.model,
@@ -1511,6 +1512,13 @@ function runtimeFailure(
   }
   if (refusal === 'route_changed' || error instanceof ModelRouteUnavailableError) {
     return { failureClass: 'tool_failed', publicError: 'The model provider needs setup before this routine can run.' };
+  }
+  const model = modelProblem(error);
+  if (model) {
+    return { failureClass: 'tool_failed', publicError: model === 'model_unsupported'
+      ? "The Agent's model is not available. Choose another model for the Agent."
+      : model === 'model_connection_unread' ? 'The model provider could not be reached before this routine ran.'
+      : 'The model provider needs setup before this routine can run.' };
   }
   // A routine's public error is shown where Slack does not format dates, so the time is written in UTC.
   const dailyLimit = dailyLimitOf(error);

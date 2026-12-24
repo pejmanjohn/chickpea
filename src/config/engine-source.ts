@@ -55,9 +55,9 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
   if (!env) return 'route_changed';
   if (deploymentServesManyInstallations(env)) {
     if (scoped !== true || subject.kind !== 'occurrence' && (subject.kind !== 'slack_turn' || !subject.hosted)) {
-      if (subject.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', 'scope', subject.occurrenceId, env);
+      if (subject.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', 'scope', subject.occurrenceId, env, subject.submissionId);
       if (subject.kind === 'slack_turn' && subject.hosted?.phase === 'permit') {
-        hostedRefusal('owner_permit', 'scope', subject.turnJobId, env);
+        hostedRefusal('owner_permit', 'scope', subject.turnJobId, env, subject.submissionId);
       }
       return 'route_changed';
     }
@@ -81,7 +81,7 @@ export async function authorizeEngineSource(stores: TagStateStores, env: Platfor
     const due = by && initial.expiresAt && initial.expiresAt <= Date.now() + day;
     if (by && (!Number.isSafeInteger(by) || by <= Date.now())) return 'turn_ended';
     if (due && by) await renew(store, initial, options, live, {
-      by, turnJobId: subject.kind === 'occurrence' ? subject.occurrenceId : subject.turnJobId,
+      by, submissionId: subject.submissionId, turnJobId: subject.kind === 'occurrence' ? subject.occurrenceId : subject.turnJobId,
     });
     const current = decide();
     if (typeof current === 'string') return current;

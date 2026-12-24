@@ -1,10 +1,12 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
+import { EngineStepError } from '../observability/engine-failure.ts';
 import { CoreError } from '../core-error.ts';
 import timers from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
 
-import { REJECTED_TOOL } from './rejected-tool.ts';
+import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode, rejectedToolName } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { enginePermitAuthority } from '../config/engine-authority.ts';
@@ -51,6 +53,7 @@ type RelaunchReason = 'summary' | 'memory' | 'file_check' | 'tools' | 'result';
 export type ClaimRetry = { signal: AbortSignal; permit(): Promise<void> };
 
 export interface SlackHarnessLink {
+  readonly rejectedTool?: number | undefined;
   /** A rejected first claim left no session to stop or erase. */
   readonly unclaimed?: boolean;
   readonly media?: boolean;
@@ -75,10 +78,11 @@ export interface SlackSubmission {
   shadow?: unknown;
   history?: boolean;
   /** Hosted Slack checks admission inside its bounded authorization before issue. */
-  singleLaunch?: boolean;
+  hostedChat?: boolean;
   compaction?: import('./engine-history.ts').HistoryRoute;
   hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
+  submissionId?: string;
   tools: 'mounted' | readonly ToolBinding[];
   reserved?: RegExp;
   /** The Codex lab starts a separate export step without a transcript. */
@@ -137,7 +141,7 @@ function recordCall(session: Session, call: CompletedSlackTool) {
   session.completed.push(call);
   session.completedBytes += Buffer.byteLength(JSON.stringify(call));
   if (session.link.maxResultLength === undefined) {
-    if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new Error('Slack tool history limit exceeded.');
+    if (session.completedBytes > MAX_COMPLETED_CALL_BYTES) throw new EngineStepError('engine_tool_history_limit');
     return;
   }
   // Keep names and receipts of completion even when a relaunch cannot replay every page.
@@ -198,7 +202,7 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   const tools = new Map<string, string>();
   const reads = bindings.map(({ name, alias }) => {
     const tool = mounted.find((item) => item.name === name);
-    if (!tool || !alias || tools.has(alias)) throw new Error('Unavailable Slack tool.');
+    if (!tool || !alias || tools.has(alias)) throw new EngineStepError('engine_tool_binding_invalid');
     tools.set(alias, name);
     return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
   });
@@ -208,7 +212,7 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
 async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: AbortSignal) {
   const interrupted = Promise.withResolvers<never>();
   const abort = () => interrupted.reject(signal?.reason);
-  const timer = setTimeout(() => interrupted.reject(new Error('Slack worker expired.')), expiresAt - Date.now());
+  const timer = setTimeout(() => interrupted.reject(new EngineStepError('engine_session_ended')), expiresAt - Date.now());
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
   try {
@@ -225,8 +229,14 @@ async function send(link: SlackHarnessLink, command: Command, signal?: AbortSign
   // Cleanup has its own deadline, even after the turn is stopped or expired.
   const expiresAt = command.kind === 'stop' || command.kind === 'erase' ? Date.now() + 6000 : job.expiresAt;
   for (;;) {
-    if (Date.now() >= expiresAt) throw new Error('Slack worker expired.');
-    const progress = readProgress(job, await bounded(link.exchange({ job, command }, terminal, retry), expiresAt, signal));
+    if (Date.now() >= expiresAt) throw new EngineStepError('engine_session_ended');
+    const reply = await bounded(link.exchange({ job, command }, terminal, retry), expiresAt, signal);
+    let progress;
+    try { progress = readProgress(job, reply); }
+    catch (error) {
+      if (error instanceof v.ValiError) throw new EngineStepError('engine_reply_invalid');
+      throw error;
+    }
     if (command.kind !== 'stop' || progress.kind !== 'stopping') return progress;
     // Repeating Stop is safe while the worker waits for process exit.
     await timers.setTimeout(Math.max(0, Math.min(250, expiresAt - Date.now())));
@@ -234,7 +244,7 @@ async function send(link: SlackHarnessLink, command: Command, signal?: AbortSign
 }
 
 async function erase(link: SlackHarnessLink, terminal = false) {
-  if ((await send(link, { kind: 'erase' }, undefined, terminal)).kind !== 'erased') throw new Error('Slack worker cleanup unconfirmed.');
+  if ((await send(link, { kind: 'erase' }, undefined, terminal)).kind !== 'erased') throw new EngineStepError('engine_erase_unconfirmed');
 }
 
 function text(content: string | { type: string; text?: string }[]) {
@@ -242,7 +252,7 @@ function text(content: string | { type: string; text?: string }[]) {
   if (typeof content !== 'string' && content.length === 1 && content[0]?.type === 'text' && content[0].text) {
     return content[0].text;
   }
-  throw new Error('Expected one text part.');
+  throw new EngineStepError('engine_text_part');
 }
 
 /** runTurn supplies bounded visible history. Keep only this job's Slack signals, including late corrections. */
@@ -253,7 +263,7 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string, bound
   for (let i = messages.length - 1; i >= 0; i--) {
     const item = messages[i]!;
     if (item.role !== 'user') {
-      if (!signals.length && !check) throw new Error('Expected a fresh Slack request.');
+      if (!signals.length && !check) throw new EngineStepError('engine_request_missing');
       continue;
     }
     if (isCurrentRequestContinuationMarker(item)) continue;
@@ -262,20 +272,20 @@ export function slackHarnessPrompt(messages: Message[], turnJobId: string, bound
     if (!header.includes(` turnJobId="${turnJobId}"`)) break;
     if (header.startsWith('<slack_file_delivery_check ')) {
       const request = parseModelVisibleCurrentRequestEnvelope(message);
-      if (signals.length || check || !request) throw new Error('Invalid Slack file check.');
+      if (signals.length || check || !request) throw new EngineStepError('engine_file_check_invalid');
       check = { message, request };
       continue;
     }
     const file = header.startsWith('<slack_attachment_context ');
     if (!file && !header.startsWith('<slack_message ')) break;
     const request = parseModelVisibleCurrentRequestEnvelope(message);
-    if (!request || (attachment && (file || !isDeepStrictEqual(attachment, request)))) throw new Error('Invalid Slack turn.');
-    if (check && !signals.length && !isDeepStrictEqual(check.request, request)) throw new Error('Mismatched Slack file check.');
+    if (!request || (attachment && (file || !isDeepStrictEqual(attachment, request)))) throw new EngineStepError('engine_turn_invalid');
+    if (check && !signals.length && !isDeepStrictEqual(check.request, request)) throw new EngineStepError('engine_file_check_mismatch');
     attachment = file ? request : undefined;
     signals.push(message);
     boundary?.(i);
   }
-  if (!signals.length || attachment) throw new Error('Expected the current Slack turn.');
+  if (!signals.length || attachment) throw new EngineStepError('engine_turn_missing');
   return {
     instructions: getCurrentSystemPrompt(messages), message: signals.reverse().join('\n\n'),
     ...(check ? { fileCheck: check.message } : {}),
@@ -305,7 +315,7 @@ export class SlackHarnessTurn {
   private readonly authority: ReturnType<typeof enginePermitAuthority>;
 
   constructor(private readonly submission: SlackSubmission) {
-    this.authority = submission.singleLaunch ? phase => submission.authorize(phase)
+    this.authority = submission.hostedChat ? phase => submission.authorize(phase)
       : enginePermitAuthority(submission.env, phase => submission.authorize(phase));
   }
 
@@ -315,14 +325,14 @@ export class SlackHarnessTurn {
 
   private check(session: Session, signal: AbortSignal) {
     signal.throwIfAborted();
-    if (session !== this.session || Date.now() >= session.link.job.expiresAt) throw new Error('Slack worker expired.');
+    if (session !== this.session || Date.now() >= session.link.job.expiresAt) throw new EngineStepError('engine_session_ended');
   }
 
   private async authorize(session: Session, signal: AbortSignal, phase: Authorization) {
     this.check(session, signal);
     const allowed = await bounded(this.authority(phase, session.link.attaching), session.link.job.expiresAt, signal);
     this.check(session, signal);
-    if (!allowed) throw new Error('Slack turn access ended.');
+    if (!allowed) throw new EngineStepError('engine_access_ended');
   }
 
   private async permit(session: Session, signal: AbortSignal, seq: number) {
@@ -351,11 +361,10 @@ export class SlackHarnessTurn {
       });
       prompt.instructions = prompt.instructions.replace(/\nDate: [^\n]+(?=\nWorking directory: \/home\/user$)/, '\nDate: ' + date);
     }
-    if (this.submission.singleLaunch && (prompt.fileCheck || this.session)) throw new Error('Slack worker failed.');
     if (prompt.fileCheck) {
       const session = this.session;
       if (this.submission.tools !== 'mounted' || !session?.answer || session.fileCheck ||
-          !session.completed.length || session.prompt !== prompt.message) throw new Error('Unexpected Slack file check.');
+          !session.completed.length || session.prompt !== prompt.message) throw new EngineStepError('engine_file_check_unexpected');
       session.fileCheck = prompt.fileCheck;
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       if (this.submission.freshFileCheck) {
@@ -363,13 +372,14 @@ export class SlackHarnessTurn {
         session.replacementMessage = (session.replacementMessage ?? session.prompt) + '\n\n' + prompt.fileCheck;
         return this.refresh(session, bindings, messages, signal, 'file_check');
       }
-      if (session.answer.length > MAX_PREVIOUS_ANSWER_LENGTH) throw new Error('Slack previous answer limit exceeded.');
+      if (session.answer.length > MAX_PREVIOUS_ANSWER_LENGTH) throw new EngineStepError('engine_previous_answer_limit');
       return this.refresh(session, bindings, messages, signal, 'file_check', {
         previousAnswer: session.answer, continuation: prompt.fileCheck,
       });
     }
+    if (this.submission.hostedChat && this.session) throw new EngineStepError('engine_single_launch');
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
-      throw new Error('Expected a new Slack follow-up.');
+      throw new EngineStepError('engine_follow_up_expected');
     }
     // Fit the real request, including attachments and tool definitions, before
     // opening a grant. A retry reuses the intake and Flue's new active tail.
@@ -391,8 +401,8 @@ export class SlackHarnessTurn {
       const withdrawn = history.withdrawn;
       const updating = history.items[0]?.role === 'summary';
       const fitted = history.fit(route, turn);
-      if (this.submission.singleLaunch && (room < 0 || tokens < 0 || fitted && fitted.omitted > withdrawn)) {
-        throw new Error('Slack worker failed.');
+      if (this.submission.hostedChat && (room < 0 || tokens < 0 || fitted && fitted.omitted > withdrawn)) {
+        throw new EngineStepError('engine_history_limit');
       }
       // Trimming can still launch a large current request. A summary
       // cannot make the fixed prompt, uploads or mounted tools smaller.
@@ -415,9 +425,9 @@ export class SlackHarnessTurn {
       }
       prepared = { kind: 'start', turn: { ...turn, ...(fitted ? { history: fitted } : {}) } };
     }
-    if (this.summaries && !this.summaries.complete) throw new Error('Slack worker failed.');
+    if (this.summaries && !this.summaries.complete) throw new EngineStepError('engine_summary_incomplete');
     const deadline = this.summaryDeadline;
-    if (deadline && Date.now() >= deadline) throw new Error('Slack worker expired.');
+    if (deadline && Date.now() >= deadline) throw new EngineStepError('engine_session_ended');
     delete this.summaryDeadline;
     delete this.summaries;
     const session: Session = {
@@ -450,7 +460,7 @@ export class SlackHarnessTurn {
   }
 
   logSummary(kind: SummaryKind, outcome: SummaryOutcome | 'fixed_over' | 'no_cut' | 'oversized' | 'still_over') {
-    console.info({ event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef(this.submission.turnJobId), kind, outcome });
+    engineLog('info', { ...submissionFields(this.submission.submissionId), event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef(this.submission.turnJobId), kind, outcome });
   }
 
   // Match both requests as they arrive. A queued prefix has its own outcome
@@ -466,13 +476,13 @@ export class SlackHarnessTurn {
     // A summary uses the normal launch, permit and erase loop, without
     // reply tools, streaming, uploads or terminal release of the turn.
     const route = this.submission.compaction;
-    if (!route || this.session) throw new Error('Slack worker failed.');
+    if (!route || this.session) throw new EngineStepError('engine_summary_state');
     const { engineRoom } = await import('./engine-history.ts');
     const { room, tokens } = engineRoom(route, turn);
-    if (room < 0 || tokens < 0) throw new Error('Slack worker failed.');
+    if (room < 0 || tokens < 0) throw new EngineStepError('engine_summary_limit');
     signal.throwIfAborted();
     const deadline = this.summaryDeadline;
-    if (deadline && Date.now() >= deadline) throw new Error('Slack worker expired.');
+    if (deadline && Date.now() >= deadline) throw new EngineStepError('engine_session_ended');
     const link = this.submission.open(deadline, 'summary');
     this.summaryDeadline = link.job.expiresAt;
     this.session = {
@@ -503,7 +513,7 @@ export class SlackHarnessTurn {
     const renderPage = render && pending?.name === 'read_slack_file'
       ? async (id: string, pdf: Uint8Array, page: number, pages: number, signal?: AbortSignal) => {
           const unrendered = (reason: 'pending' | 'expired') =>
-            void console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason });
+            void engineLog('info', { ...submissionFields(this.submission.submissionId), event: 'chickpea.native_engine.page_render', process: 'main', outcome: 'unsupported', reason });
           if (this.session?.pending !== pending || pending.callId !== id || pending.args.page !== page ||
               pending.args.offset !== undefined || pending.args.view === true || pending.picture) return unrendered('pending');
           if (Date.now() >= link.job.expiresAt || signal?.aborted) return unrendered('expired');
@@ -543,12 +553,12 @@ export class SlackHarnessTurn {
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
         !isDeepStrictEqual(call.arguments, pending.args) ||
         (pending.name === REJECTED_TOOL ? !result.isError : !getCurrentTools(messages).some(({ name }) => name === pending.name))) {
-      throw new Error('Missing or mismatched Slack tool result.');
+      throw new EngineStepError('engine_result_mismatch');
     }
     const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
     const prompt = (this.submission.prompt ?? slackHarnessPrompt)(messages.slice(0, lastUser + 1), this.submission.turnJobId);
     if (prompt.message !== session.prompt || prompt.fileCheck !== session.fileCheck) {
-      throw new Error('Slack request changed during a tool call.');
+      throw new EngineStepError('engine_request_changed');
     }
     const { maxResultLength, retool } = session.link;
     const output = maxResultLength === undefined ? text(result.content) : resultText(result.content, session.link.job.harness);
@@ -567,7 +577,7 @@ export class SlackHarnessTurn {
         // The old prompt, inspection and change diff can all contain removed text.
         const old = memoryInSignal(save.previous);
         const parts = session.prompt.split(old);
-        if (!old || parts.length !== 2) throw new Error('Cannot isolate the old Slack memory.');
+        if (!old || parts.length !== 2) throw new EngineStepError('engine_memory_isolation');
         session.replacementMessage = parts.join(memoryInSignal(save.body));
         session.history?.withdraw(save.previous, save.body);
         session.uploads?.withdraw(save.previous, save.body);
@@ -601,24 +611,24 @@ export class SlackHarnessTurn {
     const completed = session.completed.slice(-MAX_RESTORED_CALLS).map((item) => {
       // Flue unmounts some tools during repair. Their calls are history, never new bindings.
       const alias = aliases.get(item.name) ?? (fileCheck ? item.name : undefined);
-      if (!alias) throw new Error('Slack tool withdrawn during the turn.');
+      if (!alias) throw new EngineStepError('engine_tool_withdrawn');
       return { ...item, name: alias };
     });
     await this.authorize(session, signal, 'refresh');
     await this.close();
     const previous = session.link.job;
     signal.throwIfAborted();
-    if (Date.now() >= previous.expiresAt) throw new Error('Slack worker expired.');
+    if (Date.now() >= previous.expiresAt) throw new EngineStepError('engine_session_ended');
     const link = this.submission.open(previous.expiresAt, reason);
     const { job } = link;
     if (job.instanceId !== previous.instanceId || job.harness !== previous.harness || job.model !== previous.model ||
         job.fundingId !== previous.fundingId || job.expiresAt > previous.expiresAt || job.submissionId === previous.submissionId) {
-      throw new Error('Unexpected Slack replacement.');
+      throw new EngineStepError('engine_replacement_invalid');
     }
     this.session = { ...session, link, bindings, nextSeq: 1, answer: undefined, erased: false };
     await this.authorize(this.session, signal, 'refresh');
     if (completed.length) {
-      if (!link.restore) throw new Error('Unexpected Slack replacement.');
+      if (!link.restore) throw new EngineStepError('engine_restore_unavailable');
       link.restore(completed, fileCheck);
     }
     await this.authorize(this.session, signal, 'start');
@@ -631,7 +641,7 @@ export class SlackHarnessTurn {
   }
 
   async step(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void, summary?: SummaryTurn): Promise<SlackHarnessStep> {
-    if (this.busy) throw new Error('Slack worker already has a step in progress.');
+    if (this.busy) throw new EngineStepError('engine_concurrent_step');
     this.busy = true;
     try {
       const step = await this.advance(messages, signal, onDelta, summary);
@@ -653,7 +663,7 @@ export class SlackHarnessTurn {
     let command = summary ? await this.summary(summary, signal) :
       messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
-    if (!session) throw new Error('Missing Slack worker.');
+    if (!session) throw new EngineStepError('engine_session_missing');
     const afterTool = command.kind === 'result';
     const boundary = toolBoundaries.getStore();
     const steering = boundary && (boundary.steering ??= {
@@ -699,7 +709,7 @@ export class SlackHarnessTurn {
         const { turnJobId, shadow } = this.submission;
         const start = command;
         void import('./submission-digest.ts')
-          .then(({ recordSubmission }) => recordSubmission(turnJobId, shadow, session.link.job, start))
+          .then(({ recordSubmission }) => recordSubmission(turnJobId, shadow, session.link.job, start, this.submission.submissionId))
           .catch(() => {});
       }
       // Keep polling for a larger cumulative prefix or the final answer. A
@@ -729,7 +739,7 @@ export class SlackHarnessTurn {
         let delay = session.link.firstPermit && command.kind !== 'poll' ? 0 : 25;
         if (event.kind === 'running' && event.prefix) {
           const { seq, text } = event.prefix;
-          if (!stream || seq !== permitted || !text.startsWith(latest)) throw new Error('Unexpected Slack answer prefix.');
+          if (!stream || seq !== permitted || !text.startsWith(latest)) throw new EngineStepError('engine_answer_prefix');
           if (text.length > latest.length) delay = 0;
           if (!sent && batch) {
             firstLimit ??= Date.now() + batch.firstBatchWait(hold);
@@ -746,15 +756,16 @@ export class SlackHarnessTurn {
       if ((event.kind === 'answer' || event.kind === 'read') && event.received !== undefined) {
         // Claude Code can name a folded message on the result after further tool calls.
         const followUp = session.sentFollowUp;
-        if (followUp?.seq !== event.received) throw new Error('Unexpected Slack follow-up receipt.');
+        if (followUp?.seq !== event.received) throw new EngineStepError('engine_follow_up_receipt');
         delete session.sentFollowUp;
         session.followUps = (session.followUps ?? '') + '\n\n' + followUp.text;
         if (steering) for (const id of followUp.ids) steering.accepted.push(opaqueTurnRef(id)!);
         await followUp.received();
       }
       if (event.kind === 'answer') {
-        if (!permitted || !event.text.startsWith(latest)) {
-          throw new Error('Unexpected Slack answer.');
+        if (!permitted) throw new EngineStepError('engine_answer_unpermitted');
+        if (!event.text.startsWith(latest)) {
+          throw new EngineStepError('engine_answer_diverged');
         }
         const cleanup = this.submission.cleanup;
         if (cleanup) {
@@ -767,17 +778,17 @@ export class SlackHarnessTurn {
           session.erased = erased.status === 'fulfilled';
           if (checked.status === 'rejected') throw checked.reason;
           if (erased.status === 'rejected') throw erased.reason;
-          if (terminal && !await cleanup.release()) throw new Error('Engine revocation unconfirmed.');
+          if (terminal && !await cleanup.release()) throw new EngineStepError('engine_revocation_unconfirmed');
           await this.authorize(session, signal, 'answer');
         } else await this.authorize(session, signal, 'answer');
         session.answer = event.text;
         return event;
       }
-      if ((latest && (!host || answerOnly)) || (event.kind !== 'model' && event.kind !== 'read') || event.seq !== session.nextSeq++) {
-        throw new Error('Slack worker ended or lost its place.');
-      }
+      if (latest && (!host || answerOnly)) throw new EngineStepError('engine_prefix_interrupted');
+      if (event.kind !== 'model' && event.kind !== 'read') throw new EngineStepError('engine_worker_stopped');
+      if (event.seq !== session.nextSeq++) throw new EngineStepError('engine_sequence');
       if (event.kind === 'model') {
-        if (permitted) throw new Error('Unexpected second Slack model request.');
+        if (permitted) throw new EngineStepError('engine_second_request');
         permitted = event.seq;
         const followUp = afterTool && !rejected && session.link.followUp && !session.sentFollowUp
           ? takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
@@ -793,15 +804,30 @@ export class SlackHarnessTurn {
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
       // Only another rejection in the same batch can share the previous permit.
-      if (!name || (!permitted && !(afterTool && rejected && placeholder)) || this.calls.has(callId) ||
-          (name === REJECTED_TOOL && (summary || getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL)))) {
-        throw new Error('Unexpected Slack tool.');
+      const check = !name ? 'not_bound' : !permitted && !(afterTool && rejected && placeholder) ? 'no_permit'
+        : this.calls.has(callId) ? 'duplicate_call'
+        : name === REJECTED_TOOL && summary ? 'in_summary'
+        : name === REJECTED_TOOL && getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL)
+          ? 'placeholder_mounted' : undefined;
+      if (check || placeholder) {
+        try {
+          const { reads, tools } = session.bindings;
+          const code = placeholder ? session.link.rejectedTool : rejectedToolCode(event.name, reads);
+          const refs = { turnRef: opaqueTurnRef(this.submission.turnJobId), ...submissionFields(this.submission.submissionId) };
+          if (!check && code === BLANK_REPLY) {
+            console.warn({ event: 'chickpea.native_engine.blank_reply', ...refs });
+          } else {
+            console.warn({ event: 'chickpea.native_engine.tool_rejected', check: check ?? (code === undefined ? 'unknown' : 'cli'),
+              tool: rejectedToolName(code, reads, tools), ...refs });
+          }
+        } catch { /* Logging cannot change a permit or a continuation. */ }
       }
+      if (check) throw new EngineStepError(`engine_tool_${check}`);
       await this.authorize(session, signal, 'read');
       this.calls.add(callId);
       const preamble = sent ? { preamble: sent } : {};
-      session.pending = { seq, name, callId, args: structuredClone(args), ...preamble };
-      return { kind: 'tool', name, callId, args, ...preamble, ...(afterTool ? { afterTool: true } : {}) };
+      session.pending = { seq, name: name!, callId, args: structuredClone(args), ...preamble };
+      return { kind: 'tool', name: name!, callId, args, ...preamble, ...(afterTool ? { afterTool: true } : {}) };
     }
   }
 
@@ -811,11 +837,11 @@ export class SlackHarnessTurn {
     const pending = session?.pending;
     await close();
     if (!session || pending?.name !== 'submit_routine_result' || pending.callId !== callId ||
-        !isDeepStrictEqual(pending.args, args)) throw new Error('Unexpected routine result.');
+        !isDeepStrictEqual(pending.args, args)) throw new EngineStepError('engine_routine_result');
     const expires = session.link.job.expiresAt;
     if (Date.now() >= expires || !await bounded(
       this.submission.authorize('answer'), expires,
-    ) || Date.now() >= expires) throw new Error('Routine access ended.');
+    ) || Date.now() >= expires) throw new EngineStepError('engine_routine_access');
   }
 
   get hasAnswer() { return this.session?.answer !== undefined; }
@@ -831,7 +857,7 @@ export class SlackHarnessTurn {
       return;
     }
     if (!answer && (await send(link, { kind: 'stop' })).kind !== 'stopped') {
-      throw new Error('Slack worker cleanup unconfirmed.');
+      throw new EngineStepError('engine_stop_unconfirmed');
     }
     await erase(link);
     delete this.session;

@@ -16,9 +16,9 @@ import {
 } from '../sandbox/artifact-tool.ts';
 
 export const COMPLETE_FILE_DELIVERY_TOOL = 'complete_file_delivery';
-const fileWrites: ReadonlySet<string> = new Set(['write', 'edit', 'bash']);
+export const SANDBOX_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit', 'bash']);
 export const FILE_DELIVERY_PENDING_TOOLS: ReadonlySet<string> = new Set([
-  ...fileWrites, POST_ARTIFACT_TOOL_NAME, COMPLETE_FILE_DELIVERY_TOOL,
+  ...SANDBOX_WRITE_TOOLS, POST_ARTIFACT_TOOL_NAME, COMPLETE_FILE_DELIVERY_TOOL,
 ]);
 export const FILE_DELIVERY_DATA_NAME = 'fileDeliveryCompletion';
 export const FILE_DELIVERY_SIGNAL_TYPE = 'slack.file_delivery_check';
@@ -88,7 +88,7 @@ export function createFileDeliveryCompletion(update: StateSetter<FileDeliverySta
       tools(env, options) {
         const tools = sandbox.tools?.(env, options) ?? [createReadTool(env), createWriteTool(env),
           createEditTool(env), createBashTool(env), createGrepTool(env), createGlobTool(env)];
-        return tools.map((tool) => !fileWrites.has(tool.name) ? tool : {
+        return tools.map((tool) => !SANDBOX_WRITE_TOOLS.has(tool.name) ? tool : {
           ...tool,
           async execute(...args: Parameters<typeof tool.execute>) {
             if (state().repairRequested) {

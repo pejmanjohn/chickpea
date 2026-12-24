@@ -225,7 +225,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   let modelSteps = 0;
   let echoBytes = 0;
   let batchContinuation = false;
-  let rejected: string[] = [];
+  let rejected: { callId: string; name: string }[] = [];
 
   function live() {
     if (stopping || !running || !child.pid || child.exitCode !== null || child.signalCode !== null) {
@@ -436,7 +436,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         const callId = id(item.call_id, 'call_id');
         check(typeof item.name === 'string' && !calls.has(callId), 'tool');
         calls.add(callId);
-        rejected.push(callId);
+        rejected.push({ callId, name: item.name });
       }
       return;
     }
@@ -453,9 +453,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       rejected = [];
       if (!batchContinuation && batch.length) {
         serial = serial.then(async () => {
-          for (const callId of batch) {
+          for (const { callId, name } of batch) {
             live();
-            await turn!.rejectedTool!(callId);
+            await turn!.rejectedTool!(callId, name);
           }
           await permit();
         }).catch(fail);

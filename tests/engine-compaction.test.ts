@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
@@ -60,6 +61,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
     tokenSize: { min: 50000, max: 50000 } });
   registerPiProvider(pi.provider);
   const records: ModelRequestRecord[] = [];
+  const submissions = new Map<number, string>();
   const logs: unknown[] = [];
   t.mock.method(console, 'info', (entry: { event?: string }) => {
     if (entry?.event === 'chickpea.native_engine.summary') logs.push(entry);
@@ -89,6 +91,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
       if (ordinary || operation.type !== 'agent' || !context.submissionId) return next();
       const { instanceId = 'thread', submissionId } = context;
       const turnJobId = 'turn-' + job;
+      submissions.set(job, submissionId);
       const spent = Promise.withResolvers<void>();
       const state = setup(t, async ({ placeholder }) => ({
         async execute(turn, permit) {
@@ -215,7 +218,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
   }
   function checkLogs(...expected: [number, SummaryKind, string][]) {
     assert.deepEqual(logs, expected.map(([turn, kind, outcome]) => ({
-      event: 'chickpea.native_engine.summary', turnRef: opaqueTurnRef('turn-' + turn), kind, outcome,
+      event: 'chickpea.native_engine.summary', flueSubmissionRef: opaqueId('fluesubmission', submissions.get(turn)!), turnRef: opaqueTurnRef('turn-' + turn), kind, outcome,
     })));
   }
   return { ask, fill, checkLogs, events, records, sent, granted, deadlines, model, pi, get reads() { return reads; },

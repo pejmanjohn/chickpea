@@ -3145,8 +3145,11 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
                 assert.deepEqual((sent as { accepted?: string[] } | undefined)?.accepted, refs);
               }
               const confirmed = accepted || (!unknown && !stopped);
+              const headRef = opaqueTurnRef(id(root));
+              const flueSubmissionRef = traces.findLast(trace => trace.turnRef === headRef)?.flueSubmissionRef;
+              assert.ok(flueSubmissionRef);
               assert.deepEqual(steering.slice(firstRecord), refs.map(turnRef => ({
-                event: 'chickpea.native_engine.steering', headRef: opaqueTurnRef(id(root)), turnRef,
+                event: 'chickpea.native_engine.steering', headRef, turnRef, flueSubmissionRef,
                 offered: confirmed ? offered : 'unknown', attempted: confirmed ? accepted || path === 'unconfirmed' : 'unknown',
                 accepted: confirmed ? accepted : 'unknown', outcome: accepted ? 'joined' : stopped ? 'stopped' : 'fallback',
                 reason: accepted ? 'received' : unknown ? 'unknown' : path,
