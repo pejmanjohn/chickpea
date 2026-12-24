@@ -6,7 +6,7 @@ import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
 import { keyedSubmissionId } from '../src/agents/turn-input.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import { installationObjectName } from '../src/config/installation-scope.ts';
-import { configurePlatformFunding } from '../src/config/platform-funding.ts';
+import { configurePlatformFunding, CreditsExhaustedError } from '../src/config/platform-funding.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { runningEngine } from '../src/routines/engine-execution.ts';
 import { drainEngineStops } from '../src/routines/engine-stop.ts';
@@ -102,6 +102,7 @@ async function harness(t: TestContext, installationId?: string, engine: 'codex' 
       actorMembershipId: payer, authorityReceiptId: 'receipt',
     }),
   };
+  const reads = t.mock.fn();
   const run = async (result: 'limit' | 'error' | 'uncertain' | 'succeeded' | 'no_op' | 'lost' | 'interrupted', failure?: string) => {
     const { occurrenceId, submissionId } = current;
     report = result === 'interrupted' ? partial
@@ -109,6 +110,7 @@ async function harness(t: TestContext, installationId?: string, engine: 'codex' 
     const handle: AgentInstanceHandle = {
       id: current.instanceId, async dispatch() { assert.fail('reattachment dispatched again'); }, async abort() {},
       async read(_, options) {
+        reads();
         if (result === 'lost') throw new DOMException('reader lost', 'AbortError');
         options?.onEvent?.({ type: 'message-started', submissionId, messageId: 'm' } as never);
         if (result === 'uncertain') options?.onEvent?.({ type: 'tool-input', toolName: 'write',
@@ -126,7 +128,7 @@ async function harness(t: TestContext, installationId?: string, engine: 'codex' 
     await executeRoutineOccurrence({ env, store: routines, occurrenceId, attempt: 1 }, { ...deps, handle });
     return stores.routines.getRun(occurrenceId)!;
   };
-  return { ...f, initial, routines, usage, deps, next, run, stub, stops, posts, updates, binding: env,
+  return { ...f, initial, routines, usage, deps, next, run, reads, stub, stops, posts, updates, binding: env,
     refusePost: () => { refusePost = true; }, setReport: (r: EngineReport, count = 1) => { report = r; spent = count; },
     definition: () => stores.routines.getRoutine(initial.routineId)! };
 }
@@ -235,6 +237,44 @@ test('a failed read recovers the first request count from exact cleanup and a la
   assert.deepEqual(detail.measurements.map(m => [m.operationStatus, m.providerRoute, m.usageCompleteness, m.totalTokens]),
     [['failed', 'claude-code', 'partial', 17]]);
 });
+
+for (const [cause, reason, until] of [
+  [{ kind: 'early_access_used', plansFromCents: 500 }, "has used this month's free tasks", 'once an Owner chooses a plan or when tasks reset.'],
+  [{ kind: 'own_key_tasks_used' }, "has used this month's tasks", 'once an Owner upgrades the plan or when tasks reset.'],
+  [{ kind: 'own_key_no_plan', plansFromCents: 500 }, 'needs a plan for tasks', 'once an Owner chooses a plan.'],
+] as const) {
+  for (const trigger of ['schedule', 'once', 'event']) test(cause.kind + ' posts one task notice for trigger ' + trigger, async t => {
+    const h = await harness(t, 'scope_tasks');
+    h.db.run('UPDATE routines SET trigger_kind = ? WHERE id = ?', trigger, h.initial.routineId);
+    h.db.run('UPDATE routine_runs SET trigger_source = ? WHERE id = ?', trigger, h.initial.id);
+    const postFee = t.mock.fn(NO_RUN_FEES.postFee);
+    const charge = t.mock.fn(async () => {});
+    configurePlatformFunding({
+      ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(), charge, postFee,
+    });
+    const refusal = new CreditsExhaustedError(cause).message;
+    const run = await h.run('error', refusal);
+    assert.deepEqual([run.status, run.failureClass, run.noticeDeliveryStatus], ['failed', 'spend_limited', 'delivered']);
+    await h.run('error', refusal);
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.reads.mock.callCount(), 1);
+    assert.equal(charge.mock.callCount(), 0);
+    assert.equal(postFee.mock.callCount(), 0);
+    assert.equal(run.publicError, `This workspace ${reason}.`);
+    const next = trigger === 'once' ? 'You can set it up again'
+      : trigger === 'event' ? 'It takes new events again' : 'It runs again on schedule';
+    const notice = h.posts[0]!;
+    assert.ok(notice.includes(`It didn't run at 12:00 PM UTC because this workspace ${reason}. I can still chat. ${next} ${until}`), notice);
+    assert.doesNotMatch(notice, /usage|credit|\$|price/i);
+    if (trigger === 'once') {
+      assert.equal(h.definition().state, 'completed');
+      assert.doesNotMatch(notice, /paused|runs again|skip runs/);
+    } else {
+      assert.match(notice, /Until then I'll skip runs without posting again\./);
+    }
+  });
+}
 
 for (const trigger of ['schedule', 'event']) test('monthly hours settle the ' + trigger + ' run without a spend, retry or key fallback', async t => {
   const h = await harness(t);
