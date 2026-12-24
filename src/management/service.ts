@@ -148,8 +148,9 @@ import {
   type AgentMemory,
   type MemoryStateStore,
 } from '../memory/types.ts';
+import { coAddressedEventId, frontDeskTakeoverEventId } from '../slack/front-desk.ts';
 import { isUiResponseEventId } from '../slack/requester-text-source.ts';
-import { CHANNEL_REQUEST_EVENT_PREFIX, WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
+import { CHANNEL_REQUEST_EVENT_PREFIX, DM_REQUEST_EVENT_PREFIX, WEB_CHAT_REQUEST_EVENT_PREFIX } from '../routines/provenance.ts';
 import {
   formatRoutineLocalDateTime,
   routineNextRunTime,
@@ -7506,6 +7507,7 @@ export class WorkspaceManagementService {
       };
     }
     const directOrigin = slackDirectOrigin(actor);
+    const sourceRequest = routineSourceRequest(actor, channelId);
     return {
       kind: 'save',
       actionKey: mutationId,
@@ -7516,23 +7518,7 @@ export class WorkspaceManagementService {
       channelId,
       agentId: operation.agentId,
       saveSurface: actor.origin.kind,
-      // Only the person's typed request is kept: text with a requestTextSource is the host's.
-      ...(actor.origin.kind === 'slack' && actor.origin.requestText &&
-          actor.origin.requestTextSource === undefined &&
-          actor.origin.eventId && actor.origin.messageTs
-        ? { sourceRequest: {
-            requestText: actor.origin.requestText,
-            // A web turn's event names its conversation, and no schedule stores a web id: it keeps the event's digest.
-            eventId: isWebOrigin(actor)
-              ? `${WEB_CHAT_REQUEST_EVENT_PREFIX}${createHash('sha256').update(actor.origin.eventId).digest('hex').slice(0, 32)}`
-              : actor.origin.conversationKind === 'channel' && actor.origin.channelId === channelId &&
-                  !isUiResponseEventId(actor.origin.eventId)
-                ? `${CHANNEL_REQUEST_EVENT_PREFIX}${createHash('sha256').update(actor.origin.eventId).digest('hex').slice(0, 32)}`
-                : actor.origin.eventId,
-            messageTs: actor.origin.messageTs,
-            threadTs: actor.origin.threadTs,
-          } }
-        : {}),
+      ...(sourceRequest ? { sourceRequest } : {}),
       ...(operation.destination?.kind === 'current_channel_thread' && actor.origin.kind === 'slack'
         ? { channelThreadTs: actor.origin.threadTs }
         : {}),
@@ -10011,6 +9997,28 @@ function isUserAgentScoped(actor: LiveManagementActor): actor is LiveManagementA
   actingAgentId: string;
 } {
   return Boolean(actor.actingAgentId && actor.actingAgentId !== CHICKPEA_AGENT_ID);
+}
+
+function routineSourceRequest(actor: LiveManagementActor, channelId: string) {
+  const { origin } = actor;
+  // Only keep the person's typed request. Text with a requestTextSource is the host's.
+  if (origin.kind !== 'slack' || !origin.requestText || origin.requestTextSource !== undefined ||
+      !origin.eventId || !origin.messageTs) return undefined;
+
+  const { requestText, eventId, messageTs, threadTs } = origin;
+  // Web, front desk and co-addressed events embed conversation coordinates. Store an opaque
+  // digest, keeping the quotable Channel marker exclusive to that Channel.
+  const digest = (prefix: string) => prefix + createHash('sha256').update(eventId).digest('hex').slice(0, 32);
+  let sourceId = eventId;
+  if (isWebOrigin(actor)) {
+    sourceId = digest(WEB_CHAT_REQUEST_EVENT_PREFIX);
+  } else if (origin.conversationKind === 'channel' && origin.channelId === channelId && !isUiResponseEventId(eventId)) {
+    sourceId = digest(CHANNEL_REQUEST_EVENT_PREFIX);
+  } else if (origin.conversationKind === 'im' && (eventId === frontDeskTakeoverEventId(origin.channelId, messageTs) ||
+      actor.actingAgentId && eventId === coAddressedEventId(origin.channelId, messageTs, actor.actingAgentId))) {
+    sourceId = digest(DM_REQUEST_EVENT_PREFIX);
+  }
+  return { requestText, eventId: sourceId, messageTs, threadTs };
 }
 
 /** A Slack DM the actor is in. A web conversation is no place a schedule can post, so it is none. */

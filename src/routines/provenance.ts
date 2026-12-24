@@ -28,6 +28,9 @@ export function typedInWebChat(provenance: Pick<RoutineRequestProvenance, 'event
 // Channel request. Keep those private, including their guessable hash.
 export const CHANNEL_REQUEST_EVENT_PREFIX = 'channel_';
 
+/** A request typed in a DM and answered by an Agent it was handed to, or by the second Agent it names. Never quotable. */
+export const DM_REQUEST_EVENT_PREFIX = 'dm_';
+
 export function quotableProvenance(
   provenance: RoutineRequestProvenance | null,
 ): RoutineRequestProvenance | Omit<RoutineRequestProvenance, 'requestHash'> | null {

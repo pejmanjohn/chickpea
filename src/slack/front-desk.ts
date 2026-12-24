@@ -100,6 +100,11 @@ export function frontDeskTakeoverEventId(channelId: string, messageTs: string): 
   return `front-desk:${channelId}:${messageTs}`;
 }
 
+/** The event id of the turn a message starts for each Agent it names after the first. */
+export function coAddressedEventId(channelId: string, messageTs: string, agentId: string): string {
+  return `co-addressed:${channelId}:${messageTs}:${agentId}`;
+}
+
 /** The claim key, and the queued turn's ID, of a message's front-desk takeover: one per message, whoever takes it. */
 export function frontDeskTakeoverKey(channelId: string, messageTs: string): string {
   return `msg:${channelId}:${messageTs}:handoff`;
