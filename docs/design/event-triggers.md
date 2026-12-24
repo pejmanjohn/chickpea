@@ -274,8 +274,9 @@ offer and not a secret:
 - it is kept only for a trigger of a sender that works this way, and only until that
   trigger has a secret. Pausing the trigger does not open it again, or any editor could
   change who may send to it. To verify a new subscription, make a new trigger;
-- it becomes the secret when the trigger's owner says that Notion took it, and the page
-  sends back the very token that it showed. Notion refuses a stranger's token, so only an
+- it becomes the secret when the trigger's owner says that Notion took it. The page sends
+  back the very token that it showed, and only the one that is kept now is taken: a page
+  left open could still show one that was refused since. Notion refuses a stranger's token, so only an
   owner who says yes all the same gives a stranger the trigger;
 - it is letters, digits, `-` and `_`, so that text from a stranger, shown to the owner,
   is no link and no message;

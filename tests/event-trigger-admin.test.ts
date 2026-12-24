@@ -23,7 +23,7 @@ import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { countSchedulesPausedByDemotion, demoteConnectionAccount } from '../src/connections/store.ts';
 import { createEventIngressRoutes } from '../src/events/ingress-routes.ts';
-import { EVENT_SCHEMES, type EventScheme, usableSecret } from '../src/events/schemes.ts';
+import { EVENT_SCHEMES, type EventScheme, offersSecret, usableSecret } from '../src/events/schemes.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { resolveRoutineAgentAuthority, RoutineAuthorityError } from '../src/routines/agent-authority.ts';
 import { isEventTriggerId } from '../src/routines/ids.ts';
@@ -849,8 +849,12 @@ test('Notion\'s token is shown to the trigger\'s owner alone, until they have ta
   await refuse('maker', token);
   assert.equal((await asks('maker'))[1].offer, stranger, 'a late repeat throws no other away');
   await refuse('maker', stranger);
-  await post(trigger.address, JSON.stringify({ verification_token: token }));
   const save = (who: string, body: object) => ask(who as never, 'POST', `/${id}/secret`, body);
+  // A page that stopped looking still shows the stranger's, while Notion verified what came after it was refused.
+  assert.deepEqual([(await save('maker', { secret: stranger, expectedSecretVersion: null }))[1].error, (await routines.getEventSource(id))!.secretRevision], ['offer_changed', null]);
+  await post(trigger.address, JSON.stringify({ verification_token: token }));
+  assert.equal((await save('maker', { secret: stranger, expectedSecretVersion: null }))[1].error, 'offer_changed');
+  assert.deepEqual([(await asks('maker'))[1].offer, (await routines.getEventSource(id))!.secretRevision], [token, null]);
   assert.deepEqual((await save('admin', { secret: token, expectedSecretVersion: null }))[1].error, 'not_the_owner');
   assert.deepEqual((await save('maker', { expectedSecretVersion: null }))[1].error, 'secret_not_usable', 'it takes what the page showed, and nothing by itself');
   assert.deepEqual((await save('maker', { secret: 'https://evil.example/open_this_page', expectedSecretVersion: null }))[1].error, 'secret_not_usable');
@@ -871,8 +875,12 @@ test('Notion\'s token is shown to the trigger\'s owner alone, until they have ta
 });
 
 test('of two pages that say Notion verified it at once, one is told that it was done already', async (t) => {
-  const { ask, made, routines } = await admin(t);
-  const { id } = await made({ sender: 'notion' });
+  const { ask, made, routines, settings } = await admin(t);
+  const { id, trigger } = await made({ sender: 'notion' });
+  const token = 'secret_the-one-that-came';
+  await createEventIngressRoutes({ routines: () => routines, settings: () => settings, identity: () => ({ getAuthControl: async () => undefined }) })
+    .request(new URL(trigger.address).pathname, { method: 'POST', body: JSON.stringify({ verification_token: token }) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
   // Both read the trigger before either of them saves.
   let waiting = 0; let go: () => void; const both = new Promise<void>((resolve) => { go = resolve; });
   const together = new Proxy(routines, { get(store, name) {
@@ -880,8 +888,8 @@ test('of two pages that say Notion verified it at once, one is told that it was 
     if (name !== 'saveEventSecret') return typeof own === 'function' ? own.bind(store) : own;
     return async (input: never) => { waiting += 1; if (waiting === 2) go(); await both; return store.saveEventSecret(input); };
   } });
-  const save = (secret: string) => ask('maker', 'POST', `/${id}/secret`, { secret, expectedSecretVersion: null }, { stores: { routines: together } } as never);
-  const answers = await Promise.all([save('secret_the-first-of-two'), save('secret_the-other-of-two')]);
+  const save = () => ask('maker', 'POST', `/${id}/secret`, { secret: token, expectedSecretVersion: null }, { stores: { routines: together } } as never);
+  const answers = await Promise.all([save(), save()]);
   assert.deepEqual(answers.map(([status]) => status).sort(), [200, 409]);
 });
 
@@ -975,7 +983,8 @@ test('Chickpea makes a secret for exactly the senders whose steps say to paste o
       assert.ok(secret.length >= 24 && secret.length <= 100, sender);
     }
     const [status] = await ask('maker', 'POST', `/${id}/secret`, { secret: 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', expectedSecretVersion: trigger.secretVersion });
-    assert.equal(status, issued ? 400 : 200, `${sender}: a secret is pasted only where the sender makes it`);
+    // Notion's is taken only once it has come to the address.
+    assert.equal(status, issued ? 400 : offersSecret(sender) ? 409 : 200, `${sender}: a secret is pasted only where the sender makes it`);
     // A Channel holds only so many.
     await ask('maker', 'POST', `/${id}/control`, { action: 'delete', expectedVersion: 1 });
   }

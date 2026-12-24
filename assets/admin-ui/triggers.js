@@ -932,6 +932,12 @@
       }, WATCH_MS);
     }
 
+    // What was shown is not there any more, so the page waits for what is.
+    function lookAgain(setup) {
+      Object.assign(setup, { offer: "", watching: 0, turn: setup.turn + 1 });
+      watch(setup);
+    }
+
     // The trigger as it is now, once somebody else changed its secret.
     function refresh(setup) {
       return load(state.agentId).then(function (fresh) {
@@ -966,6 +972,7 @@
           setup.error = said(error, "The secret could not be saved. Try again.");
           // They are told that somebody replaced it. Only then may pressing the button again replace that one.
           if (error && (error.message === "secret_changed" || error.message === "already_verified")) refresh(setup);
+          if (error && error.message === "offer_changed") lookAgain(setup);
           return "trigger-secret-save";
         });
     }
@@ -976,8 +983,7 @@
       if (!setup.offer) return Promise.resolve();
       setup.error = "";
       return send("refuse", "POST", "/" + encodeURIComponent(setup.trigger.id) + "/offer", { offer: setup.offer }, function () {
-        Object.assign(setup, { offer: "", watching: 0, turn: setup.turn + 1 });
-        watch(setup);
+        lookAgain(setup);
         return "trigger-page";
       }, function (error) {
         setup.error = said(error, "That didn't work. Try again.");

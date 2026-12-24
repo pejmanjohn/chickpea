@@ -1105,6 +1105,15 @@ test('a page that shows Notion\'s token learns what another page did with it, an
   assert.match(late.html(), /Notion has verified this trigger's address/);
   assert.doesNotMatch(late.html(), /secret_kept|verified already/);
 
+  const old = await open();
+  old.refuse('This page showed an old token.', 'offer_changed');
+  await old.click('trigger-secret-save');
+  assert.match(old.html(), /This page showed an old token\./);
+  assert.doesNotMatch(old.html(), /secret_kept/);
+  old.answers.push({ connected: false, offer: 'secret_now' });
+  await old.pass();
+  assert.match(old.html(), /value="secret_now"/);
+
   // Somebody with the same trigger open said there that Notion refused it.
   const elsewhere = await open();
   elsewhere.answers.push({ connected: false, offer: null });

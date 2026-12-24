@@ -149,6 +149,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   sample_time_missing: 'Linear puts a webhookTimestamp in every event. Without one, Chickpea would refuse it.',
   sample_too_large: 'That event is over 256 KB, so Chickpea would refuse it.',
   already_verified: 'This address is verified already. For another subscription, make another trigger.',
+  offer_changed: 'This page showed an old token. Make sure the sender took the one shown now.',
   secret_changed: 'The secret was replaced since you opened this. If you don\'t have the new one, make another.',
   not_the_owner: 'Only the person this trigger runs as can change it.',
   trigger_needs_attention: 'Fix what this trigger needs before resuming it.',
@@ -393,6 +394,8 @@ async function replaceSecret(c: Context, request: Request, trigger: Trigger): Pr
   if (issued && body.secret) throw new Refusal(400, 'invalid_request');
   const next = issued ?? body.secret;
   if (!next || !usableSecret(source.scheme, next)) throw new Refusal(400, 'secret_not_usable');
+  // A page that stopped looking may still show one that was refused since, which somebody else had sent.
+  if (offersSecret(source.scheme) && next !== await request.settings.getSetting(eventSourceOfferKey(trigger.routine.id))) throw new Refusal(409, 'offer_changed');
   // It names the secret it replaces, so a repeat of the request replaces nothing.
   if (!await keepSecret(request, trigger.routine.id, next, body.expectedSecretVersion)) throw new Refusal(409, 'secret_changed');
   return c.json({ trigger: await view(request, trigger, channel), ...(issued ? { secret: issued } : {}) });
