@@ -492,7 +492,7 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 | `engine_file_check_mismatch` | `slack-harness.ts` | The check refers to a different request |
 | `engine_turn_missing` | `slack-harness.ts` | The current turn could not be isolated |
 | `engine_access_ended` | `slack-harness.ts` | The authority check refused the step |
-| `engine_single_launch` | `slack-harness.ts` | A single-launch grant would need another launch |
+| `engine_single_launch` | `slack-harness.ts` | A hosted chat turn would need another launch for something other than its file check |
 | `engine_file_check_unexpected` | `slack-harness.ts` | The answered session cannot accept this file check |
 | `engine_previous_answer_limit` | `slack-harness.ts` | The prior answer exceeds the repair limit |
 | `engine_follow_up_expected` | `slack-harness.ts` | The new prompt is not a follow-up to this session |

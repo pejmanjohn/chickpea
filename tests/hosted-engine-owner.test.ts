@@ -266,6 +266,52 @@ function recordFees(submissionId: string) {
 }
 
 for (const provider of ['Claude', 'ChatGPT'] as const) {
+  test(provider + ' web chat releases only the checked answer after shell work', t => withCloudflareUserAgent(async () => {
+    if (provider === 'Claude') linkedPorts(t);
+    const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, 'web') : await chatgpt(t, undefined, 'web');
+    const { r } = await slackReply(t, { ...f, sandboxWork: 'bash' });
+    assert.equal(firstWebReply(f), 'Order checked.');
+    assert.equal(r.claims.length, 2);
+  }));
+
+  for (const sandboxWork of ['bash', 'write', 'completed'] as const) {
+    test(provider + ' releases only the checked Slack answer after ' + sandboxWork, t => withCloudflareUserAgent(async () => {
+      if (provider === 'Claude') linkedPorts(t);
+      const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, 'app_mention') : await chatgpt(t, undefined, 'app_mention');
+      const fees = recordFees(f.request.submissionId);
+      const { r, posts } = await slackReply(t, { ...f, sandboxWork });
+      assert.equal(posts, 'Order checked.');
+      assert.deepEqual(r.uploads, sandboxWork === 'write' ? ['order.txt=shipped'] : []);
+      assert.deepEqual(fees, sandboxWork === 'write' ? ['chat'] : ['chat', 'task']);
+      const checked = sandboxWork === 'completed';
+      assert.equal(r.claims.length, checked ? 1 : 2);
+      assert.deepEqual(r.records, Array(checked ? 3 : 4).fill('customer'));
+      assert.deepEqual(r.sends, Array(checked ? 3 : 4).fill(true));
+      assert.equal(r.container.calls.started.length, 1);
+      assert.equal(r.seats.rows, 1, 'the original seat was returned');
+      assert.equal(new Set(r.proofs).size, r.proofs.length);
+      assert.equal(r.proofs.length, r.phases.filter(phase => phase === 'permit').length);
+      if (checked) {
+        assert.deepEqual(r.commands.slice(-2), ['erase', 'release']);
+        return;
+      }
+      assert.equal(r.streamed[0], true, 'host release was offered initially');
+      assert.ok(r.streamed.slice(2).every(value => !value), 'no draft or repair prefixes');
+      const [first, second] = r.claims;
+      assert.equal(second!.replaces, first!.request.job.submissionId);
+      assert.notEqual(second!.request.job.submissionId, second!.replaces);
+      assert.deepEqual({ ...second!.request.job, submissionId: second!.replaces }, first!.request.job);
+      assert.deepEqual(second!.turn, first!.turn);
+      assert.equal(second!.restoredFileCheck?.previousAnswer, 'Unchecked draft');
+      assert.deepEqual(second!.restore?.map(call => call.name), [sandboxWork]);
+      assert.deepEqual(second!.request.command.turn.reads.map(tool => tool.name), ['complete_file_delivery']);
+      assert.equal(r.commands.indexOf('erase') + 1, r.commands.lastIndexOf('claim'));
+      assert.equal(r.commands.at(-1), 'erase');
+    }));
+  }
+}
+
+for (const provider of ['Claude', 'ChatGPT'] as const) {
   test(provider + ' web chat uses the hosted runner, keeps history and charges one task without a model debit', t =>
     withCloudflareUserAgent(async () => {
       linkedPorts(t);
@@ -1467,6 +1513,50 @@ test('the Agent refuses a stale permit before sending and notices a changed stag
   assert.equal(r.sends.length, 1);
 }));
 
+for (const loss of ['Stop', 'member', 'route', 'stage', 'expiry', 'installation', 'replayed source'] as const) {
+  test('the hosted file check cannot spend after loss of authority between launches: ' + loss, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    const other = loss === 'installation' ? await staged(t, 'fixture_b') : undefined;
+    let checking = false;
+    const r = linkedRunner(t, { ...f, sandboxWork: 'bash', beforeCheck() {
+      checking = true;
+      if (loss === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+      if (loss === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      if (loss === 'route') f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+      if (loss === 'stage') r.unstage();
+      if (loss === 'expiry') {
+        const expiry = r.claims[0]!.request.job.expiresAt;
+        t.mock.method(Date, 'now', () => expiry);
+      }
+    } });
+    const original = r.rpc.engineAuthority.bind(r.rpc);
+    let crossed = false;
+    r.rpc.engineAuthority = async (request, scoped) => {
+      const reply = await original(request, scoped);
+      if (checking && (other || loss === 'replayed source') && reply.ok && typeof reply.value === 'object' && reply.value.kind === 'hosted') {
+        const { decision } = reply.value;
+        if (typeof decision === 'object' && decision.kind === 'workspace') {
+          decision.source = other ? await other.permit() : r.claims[0]!.source!;
+          crossed = true;
+        }
+      }
+      return reply;
+    };
+    const answer = await r.run().catch(error => {
+      if (error?.code === 'scope_missing') return 'error';
+      throw error;
+    });
+    assert.ok(checking);
+    assert.equal(crossed, !!other || loss === 'replayed source');
+    assert.ok(answer === 'error' || answer === 'aborted');
+    assert.equal(r.claims.length, 1);
+    assert.deepEqual(r.sends, [true, true]);
+    assert.ok(r.commands.includes('release'));
+  }));
+}
+
 test('a replacement fails at the turn and revocation after result authorization prevents the link', t => withCloudflareUserAgent(async () => {
   const state = linkedPorts(t);
   const f = await staged(t);
@@ -1477,7 +1567,9 @@ test('a replacement fails at the turn and revocation after result authorization 
   await r.run(async () => {
     const harness = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
     const submission = harness['submission'];
-    assert.throws(() => submission.open(undefined, 'summary'), { reason: 'engine_launch_refused' });
+    for (const reason of ['summary', 'memory', 'tools', 'result', undefined] as const) {
+      assert.throws(() => submission.open(undefined, reason), { reason: 'engine_launch_refused' });
+    }
     const authorize = submission.authorize;
     submission.authorize = async phase => {
       const allowed = await authorize(phase);
@@ -1693,6 +1785,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
 
 async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & {
   view?: NonNullable<Parameters<typeof linkedRunner>[1]['view']>;
+  sandboxWork?: NonNullable<Parameters<typeof linkedRunner>[1]['sandboxWork']>;
   earlierPicture?: boolean;
   failure?: () => Promise<Response>; arrange?: (runner: ReturnType<typeof linkedRunner>) => void;
 }, tool = async () => {}, prior = '', limits?: string) {

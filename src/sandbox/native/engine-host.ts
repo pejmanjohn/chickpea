@@ -27,7 +27,7 @@ import {
   type EngineLinkCall, type EngineLinkRefusal, type EngineLinkResult, type EngineReport, type EngineTurnRef,
 } from './engine-contract.ts';
 import { EngineTiming } from './engine-timing.ts';
-import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
+import { readProgress, engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, type EngineLinkRequest } from './practice-worker.ts';
 
 /**
  * The Agent object's side of a native engine's link. Each turn has one
@@ -88,7 +88,7 @@ export interface EngineHostLink extends SlackHarnessLink {
 export interface EngineHost {
   authorizeSource?(source: ClaimSource): boolean;
   prepare(turn: EngineTurnRef, readyBy?: number): Promise<EngineLinkResult>;
-  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference): EngineHostLink;
+  open(turn: EngineTurnRef, expiresAt?: number, timing?: MainTiming, early?: EarlyReference, replacement?: 'file_check'): EngineHostLink;
   /** The usage report of the model request the current step permitted, once. Ends the step. */
   takeReport(onUnspent?: () => void): EngineReport | undefined;
   /** False if the companion did not confirm revocation in time. */
@@ -232,6 +232,7 @@ function createHost(
   let report: EngineReport | undefined;
   let source: ClaimSource | undefined;
   let revision: string | undefined;
+  let erasedForRepair = false;
 
   function authorizeSource(next: ClaimSource) {
     if (!validSource(next)) return false;
@@ -286,7 +287,10 @@ function createHost(
       const target = attempt || hostedOccurrence || fresh || call.op === 'prepare' ? dependencies.sandbox ?? connect() : sandbox;
       const paid = call.op === 'claim' || call.op === 'exchange' && call.request.command.kind === 'permit';
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
-        if (attempt) source = attempt.takeSource();
+        if (attempt) {
+          if (currentHostedAttempt() !== attempt) throw refuse('relaunch');
+          source = attempt.takeSource();
+        }
         if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') {
           reportRefusal(source ? 'source_provider' : 'source_missing');
           return { ok: false, reason: 'no_grant' };
@@ -381,7 +385,7 @@ function createHost(
       prediction ??= { turn, first: jobFor(turn) };
       return link({ op: 'prepare', engine: decodeEngine(turn), turn, readyBy });
     },
-    open(turn, expiresAt, trace, early) {
+    open(turn, expiresAt, trace, early, replacement) {
       turn = { ...turn };
       const refs = submissionFields(turn.flueSubmissionId);
       timing ??= trace;
@@ -390,18 +394,29 @@ function createHost(
       if (attempt) {
         const engine = decodeEngine(turn);
         if (early) throw refuse('early');
-        if (firstJobId || openedAttempts.has(attempt)) throw refuse('relaunch');
+        if (firstJobId || currentHostedAttempt() !== attempt) throw refuse('relaunch');
+        if (owner) {
+          // A different host cannot inherit the erased grant, even for the same staged job.
+          if (replacement !== 'file_check' || opened.length !== 1 || !erasedForRepair ||
+              expiresAt !== owner.first.expiresAt) throw refuse('relaunch');
+          if (turn.connection !== undefined && turn.connection !== owner.turn.connection) throw refuse('source_generation');
+        } else if (replacement || openedAttempts.has(attempt)) throw refuse('relaunch');
+        if (turn.installation !== undefined && turn.installation !== attempt.installationId) throw refuse('installation');
         if (!attempt.live()) throw new EngineLinkRefused('no_grant');
         if (turn.instanceId !== attempt.instanceId) throw refuse('instance');
         if (turn.flueSubmissionId !== attempt.submissionId) throw refuse('submission');
         if (turn.agentId !== attempt.plan.agentId) throw refuse('agent');
         if (engine !== attempt.plan.harness) throw refuse('harness');
         if (specs[engine].provider + turn.apiModel !== attempt.plan.model) throw refuse('model_mismatch');
-        openedAttempts.add(attempt);
-        turn.installation = attempt.installationId;
+        if (owner) turn = { ...owner.turn };
+        else {
+          openedAttempts.add(attempt);
+          turn.installation = attempt.installationId;
+        }
       }
-      const job = attempt ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS,
-        firstSubmission(attempt.installationId, turn)) : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
+      const job = attempt
+        ? jobFor(turn, attempt.dispatch + ENGINE_TURN_MAX_MS, owner ? undefined : firstSubmission(attempt.installationId, turn))
+        : jobFor(turn, early?.expiresAt ?? expiresAt, owner ? undefined : firstJobId);
       if (installationId) Object.freeze(job);
       if (early) {
         if (owner) throw new EngineLinkRefused('no_grant');
@@ -444,7 +459,7 @@ function createHost(
         get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[decodeEngine(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
         restore(completed, restoredFileCheck) {
-          if (attempt) throw new EngineLinkRefused('no_grant');
+          if (attempt && (!replaces || !restoredFileCheck || !completed.length || history.restoredFileCheck)) throw refuse('relaunch');
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
         async exchange(request, terminal = false, retry) {
@@ -463,6 +478,7 @@ function createHost(
           let result: EngineLinkResult;
           const connection = connections || 1;
           if (command.kind === 'start') {
+            if (attempt && replaces && !history.restoredFileCheck) throw refuse('relaunch');
             unclaimed = false;
             maxImageBytes = 0;
             sealed = false;
@@ -501,7 +517,7 @@ function createHost(
                   if (unclaimed) releasing ??= Promise.resolve(true);
                 }
               }
-              if (attempt && result.ok) currentRunFees()?.postChatFee();
+              if (attempt && !replaces && result.ok) currentRunFees()?.postChatFee();
               if (firstJobId && result.ok && result.occurrenceReport !== 1) throw new EngineLinkRefused('unavailable');
             }
           } else {
@@ -549,6 +565,9 @@ function createHost(
             pageBoot = firstJobId ? undefined : result.pageBoot;
             // The first media-capable peers accepted 1 MiB per picture.
             maxImageBytes = Math.min(result.maxImageBytes ?? 1024 * 1024, MAX_ENGINE_IMAGE_BYTES);
+          }
+          if (attempt && !replaces && !terminal && command.kind === 'erase') {
+            erasedForRepair = readProgress(job, result.reply).kind === 'erased';
           }
           if (command.kind === 'stop' || command.kind === 'erase') {
             sealed = true;

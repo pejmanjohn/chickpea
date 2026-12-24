@@ -163,7 +163,7 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
   let stopped = false;
   const onStop = () => { stopped = true; };
   const harness = new SlackHarnessTurn({
-    env: input.env, turnJobId, submissionId, singleLaunch: !!claude, settings: engineSettings(plan, engine, input.env),
+    env: input.env, turnJobId, submissionId, hostedChat: !!claude, settings: engineSettings(plan, engine, input.env),
     compaction: { model: plan.model, harness: engine, env: input.env },
     history: !input.early && !!input.shadow && typeof input.shadow === 'object' &&
       'reason' in input.shadow && input.shadow.reason === 'thread_history',
@@ -171,12 +171,12 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
     shadow: claude ? undefined : input.early ? { renderMs: 0, reason: 'static', ...(input.shadow && typeof input.shadow === 'object' ? input.shadow : {}),
       ...input.early } : input.shadow ?? null,
     tools: 'mounted',
-    exportOnlyRepair: !!plan.codingWorkspace,
+    exportOnlyRepair: !!claude || !!plan.codingWorkspace,
     hostRelease: () => hostAnswerRelease(input.env, undefined, plan.conversation.channelId),
     reserved: spec.reserved,
     cleanup: {
       // Keep the erased grant for one authorized file repair until operation exit.
-      terminal: (completed, fileCheck) => !!claude || fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
+      terminal: (completed, fileCheck) => fileCheck || !completed.some(({ name }) => FILE_DELIVERY_PENDING_TOOLS.has(name)),
       release,
     },
     async authorize(phase) {
@@ -205,14 +205,16 @@ export function openEngineTurn(input: OpenEngineTurn): EngineTurn {
       const current = route();
       // A message folded into the turn could come from another requester.
       const replacement = reason === 'summary' || reason === 'memory' || reason === 'file_check' || (reason === 'tools' && spec.fixedTools);
-      const denied = !!claude && (!!launches || !!reason) || launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
+      const hostedLaunch = launches === 0 ? reason === undefined : launches === 1 && reason === 'file_check' && !releasing;
+      const denied = claude ? !hostedLaunch : launches >= MAX_TURN_LAUNCHES || (launches > 0 && !replacement);
       const refusal = denied ? 'relaunch' : engineRouteRefusal(current, plan);
       if (refusal || !current) {
         engineLog('warn', { ...refs, event: 'chickpea.native_engine.launch_refused', refusal });
         throw new EngineStepError('engine_launch_refused');
       }
       launches++;
-      return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined);
+      return host.open(reference(), expiresAt, timing, launches === 1 ? input.early : undefined,
+        claude && reason === 'file_check' ? reason : undefined);
     },
   });
   return {

@@ -77,7 +77,7 @@ export interface SlackSubmission {
   shadow?: unknown;
   history?: boolean;
   /** Hosted Slack checks admission inside its bounded authorization before issue. */
-  singleLaunch?: boolean;
+  hostedChat?: boolean;
   compaction?: import('./engine-history.ts').HistoryRoute;
   hostRelease?(): AnswerReleaseSetting | false;
   turnJobId: string;
@@ -314,7 +314,7 @@ export class SlackHarnessTurn {
   private readonly authority: ReturnType<typeof enginePermitAuthority>;
 
   constructor(private readonly submission: SlackSubmission) {
-    this.authority = submission.singleLaunch ? phase => submission.authorize(phase)
+    this.authority = submission.hostedChat ? phase => submission.authorize(phase)
       : enginePermitAuthority(submission.env, phase => submission.authorize(phase));
   }
 
@@ -360,7 +360,6 @@ export class SlackHarnessTurn {
       });
       prompt.instructions = prompt.instructions.replace(/\nDate: [^\n]+(?=\nWorking directory: \/home\/user$)/, '\nDate: ' + date);
     }
-    if (this.submission.singleLaunch && (prompt.fileCheck || this.session)) throw new EngineStepError('engine_single_launch');
     if (prompt.fileCheck) {
       const session = this.session;
       if (this.submission.tools !== 'mounted' || !session?.answer || session.fileCheck ||
@@ -377,6 +376,7 @@ export class SlackHarnessTurn {
         previousAnswer: session.answer, continuation: prompt.fileCheck,
       });
     }
+    if (this.submission.hostedChat && this.session) throw new EngineStepError('engine_single_launch');
     if (this.session && !prompt.message.startsWith(this.session.prompt + '\n\n')) {
       throw new EngineStepError('engine_follow_up_expected');
     }
@@ -400,7 +400,7 @@ export class SlackHarnessTurn {
       const withdrawn = history.withdrawn;
       const updating = history.items[0]?.role === 'summary';
       const fitted = history.fit(route, turn);
-      if (this.submission.singleLaunch && (room < 0 || tokens < 0 || fitted && fitted.omitted > withdrawn)) {
+      if (this.submission.hostedChat && (room < 0 || tokens < 0 || fitted && fitted.omitted > withdrawn)) {
         throw new EngineStepError('engine_history_limit');
       }
       // Trimming can still launch a large current request. A summary
