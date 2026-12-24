@@ -1,3 +1,4 @@
+import { submissionRefFields } from '../../observability/engine-log.ts';
 import { createHash } from 'node:crypto';
 import { codecFor, failurePhases, type Failure, type Method, type Reason } from './engine-telemetry.ts';
 import { clock, type engineTimingOrigin } from './engine-clock.ts';
@@ -50,7 +51,7 @@ export function containerRef(id: string) {
   return 'container_' + createHash('sha256').update(id).digest('hex').slice(0, 24);
 }
 
-export interface TimingRefs { turnRef: string; launchRef: string }
+export interface TimingRefs { flueSubmissionRef?: string; turnRef: string; launchRef: string }
 export interface EngineTrace extends TimingRefs {
   event: 'chickpea.native_engine.trace';
   process: 'main' | 'companion' | 'daemon' | 'outbound';
@@ -167,10 +168,10 @@ export function validRefs({ turnRef, launchRef }: TimingRefs) {
     /^turn_[a-f0-9]{24}$/.test(turnRef) && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(launchRef);
 }
 
-function emit(process: EngineTrace['process'], { turnRef, launchRef }: TimingRefs, anchorMs: number, spans: EngineSpan[], dropped: number) {
+function emit(process: EngineTrace['process'], { turnRef, launchRef, flueSubmissionRef }: TimingRefs, anchorMs: number, spans: EngineSpan[], dropped: number) {
   if (!validRefs({ turnRef, launchRef })) return;
   try {
-    console.info({ event: 'chickpea.native_engine.trace', process, turnRef, launchRef, anchorMs, spans, dropped } satisfies EngineTrace);
+    console.info({ event: 'chickpea.native_engine.trace', process, turnRef, launchRef, ...submissionRefFields(flueSubmissionRef), anchorMs, spans, dropped } satisfies EngineTrace);
   } catch { /* Timing never gates a turn. */ }
 }
 
@@ -208,12 +209,12 @@ export function emitDaemonTiming(refs: TimingRefs, data: number[]) {
 
 // Report a failed turn on the poll that observes it, even when the later
 // container teardown trace is unavailable. No CLI text crosses the boundary.
-export function emitDriverFailure({ turnRef, launchRef }: TimingRefs, data: number[], previous?: number[]) {
+export function emitDriverFailure({ turnRef, launchRef, flueSubmissionRef }: TimingRefs, data: number[], previous?: number[]) {
   const failure = (snapshot: number[]) => daemonSpans(snapshot)?.findLast(
     span => codecFor(span.phase) && span.outcome === 'error');
   const latest = failure(data);
   if (!latest || previous && previous[0] === data[0] && failure(previous)?.startMs === latest.startMs) return;
-  try { codecFor(latest.phase)!.failure({ turnRef, launchRef }, latest); }
+  try { codecFor(latest.phase)!.failure({ turnRef, launchRef, ...submissionRefFields(flueSubmissionRef) }, latest); }
   catch { /* Timing never gates a turn. */ }
   return true;
 }

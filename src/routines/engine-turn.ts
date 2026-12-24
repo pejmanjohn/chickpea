@@ -1,3 +1,4 @@
+import { EngineStepError, stepMarker } from '../observability/engine-failure.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
 import { FlueError, type DeliveredMessage } from '@flue/runtime';
@@ -98,7 +99,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     const reason = !route || !workspaceVendor(route.provider) || !plan.runtimeModel ? 'route'
       : await warmRefusal(env, route.provider) || routeRefusal(env, plan);
     if (reason) {
-      hostedOccurrenceRefusal('bind', reason, target.occurrenceId, env);
+      hostedOccurrenceRefusal('bind', reason, target.occurrenceId, env, submissionId);
       return refuse();
     }
   }
@@ -108,12 +109,12 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     const by = Math.min(target.expiresAt, Date.now() + 15_000);
     const decision = await boundedOwnerWait(() => check(starting, nonce), by).catch(() => undefined);
     if (decision === undefined) {
-      hostedOccurrenceRefusal(site, 'timeout', target.occurrenceId, env);
+      hostedOccurrenceRefusal(site, 'timeout', target.occurrenceId, env, submissionId);
       return 'turn_ended' as const;
     }
     if (typeof decision === 'string' && decision !== 'allowed') {
       if (decision === 'stopped') stopped = true;
-      hostedOccurrenceRefusal(site, decision, target.occurrenceId, env);
+      hostedOccurrenceRefusal(site, decision, target.occurrenceId, env, submissionId);
       if (decision === 'route_changed' || decision === 'renewal_failed' ||
           decision === 'member_inactive' || decision === 'agent_changed') await reports.onRefusal(decision);
     }
@@ -128,7 +129,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   let verified = false;
   let terminal: Promise<void> | undefined;
   const harness = new SlackHarnessTurn({
-    env, turnJobId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
+    env, turnJobId, submissionId, settings: engineSettings(plan, target.engine, env), tools: 'mounted', reserved: spec.reserved,
     exportOnlyRepair: 'schedule',
     prompt: messages => verified ? scheduledPrompt(message, repair, messages) : refuse(),
     cleanup: {
@@ -154,10 +155,11 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     try {
       try { await harness.close(); }
       finally {
-        if (!await host.release()) throw new Error('Engine revocation unconfirmed.');
+        if (!await host.release()) throw new EngineStepError('engine_revocation_unconfirmed', 'Engine revocation unconfirmed.');
       }
     } catch (cause) {
-      throw new FlueError({ type: 'routine_engine_close', message: 'The routine could not complete safely.',
+      throw new FlueError({ type: 'routine_engine_close',
+        message: cause instanceof EngineStepError ? stepMarker(cause.reason) : 'The routine could not complete safely.',
         details: '', dev: '', cause });
     } finally {
       // Finish the occurrence's workspaces before the terminal tool can release a result.

@@ -27,7 +27,7 @@ const pending = new WeakMap<AttemptModelAccess, HostedAttempt>();
 export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instanceId: string, submissionId: string) {
   const target = currentFlueObservationContext()?.target;
   function deny(reason: HostedReason) {
-    hostedRefusal('lookup', reason, target?.turnJobId, env);
+    hostedRefusal('lookup', reason, target?.turnJobId, env, submissionId);
     return refused();
   }
   if (!target?.generation) throw deny('generation');
@@ -42,7 +42,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   let installationId: string | undefined;
   try { installationId = requireInstallationScope(env)?.installationId; }
   catch (error) {
-    hostedRefusal('lookup', 'scope', turnJobId, env);
+    hostedRefusal('lookup', 'scope', turnJobId, env, submissionId);
     throw error;
   }
   if (!installationId) throw deny('scope');
@@ -60,7 +60,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
   function report(site: HostedSite, reason: HostedReason): false {
     if (!reported.has(reason)) {
       reported.add(reason);
-      hostedRefusal(site, reason, turnJobId, env);
+      hostedRefusal(site, reason, turnJobId, env, submissionId);
     }
     return false;
   }

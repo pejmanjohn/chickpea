@@ -1,3 +1,5 @@
+import { engineLog, submissionFields } from '../../observability/engine-log.ts';
+import { EngineStepError } from '../../observability/engine-failure.ts';
 import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
 import { hostedSourceRefusal } from '../../config/hosted-source-verifier.ts';
 import type { FrozenModelRoute } from '../../config/model-route-record.ts';
@@ -94,8 +96,8 @@ export interface EngineHost {
 }
 
 /** One content-free line per page view that ends without a picture on this side. */
-export function unrendered(outcome: 'unsupported' | 'refused', reason: EngineLinkRefusal | 'host' | 'mismatch' | 'error'): undefined {
-  console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
+export function unrendered(outcome: 'unsupported' | 'refused', reason: EngineLinkRefusal | 'host' | 'mismatch' | 'error', submissionId?: string): undefined {
+  engineLog('info', { ...submissionFields(submissionId), event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
 }
 
 export function engineHost(
@@ -153,11 +155,11 @@ export function occurrenceHost(
       const { source, occurrenceProof: proof } = decision;
       const reason = hostedSourceRefusal(env, source, specs[engine].provider.slice(0, -1) as ClaimSource['provider'], route.connection,
         { target, route, proof, nonce });
-      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env);
+      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env, turn.flueSubmissionId);
       if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
-        return hostedRefusal('source', 'source_expired', turn.turnJobId, env);
+        return hostedRefusal('source', 'source_expired', turn.turnJobId, env, turn.flueSubmissionId);
       }
-      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env);
+      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env, turn.flueSubmissionId);
     },
     takeReport: host.takeReport,
     get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
@@ -200,7 +202,7 @@ function createHost(
   const id = engineSandboxId(turnJobId, installationId);
   const attempt = installationId && currentHostedAttempt() || undefined;
   function reportRefusal(reason: HostedReason) {
-    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env);
+    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env, owner?.turn.flueSubmissionId);
     else attempt?.report('host', reason);
   }
   function refuse(reason: HostedReason) {
@@ -381,6 +383,7 @@ function createHost(
     },
     open(turn, expiresAt, trace, early) {
       turn = { ...turn };
+      const refs = submissionFields(turn.flueSubmissionId);
       timing ??= trace;
       if (releasing) throw refuse('ended');
       if (turn.turnJobId !== turnJobId) throw refuse('active_turn');
@@ -416,9 +419,9 @@ function createHost(
       let pageBoot: string | undefined;
       async function renderPage(seq: number, pdf: Uint8Array, page: number, pages: number) {
         const boot = pageBoot;
-        if (!boot || !pagePdf(pdf)) return unrendered('unsupported', 'host');
+        if (!boot || !pagePdf(pdf)) return unrendered('unsupported', 'host', turn.flueSubmissionId);
         const { pageJpeg } = await import('./pdf-page.ts');
-        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return unrendered('unsupported', 'host');
+        if (!maxImageBytes || releasing || pageBoot !== boot || opened.at(-1) !== job.submissionId) return unrendered('unsupported', 'host', turn.flueSubmissionId);
         // A stored ZIP member may be a view onto the entire archive.
         const body = pdf.byteLength === pdf.buffer.byteLength ? pdf : Uint8Array.from(pdf);
         // Bypass reconnect. A lost reply must not deliver the document twice.
@@ -426,13 +429,15 @@ function createHost(
           ...(early && consumer ? { consumer } : {}) }, true);
         if (result?.ok && result.pageBoot === boot && pageBoot === boot && result.seq === seq &&
             !releasing && opened.at(-1) === job.submissionId && pageJpeg(result.jpeg)) return result.jpeg;
-        unrendered('refused', result?.ok === false ? closedReason(result.reason) : result ? 'mismatch' : 'error');
+        unrendered('refused', result?.ok === false ? closedReason(result.reason) : result ? 'mismatch' : 'error', turn.flueSubmissionId);
       }
       let followUp = false;
+      let rejectedTool: number | undefined;
       // A denied first authority check precedes start. There is no session to erase.
       let unclaimed = hostedOccurrence && !replaces;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
+        get rejectedTool() { return rejectedTool; },
         get followUp() { return followUp; },
         get unclaimed() { return unclaimed; },
         get media() { return maxImageBytes > 0; },
@@ -471,7 +476,7 @@ function createHost(
               result = mismatch === 'none'
                 ? await link({ op: 'claim', turn, request: { job, command }, attachBy: early.attachBy, consumer })
                 : { ok: false, reason: 'no_grant' };
-              console.info({ event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
+              engineLog('info', { ...refs, event: 'chickpea.native_engine.early_attach', turnRef: opaqueTurnRef(turnJobId),
                 attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch,
                 pages: result.ok && result.media === true && !!result.pageBoot });
             } else {
@@ -517,7 +522,7 @@ function createHost(
                 result.reason !== 'lost' && result.reason !== 'unavailable') sealed = true;
             const hours = result.reason === 'capacity' ? result.monthlyHours : undefined;
             if (command.kind === 'start' && sealed && typeof hours === 'number' && hours > 0 && Number.isSafeInteger(hours)) {
-              console.warn({ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'monthly_hours', hours });
+              engineLog('warn', { ...refs, event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'monthly_hours', hours });
               if (!replaces && !prediction) {
                 unclaimed = true;
                 releasing ??= Promise.resolve(true);
@@ -532,7 +537,7 @@ function createHost(
               await dependencies.onRefusal?.('capacity');
             }
             const kind = command.kind;
-            console.warn({ event: 'chickpea.native_engine.link_refused',
+            engineLog('warn', { ...refs, event: 'chickpea.native_engine.link_refused',
               command: ['start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase'].includes(kind) ? kind : 'unknown',
               reason: closedReason(result.reason) });
             if (unclaimed && result.reason === 'capacity' && hours === undefined) throw new SubscriptionBusy();
@@ -552,6 +557,7 @@ function createHost(
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.refusal || result.report?.seq === permit) report = result.report;
+          rejectedTool = result.rejectedTool;
           return result.reply;
         },
       };
@@ -564,7 +570,7 @@ function createHost(
       permit = undefined;
       // A second tool in the same response can close a step without a spend.
       // A reconstructed Stop observes only the last spend. It never drives a step.
-      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new Error('Unreported model request.');
+      if (owner && !taken?.refusal && spent > accounted + (taken ? 1 : 0)) throw new EngineStepError('engine_usage_unreported', 'Unreported model request.');
       accounted = spent;
       return taken;
     },

@@ -38,11 +38,12 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit' | 'followUp'> = {},
+  capabilities: Pick<SlackHarnessLink, 'rejectedTool' | 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit' | 'followUp'> = {},
   reserved?: RegExp,
   fileCheckMode: boolean | 'workspace' = false,
   host = false,
   history = false,
+  overrides: Partial<ConstructorParameters<typeof SlackHarnessTurn>[0]> = {},
 ) {
   const sent: LinkRequest['command'][] = [];
   const reasons: (string | undefined)[] = [];
@@ -67,6 +68,7 @@ function harness(
         },
       };
     },
+    ...overrides,
   });
   return { turn, sent, restores, reasons, checks };
 }
@@ -139,7 +141,8 @@ test('a file check resumes only its answered request, once, with its calls, answ
   ], undefined, undefined, 'mounted', {}, /^cp_/);
   await assert.rejects(turn.step(resuming, signal), /file check/);
   await withConversation(async () => {
-    await assert.rejects(turn.step(resuming, signal), /file check/);
+    assert.throws(() => slackHarnessPrompt([question, fileCheck('What color?', 'C1', true)], turnJobId), { reason: 'engine_file_check_mismatch' });
+    await assert.rejects(turn.step(resuming, signal), { reason: 'engine_file_check_unexpected' });
     assert.equal(sent.length, 0);
     await turn.step(messages, signal);
     await assert.rejects(turn.step(resuming, signal), /file check/);
@@ -242,7 +245,7 @@ test('a worker gets only an approved tool and the result of its own call', async
   const messages = [{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question];
   assert.deepEqual(await turn.step(messages, signal), { kind: 'tool', name: 'orders', args: { order: '42' }, callId: 'call' });
   assert.deepEqual(await turn.step([...messages, call(), result], signal), { kind: 'answer', text: 'Blue' });
-  await assert.rejects(turn.step(messages, signal), /new Slack follow-up/);
+  await assert.rejects(turn.step(messages, signal), { reason: 'engine_follow_up_expected' });
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'result', 'permit', 'erase']);
   assert.ok(sent[0]?.kind === 'start');
@@ -253,7 +256,7 @@ test('a worker gets only an approved tool and the result of its own call', async
 test('a Slack step can spend only one permit and the next step must earn a new one', async () => {
   const first = { kind: 'model', seq: 1 } as const;
   const duplicate = harness([first, { kind: 'model', seq: 2 }]);
-  await assert.rejects(duplicate.turn.step([system, question], signal), /second Slack model request/);
+  await assert.rejects(duplicate.turn.step([system, question], signal), { reason: 'engine_second_request' });
   assert.equal(duplicate.sent.filter((command) => command.kind === 'permit').length, 1);
   await duplicate.turn.close();
   for (const next of [{ kind: 'answer', text: 'Wrong' } as const, { ...read, seq: 3, callId: 'another' }]) {
@@ -306,7 +309,7 @@ test('revocation during a held poll suppresses the pending prefix at the next wi
     if (phase === 'prefix') checks.push(Date.now());
     return Date.now() < 1080;
   });
-  const result = assert.rejects(run(delta => parts.push(delta)), /access ended/);
+  const result = assert.rejects(run(delta => parts.push(delta)), { reason: 'engine_access_ended' });
   await polling.promise;
   await new Promise<void>(resolve => setImmediate(resolve));
   t.mock.timers.tick(80);
@@ -368,7 +371,9 @@ test('only an acknowledged declaration releases new text from its own authorized
       assert.deepEqual(waits, [25, 25]);
     } else if (scenario === 'beforeText') {
       assert.deepEqual(await outcome, { kind: 'tool', name, callId: 'other', args: read.args, afterTool: true });
-    } else await assert.rejects(outcome, /Unexpected Slack answer|lost its place|access ended/, scenario);
+    } else await assert.rejects(outcome, { reason:
+      scenario === 'mismatch' ? 'engine_answer_diverged' : scenario === 'revoked' ? 'engine_access_ended'
+        : scenario === 'retry' || scenario === 'tool' ? 'engine_prefix_interrupted' : 'engine_answer_prefix' }, scenario);
     assert.deepEqual(parts, scenario === 'repeated' ? ['Blue '] :
       scenario === 'foreign' || refused || scenario === 'beforeText' ? [] : ['Blue '], scenario);
     assert.deepEqual(sent.filter(({ kind }) => kind === 'permit'), [
@@ -651,14 +656,14 @@ test('the retained history limit counts UTF-8 bytes across replacements', async 
   const second = fauxAssistantMessage(fauxToolCall('orders', { order: '42' }, { id: 'second' }), { stopReason: 'toolUse' });
   await turn.step([system, question], signal);
   await turn.step(first, signal);
-  await assert.rejects(turn.step([...first, second, { ...page, toolCallId: 'second' }], signal), /history limit/);
+  await assert.rejects(turn.step([...first, second, { ...page, toolCallId: 'second' }], signal), { reason: 'engine_tool_history_limit' });
   await turn.close();
   assert.equal(restores.length, 1);
   assert.equal(sent.filter(({ kind }) => kind === 'start').length, 2);
 });
 
 test('a skill can add a tool mid-turn only after the previous worker exits and the result matches', async () => {
-  for (const mode of ['ok', 'no access', 'changed result', 'wrong model', 'late', 'no exit', 'revoked', 'restore failed']) {
+  for (const mode of ['ok', 'no access', 'changed result', 'wrong model', 'late', 'no exit', 'revoked', 'restore failed', 'no restore']) {
     const commands: string[] = [];
     let restored: readonly CompletedSlackTool[] | undefined;
     const events: LinkProgress[] = [
@@ -676,10 +681,10 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
           job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(), generation: 1,
             fundingId: 'offline', model: expiresAt && mode === 'wrong model' ? 'other' : 'fixture',
             expiresAt: expiresAt ? expiresAt + (mode === 'late' ? 1 : 0) : Date.now() + 30_000 },
-          restore(completed) {
+          ...(mode !== 'no restore' && { restore(completed: readonly CompletedSlackTool[]) {
             if (mode === 'restore failed') throw new Error('Slack restore failed.');
             restored = completed;
-          },
+          } }),
           async exchange({ job, command }) {
             commands.push(command.kind);
             if (mode === 'no exit' && command.kind === 'stop') throw new Error('No exit');
@@ -701,7 +706,10 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
       assert.deepEqual(restored, [{ name: 'orders', callId: 'call', args: { order: '42' }, output: 'blue' }]);
       await turn.close();
     } else {
-      await assert.rejects(next, /No exit|Slack/);
+      if (mode === 'no exit' || mode === 'restore failed') await assert.rejects(next, /No exit|Slack/);
+      else await assert.rejects(next, { reason: mode === 'no restore' ? 'engine_restore_unavailable' :
+        mode === 'wrong model' || mode === 'late' ? 'engine_replacement_invalid' :
+        mode === 'changed result' ? 'engine_result_mismatch' : 'engine_access_ended' });
       assert.equal(commands.filter((command) => command === 'start').length, 1);
       assert.equal(restored, undefined);
       if (mode !== 'no exit') await turn.close();
@@ -718,7 +726,7 @@ test('a matching error reaches the worker and the turn continues to its answer',
   ], undefined, undefined, 'mounted');
   await turn.step([system, question], signal);
   const failure = { ...result, isError: true, content: [{ type: 'text' as const, text: 'Refused' }] };
-  await assert.rejects(turn.step([system, question, call(), { ...failure, toolCallId: 'other' }], signal), /mismatched/);
+  await assert.rejects(turn.step([system, question, call(), { ...failure, toolCallId: 'other' }], signal), { reason: 'engine_result_mismatch' });
   assert.deepEqual(await turn.step([system, question, call(), failure], signal), { kind: 'answer', text: 'Denied.' });
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'Refused', error: true });
   await turn.close();
@@ -744,7 +752,10 @@ test('a matching tool ID alone does not bind a different Slack request or differ
   ]) {
     const { turn, sent } = harness([{ kind: 'model', seq: 1 }, read, { kind: 'answer', text: 'Wrong order' }]);
     await turn.step([system, question], signal);
-    await assert.rejects(turn.step([system, ...history, result], signal), /Slack/);
+    await assert.rejects(turn.step([system, ...history, result], signal), {
+      reason: history[0] === question ? 'engine_result_mismatch' :
+        String(history[0]?.content).includes('Other thread') ? 'engine_turn_missing' : 'engine_request_changed',
+    });
     await turn.close();
     assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
   }
@@ -757,6 +768,7 @@ test('two simultaneous steps cannot launch two workers or share a permit', async
   const [one, two] = await Promise.allSettled([first, second]);
   assert.equal(one.status, 'fulfilled');
   assert.equal(two.status, 'rejected');
+  assert.equal(two.reason.reason, 'engine_concurrent_step');
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'erase']);
 });
@@ -783,7 +795,7 @@ test('an answer arriving after the worker lease is unusable', async (t) => {
     if (++checks === 3) t.mock.timers.tick(30_000);
     return true;
   });
-  await assert.rejects(turn.step([system, question], signal), /expired/);
+  await assert.rejects(turn.step([system, question], signal), { reason: 'engine_expired' });
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
 });
@@ -822,7 +834,7 @@ test('a worker that stays in stopping cannot extend cleanup or be marked erased'
     return { kind: 'stopping' };
   });
   await turn.step([system, question], signal);
-  await assert.rejects(turn.close(), /expired/);
+  await assert.rejects(turn.close(), { reason: 'engine_expired' });
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop']);
 });
 
@@ -950,7 +962,7 @@ test('a declared host step refuses a tool after showing a checked prefix', async
     { ...read, seq: 4, callId: 'other', name: 'stream_answer', args: {} },
   ], undefined, true);
   const parts: string[] = [];
-  await assert.rejects(run(delta => parts.push(delta)), /Slack worker ended or lost its place/);
+  await assert.rejects(run(delta => parts.push(delta)), { reason: 'engine_prefix_interrupted' });
   assert.deepEqual(parts, ['Blue ']);
 });
 
@@ -965,7 +977,7 @@ test('a host tool result must preserve the exact preamble shown before its call'
   assert.ok(step.kind === 'tool' && step.preamble === parts[0]);
   const reply = call();
   reply.content.unshift({ type: 'text', text: 'Changed ' });
-  await assert.rejects(turn.step([system, question, reply, result], signal), /Missing or mismatched Slack tool result/);
+  await assert.rejects(turn.step([system, question, reply, result], signal), { reason: 'engine_result_mismatch' });
   assert.equal(sent.some(command => command.kind === 'result'), false);
   reply.content[0] = { type: 'text', text: 'Checking ' };
   assert.deepEqual(await turn.step([system, question, reply, result], signal), { kind: 'answer', text: 'Done.' });
@@ -1262,7 +1274,7 @@ test('Stop drops the buffered picture before cleanup, including a failed cleanup
     'mounted', { media: true });
   await turn.step(pictureMessages, signal);
   assert.equal(turn.attachPicture('call', picture, receipt), 'attached');
-  await assert.rejects(turn.close(), /cleanup unconfirmed/);
+  await assert.rejects(turn.close(), { reason: 'engine_stop_unconfirmed' });
   assert.equal(turn.attachPicture('call', picture, receipt), 'unavailable');
   assert.ok(!JSON.stringify(turn).includes(picture.bytes));
   assert.deepEqual(sent.map(c => c.kind), ['start', 'permit', 'stop']);
@@ -1402,7 +1414,7 @@ test('only the bound upload pair gets excerpts and a later correction stays last
       }
       const messages: Message[] = [system, ...pair, request('Actually, summarize only.')];
       if (altered === 'job') {
-        await assert.rejects(turn.step(messages, signal), /Expected the current Slack turn/);
+        await assert.rejects(turn.step(messages, signal), { reason: 'engine_turn_missing' });
         assert.equal(reads, 0);
         continue;
       }
@@ -1522,3 +1534,75 @@ test('a page cannot return after its pending read is closed or start after expir
   assert.equal(await render('call', bytes, 2, 3), undefined);
   assert.equal(calls, 1);
 });
+
+for (const [name, check, expected] of [
+  ['mcp__chickpea__lookup', 'not_bound', 'orders'], ['Bash', 'not_bound', 'Bash'],
+  ['private_model_name', 'not_bound', 'unknown'], ['lookup', 'no_permit', 'orders'],
+  ['lookup', 'duplicate_call', 'orders'], ['cp_rejected_tool', 'placeholder_mounted', 'Read'],
+  ['cp_rejected_tool', 'unknown', 'unknown'], ['cp_rejected_tool', 'cli', 'unknown'], ['cp_rejected_tool', 'cli', 'orders'],
+] as const) test('only an identified tool can be named on rejection ' + check + ' ' + expected, async t => {
+  const lines: Record<string, unknown>[] = [];
+  for (const level of ['warn', 'info', 'log', 'error'] as const) t.mock.method(console, level, (...args: unknown[]) => lines.push(...args as Record<string, unknown>[]));
+  const before = check === 'no_permit' ? [] : [{ kind: 'model' as const, seq: 1 }];
+  if (check === 'duplicate_call') before.push({ kind: 'model', seq: 3 });
+  const { turn } = harness([
+    ...before.slice(0, 1), ...(check === 'duplicate_call' ? [read, ...before.slice(1)] : []),
+    { ...read, name, args: name === rejectedRead.name ? {} : { secret: 'private_argument' },
+      seq: check === 'duplicate_call' ? 4 : before.length + 1 },
+  ], undefined, undefined, undefined, { rejectedTool: check === 'placeholder_mounted' ? -2 : expected === 'orders' ? 1 : check === 'cli' ? 0 : undefined });
+  const messages: Message[] = [check === 'placeholder_mounted' ? { ...system, toolsAdded: [tool, { ...tool, name }] } : system,
+    request('private_prompt https://private.invalid')];
+  if (check === 'duplicate_call') {
+    await turn.step(messages, signal);
+    messages.push(call(), result);
+  }
+  if (check === 'cli' || check === 'unknown') assert.deepEqual(await turn.step(messages, signal), { kind: 'tool', name, args: {}, callId: 'call' });
+  else await assert.rejects(turn.step(messages, signal), { reason: 'engine_tool_' + check });
+  await turn.close();
+  assert.doesNotMatch(JSON.stringify(lines), /private_|private\.invalid/);
+  assert.deepEqual(lines.filter(line => line.event === 'chickpea.native_engine.tool_rejected')
+    .map(line => [line.check, line.tool]), [[check, expected]]);
+});
+
+for (const [reason, messages] of [
+  ['engine_request_missing', [system]], ['engine_turn_missing', [user('unframed')]],
+  ['engine_text_part', [{ ...question, content: [] }]],
+  ['engine_turn_invalid', [user(`<slack_message turnJobId="${turnJobId}">invalid`)]],
+  ['engine_file_check_invalid', [fileCheck(), question]],
+] as const) test('prompt rejects ' + reason, () => {
+  assert.throws(() => slackHarnessPrompt([...messages] as Message[], turnJobId), { reason });
+});
+
+for (const [reason, progress] of [
+  ['engine_worker_stopped', { kind: 'stopped' }],
+  ['engine_sequence', { kind: 'model', seq: 2 }],
+  ['engine_answer_unpermitted', { kind: 'answer', text: 'private_answer' }],
+  ['engine_answer_prefix', { kind: 'running', prefix: { seq: 1, text: 'private_answer' } }],
+  ['engine_follow_up_receipt', { ...read, seq: 1, received: 1 }],
+  ['engine_reply_invalid', { kind: 'model', seq: -1 }],
+] as const) test('link progress rejects ' + reason, async () => {
+  const { turn } = harness([progress]);
+  await assert.rejects(turn.step([system, question], signal), { reason });
+  await turn.close();
+});
+
+for (const reason of ['engine_summary_state', 'engine_summary_limit', 'engine_tool_in_summary'] as const) {
+  test('summary rejects ' + reason, async () => {
+    const compaction = { harness: 'codex', model: 'openai/gpt-5.5' };
+    const { turn } = harness([{ kind: 'model', seq: 1 }, rejectedRead], undefined, undefined, 'mounted',
+      {}, undefined, false, false, false, reason === 'engine_summary_state' ? {} : { compaction });
+    await assert.rejects(turn.step([], signal, undefined, {
+      instructions: 'summarize', message: 'text', reads: [], maxOutputTokens: reason === 'engine_summary_limit' ? 2_000_000 : 100,
+    }), { reason });
+    await turn.close();
+  });
+}
+
+for (const reason of ['engine_routine_result', 'engine_routine_access'] as const) {
+  test('terminal result rejects ' + reason, async () => {
+    const name = 'submit_routine_result';
+    const { turn } = harness([{ kind: 'model', seq: 1 }, { ...read, name }], async phase => phase !== 'answer', undefined, 'mounted');
+    await turn.step([{ ...system, toolsAdded: [{ ...tool, name }] }, question], signal);
+    await assert.rejects(turn.finishRoutine(read.args, reason === 'engine_routine_access' ? 'call' : 'wrong', () => turn.close()), { reason });
+  });
+}

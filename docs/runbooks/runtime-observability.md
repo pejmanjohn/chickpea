@@ -182,6 +182,10 @@ For Claude and ChatGPT subscriptions, repeat the bounded query above with
 `worker` set to `<main-worker-name>-native-engine`. In Workers Logs, filter
 `$workers.scriptName` to that service and check `$workers.scriptVersion.id`
 against the companion version. Use the same UTC window as the main turn.
+Search both Workers for one `flueSubmissionRef` from the run. It spans
+launches, replacements, link attempts, model requests and cleanup. Keep
+`turnRef` for narrower searches. Its input varies by event. A blank spare,
+an unbound request or a legacy peer may have no submission reference.
 
 - Filter `event` to `chickpea.native_engine.link_exit`. Pair with
   `link_entry` by operation, time and `turnRef` (a hash of the object
@@ -194,6 +198,14 @@ against the companion version. Use the same UTC window as the main turn.
   A request that cannot reach an owning object leaves no record or counter.
   Delivery is best effort. Each background delivery stops waiting after
   ten seconds.
+- For `denied_grant`, read `reason` on that request. `grant_check` means the
+  initial check failed. `grant_authority` means the returned grant lacked a
+  usable scope or seal. `responses_binding` and `models_binding` identify
+  missing model bindings for generation and catalog reads respectively.
+  `models_reservation` means the catalog reservation could no longer be used.
+  `grant_spend` means the spend was refused or its scope changed. `grant_source`
+  means the source or request was no longer usable after spend.
+  `rejection_proof` means a hosted credential rejection lacked proof.
 - Filter `event` to `chickpea.native_engine.trace` and group by `launchRef`
   for container, daemon and provider timings. Here `turnRef` hashes the
   turn job. `chickpea.codex.launch` and `chickpea.codex.failure` identify
@@ -428,7 +440,7 @@ Two events describe attempts whose ending is still open.
 | Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` |
 | Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` |
 | Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` |
-| Subscription engine | `engine_step_failed`, `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
+| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy `engine_step_failed`, `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
 | Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` |
 | Model route and Flue submission | `model_route_unavailable`, `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
 | Tool validation | `tool_input_validation`, `tool_output_validation` |
@@ -438,8 +450,8 @@ Two events describe attempts whose ending is still open.
 
 Search each of the last eight available `flueSubmissionRefs` as a singular
 `flueSubmissionRef` on `model_step`, `compaction`, `agent.execution_failed`
-and `chickpea.native_engine.step_failed`. The engine's `turnRef` identifies
-its object. Use the submission reference to find the model and step even
+and `chickpea.native_engine.step_failed`. Use the same search in the
+[companion logs](#subscription-companion-logs) to find the model and step even
 when recovery had only a generic stored failure. A pre-dispatch failure
 may have no submission. On `routine.persistence`, `runRef` and `status`
 identify the run and its state at emission. Its `outcome` describes whether
@@ -452,6 +464,33 @@ A schedule request can fail before any run exists. Look for a management
 survives, including on replay, compare `messageDigest` across failures to
 group the same explanation without logging its text. Other management
 refusals log no digest, since their sentences can name a handle or an account.
+
+### Engine step causes
+
+For an engine failure, compare `run.failed.cause` with
+`chickpea.native_engine.step_failed.reason`. A specific confirmed run refusal
+can take precedence. The fixed failure marker preserves the cause and the
+last known `stopReason` and `blocks` through Flue. `none` means no observation
+of that field. Block kinds are deduplicated in a fixed order. They describe
+the response, including a previous step's response if the CLI exited before
+another reply arrived. They contain no answer text.
+
+| Cause or prefix | Where to look |
+| --- | --- |
+| `engine_link_*` | The refusal on the matching `link_exit` and `link_attempt` |
+| `engine_worker_stopped`, `engine_sequence`, `engine_prefix_interrupted`, `engine_reply_*` | Last daemon progress, sequence or reply validation |
+| `engine_tool_*`, `engine_result_mismatch`, `engine_request_changed` | Tool selection, permit, call ID, and matching result |
+| `engine_summary_*`, `engine_history_limit` | Compaction and summary completion |
+| `engine_usage_*`, `engine_report_unavailable`, `engine_credential_*` | Request, report and credential status on the companion |
+| `other` | Unclassified exception. Check the allow-listed `errorKind` on the step. |
+
+The complete vocabulary lives in [engine-failure.ts](../../src/observability/engine-failure.ts).
+For `chickpea.native_engine.tool_rejected`, `check` distinguishes a CLI
+rejection, a missing binding or permit, a repeated call ID, a summary or
+a mounted placeholder. The daemon sends only a numeric index in an optional
+response header. The main Worker resolves it against that step's mounted
+tools or the fixed built-in list. Unrecognized names, missing metadata from
+older peers and invalid indexes yield `unknown`. No tool argument is logged.
 
 ## Turn latency and relay alarm logs
 

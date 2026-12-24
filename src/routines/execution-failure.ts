@@ -1,3 +1,4 @@
+import { EngineStepError, knownStepCause, readStepMarker, replyFields } from '../observability/engine-failure.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
@@ -26,8 +27,15 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
     : stage === 'prepare' ? 'routine_prepare' : 'routine_execution' } as const;
   try {
     let engine: ReturnType<typeof marker>;
+    let reply: ReturnType<typeof replyFields> = {};
+    let step: ReturnType<typeof readStepMarker>;
     const facts = settlementFailureFacts(error, stage === 'model', (value, reason) => {
-      engine ??= value.type === 'routine_engine_close' ? 'engine_step_failed' : marker(reason) ?? marker(value.message);
+      step ??= readStepMarker(reason) ?? readStepMarker(value.message);
+      if (!step && value instanceof EngineStepError) step = { cause: knownStepCause(value.reason) ?? 'other' };
+      if (!engine) {
+        engine = marker(reason) ?? marker(value.message) ?? (value.type === 'routine_engine_close' ? 'engine_step_failed' : undefined);
+        if (engine) reply = replyFields(marker(reason) ? reason : value.message);
+      }
     });
     const reset = facts.find(f => f.platformReset)?.platformReset;
     const kind = facts.findLast(f => f.kind !== 'unknown')?.kind;
@@ -41,7 +49,8 @@ export function runFailure(error: unknown, stage: RunStage): RunFailure {
       return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };
     }
     if (error instanceof ModelRouteUnavailableError) return { ...evidence, cause: 'model_route_unavailable' };
-    if (engine) return { ...evidence, cause: engine };
+    if (step) return { ...evidence, ...step };
+    if (engine) return { ...evidence, cause: engine, ...reply };
     if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };
     const provider = facts.findLast(f => f.providerFailureKind || f.providerErrorCode);
     if (provider && stage === 'model') {

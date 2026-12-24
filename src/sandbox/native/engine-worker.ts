@@ -1,3 +1,4 @@
+import { submissionFields } from '../../observability/engine-log.ts';
 import { companionCall, companionFailure, linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
 import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
@@ -133,7 +134,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
     return companionCall(() => traceCompanionLink(this.#turnRef, input,
-      () => this.#link(input, maxThinkingTokens, arguments.length)));
+      () => this.#link(input, maxThinkingTokens, arguments.length),
+      this.#state?.submissionRef ?? submissionFields(this.#router?.submissionId).flueSubmissionRef));
   }
 
   #link(input: EngineLinkCall, maxThinkingTokens: number | undefined, arity: number) {
@@ -172,18 +174,20 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
   async recordDenied(engine: string, line: unknown, installationId?: string) {
     try {
-      if (this.#state && installationId === this.#installationId) recordOutbound(engine, this.ctx.id.toString(), line);
+      if (this.#state && installationId === this.#installationId) recordOutbound(engine, this.ctx.id.toString(), line, undefined, this.#state.submissionRef);
     } catch { /* No retry for telemetry. */ }
   }
 
   async engineEgress(call: EngineEgressCall, local = false, engine?: string) {
+    const before = this.#state?.submissionRef;
     const reply = await this.#egress(call, local);
     try {
       if (engine && call?.op === 'check' && this.#state && call.installationId === this.#installationId) {
         // Return a one-way byte stream on the existing check. The request and
         // its final timing aren't known until after we return the grant.
         const refs = reply.allow && 'timing' in reply ? reply.timing : undefined;
-        return { ...reply, sink: outboundSink(engine, this.ctx.id.toString(), refs) };
+        const after = this.#state.submissionRef;
+        return { ...reply, sink: outboundSink(engine, this.ctx.id.toString(), refs, !before || before === after ? after : undefined) };
       }
     } catch { /* Logging is optional. */ }
     return reply;

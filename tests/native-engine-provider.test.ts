@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { EngineStepError, type EngineStepCause } from '../src/observability/engine-failure.ts';
+import { runFailure } from '../src/routines/execution-failure.ts';
 import { after, test } from 'node:test';
 
 import { normalizeContext, type AssistantMessage, type Message } from '@earendil-works/pi-ai';
@@ -11,7 +12,8 @@ import {
   createNativeEngineInterceptor, registerNativeEngineModel, TRANSCRIPT_OMITTED_NOTICE, withEngineTurn,
 } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
-import { EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
+import { WebAccessUnavailable, SubscriptionPlanLimit } from '../src/slack/agent-failure.ts';
+import { EngineLinkRefused, SubscriptionBusy } from '../src/sandbox/native/engine-host.ts';
 import { opaqueId } from '../src/work/admission.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
@@ -163,9 +165,11 @@ test('a turn without a thread projection keeps the zero-cost omission and refuse
     const refused = await request(purpose, idle.turn);
     assert.deepEqual([refused.message.stopReason, refused.message.content, refused.row.outcome, refused.row.providerResponseId],
       ['error', [], 'error', null], purpose);
+    assert.equal(runFailure(new Error(refused.message.errorMessage), 'model').cause, 'engine_purpose_refused');
     assert.doesNotMatch(refused.message.errorMessage ?? '', /\d/, 'no digits, which Flue reads as a retryable status');
   }
   const unbound = await request('reply');
+  assert.equal(runFailure(new Error(unbound.message.errorMessage), 'model').cause, 'engine_scope_missing');
   assert.deepEqual([unbound.message.stopReason, unbound.row.outcome, unbound.row.providerResponseId], ['error', 'error', null]);
   assert.equal(idle.seen.steps.length, 0, 'no step ran');
   assert.deepEqual(idle.turn.takeReport(), finalReport, 'and no report was taken');
@@ -339,18 +343,9 @@ test('a plan refusal reaches the occurrence even when the CLI failed and its usa
   assert.deepEqual(reports, ['plan_limit']);
   assert.equal(message.stopReason, 'error');
   assert.deepEqual(tokens(row), [0, 0, 0, 0]);
-  assert.doesNotMatch(JSON.stringify(message), /plan_limit|CLI exited/);
+  assert.doesNotMatch(JSON.stringify(message), /CLI exited/);
+  assert.equal(runFailure(new Error(message.errorMessage), 'model').cause, 'engine_plan_limit');
 });
-
-// Read the actual throw sites, independently of the logger's exact-message map.
-const thrown = ['agents/slack-harness', 'agents/slack-harness-stream', 'agents/native-engine-provider', 'sandbox/native/engine-host']
-  .flatMap(file => [...readFileSync(new URL('../src/' + file + '.ts', import.meta.url), 'utf8')
-    .matchAll(/throw new Error\(['"]([^'"]+)['"]\)/g)].map(match => match[1]!));
-function failure(fragment: string) {
-  const matches = new Set(thrown.filter(message => message.includes(fragment)));
-  assert.equal(matches.size, 1, fragment);
-  return new Error([...matches][0]);
-}
 
 test('a scheduled engine failure carries the same opaque submission reference as its step', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
@@ -360,34 +355,57 @@ test('a scheduled engine failure carries the same opaque submission reference as
   assert.equal(warn.mock.calls[0]?.arguments[0].flueSubmissionRef, opaqueId('fluesubmission', scheduled.submissionId));
 });
 
-test('a failed engine step reports one closed reason and only the opaque turn reference', async t => {
+const typed = [
+  'engine_tool_history_limit', 'engine_tool_unavailable', 'engine_expired', 'engine_erase_unconfirmed',
+  'engine_text_part', 'engine_request_missing', 'engine_file_check_invalid', 'engine_turn_invalid',
+  'engine_file_check_mismatch', 'engine_turn_missing', 'engine_access_ended', 'engine_single_launch',
+  'engine_file_check_unexpected', 'engine_previous_answer_limit', 'engine_follow_up_expected',
+  'engine_history_limit', 'engine_summary_incomplete', 'engine_summary_state', 'engine_summary_limit',
+  'engine_result_mismatch', 'engine_request_changed', 'engine_memory_isolation', 'engine_tool_withdrawn',
+  'engine_replacement_invalid', 'engine_restore_unavailable', 'engine_concurrent_step', 'engine_session_missing',
+  'engine_answer_prefix', 'engine_follow_up_receipt', 'engine_answer_unpermitted', 'engine_answer_diverged',
+  'engine_revocation_unconfirmed', 'engine_prefix_interrupted', 'engine_worker_stopped', 'engine_sequence',
+  'engine_second_request', 'engine_tool_not_bound', 'engine_tool_no_permit', 'engine_tool_duplicate_call',
+  'engine_tool_in_summary', 'engine_tool_placeholder_mounted', 'engine_routine_result', 'engine_routine_access', 'engine_stop_unconfirmed',
+  'engine_usage_duplicate', 'engine_usage_missing', 'engine_answer_changed', 'engine_tool_invalid',
+  'engine_usage_unknown', 'engine_usage_unreported', 'engine_summary_predecessor', 'engine_summary_closed',
+  'engine_summary_usage', 'engine_summary_tool', 'engine_summary_blank', 'engine_launch_refused',
+  'engine_report_unavailable', 'engine_credential_rejected', 'engine_credential_renewal', 'engine_reply_invalid',
+  'engine_reply_foreign', 'engine_scope_missing', 'engine_purpose_refused',
+] as const;
+const links = ['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const;
+type Covered = typeof typed[number] | `engine_link_${typeof links[number]}` | 'other';
+type AllCovered<T extends never> = T;
+export type MissingStepFixture = AllCovered<Exclude<EngineStepCause, Covered>>;
+
+for (const [cause, error] of [
+  ...typed.map(word => [word, new EngineStepError(word, 'private message')] as const),
+  ...links.map(word => [`engine_link_${word}`, new EngineLinkRefused(word)] as const),
+  ['subscription_busy', new SubscriptionBusy()],
+  ['web_access_unavailable', new WebAccessUnavailable()],
+  ['engine_plan_limit', new SubscriptionPlanLimit()],
+  ['other', new TypeError('Slack worker expired.')],
+  ['other', Object.assign(new Error('private'), { name: 'private' })],
+] as const) test('step and settlement agree on ' + cause, async t => {
   const warn = t.mock.method(console, 'warn', () => {});
-  const job = 'unlogged-input';
-  for (const [error, reason] of [
-    [failure('lost its place'), 'worker'], [failure('Unexpected Slack tool'), 'tool'],
-    [failure('second Slack model'), 'second_request'], [failure('worker expired'), 'expired'],
-    [failure('turn access ended'), 'access'], [failure('mismatched Slack tool'), 'result'],
-    [failure('Unexpected Slack answer.'), 'answer'], [failure('answer prefix'), 'prefix'],
-    [failure('follow-up receipt'), 'receipt'], [failure('cleanup unconfirmed'), 'cleanup'],
-    [failure('revocation unconfirmed'), 'cleanup'], [failure('usage unavailable'), 'usage'],
-    [failure('Missing Slack usage'), 'usage'], [failure('Unreported model'), 'usage'],
-    [failure('Changed Slack answer'), 'answer'], [failure('Invalid Slack tool'), 'tool'],
-    [new EngineLinkRefused('lost'), 'link'], [new Error('untrusted error with content'), 'other'],
-  ] as const) {
-    warn.mock.resetCalls();
-    const { turn } = engineTurn(async () => { throw error; });
-    assert.equal((await request('reply', { ...turn, failureJobId: () => job })).message.stopReason, 'error');
-    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{
-      event: 'chickpea.native_engine.step_failed', reason, turnRef: opaqueTurnRef(job), stopReason: 'none', blocks: 'none',
-    }]]);
-  }
-  warn.mock.resetCalls();
-  for (const refusal of [
-    { v: 1, kind: 'plan_limit' }, { v: 1, kind: 'rejected', id: 'private' }, { v: 1, kind: 'renew', id: 'private' },
-  ] as const) {
-    const { turn } = engineTurn(async () => { throw new Error('failed'); }, { ...finalReport, state: 'unknown', refusal });
-    await request('reply', { ...turn, failureJobId: () => job });
-  }
+  const job = 'private job';
+  const { turn } = engineTurn(async () => { throw error; }, { ...finalReport, ending: { stop: 'tool_use', blocks: ['tool', 'text'] } });
+  const { message } = await request('reply', { ...turn, failureJobId: () => job });
+  assert.equal(message.stopReason, 'error');
+  assert.doesNotMatch(message.errorMessage!, /private|\d|overloaded|rate.?limit|service.?unavailable|server.?error|network.?error|connection.?(reset|refused|lost|error)|timed? out|timeout|terminated|retryable_interruption/i);
+  const ending = { stopReason: 'tool_use', blocks: 'text+tool' };
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{
+    event: 'chickpea.native_engine.step_failed', reason: cause, turnRef: opaqueTurnRef(job), ...ending,
+    ...(cause === 'other' && { errorKind: error instanceof TypeError ? 'TypeError' : 'unknown' }),
+  }]]);
+  const failure = runFailure({ type: 'operation_failed', message: 'Agent turn failed: ' + message.errorMessage }, 'model');
+  assert.equal(failure.cause, cause);
+  assert.deepEqual(failure.ending, ending);
+});
+
+test('stopping a turn produces no step failure', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const job = 'private job';
   const stop = new AbortController();
   const stopped = engineTurn(async () => { stop.abort(); throw new Error('stopped'); });
   await request('reply', { ...stopped.turn, failureJobId: () => job, stopped: () => true }, stop.signal);
@@ -403,7 +421,7 @@ test('failed steps log only closed stop reasons and canonical block kinds from e
     const { row } = await request('reply', { ...turn, failureJobId: () => job });
     assert.deepEqual(tokens(row), [40, 9, 100, 7]);
     assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
-      event: 'chickpea.native_engine.step_failed', reason: 'other', turnRef: opaqueTurnRef(job),
+      event: 'chickpea.native_engine.step_failed', reason: 'other', errorKind: 'Error', turnRef: opaqueTurnRef(job),
       stopReason: stop === 'private' ? 'other' : stop, blocks: 'thinking+text+tool+unknown_tool',
     }]);
   }
@@ -414,7 +432,7 @@ test('a CLI that exits before its follow-up keeps the last ending without chargi
   const job = 'input';
   let first = true;
   const { turn } = engineTurn(async () => {
-    if (!first) throw failure('lost its place');
+    if (!first) throw new EngineStepError('engine_worker_stopped');
     first = false;
     return { kind: 'tool', name: 'cp_rejected_tool', args: {}, callId: 'retry' };
   }, { ...finalReport, ending: { stop: 'end_turn', blocks: ['thinking'] } });
@@ -426,7 +444,33 @@ test('a CLI that exits before its follow-up keeps the last ending without chargi
     assert.equal(failed.message.stopReason, 'error');
   });
   assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [{
-    event: 'chickpea.native_engine.step_failed', turnRef: opaqueTurnRef(job), reason: 'worker',
+    event: 'chickpea.native_engine.step_failed', turnRef: opaqueTurnRef(job), reason: 'engine_worker_stopped',
     stopReason: 'end_turn', blocks: 'thinking',
   }]);
+});
+
+for (const cause of ['engine_summary_usage', 'engine_summary_blank', 'engine_summary_tool', 'engine_summary_closed'] as const) {
+  test('summary completion classifies ' + cause, async () => {
+    const { turn } = engineTurn(async () => cause === 'engine_summary_tool'
+      ? { kind: 'tool', name: 'secret', callId: 'call', args: {} }
+      : { kind: 'answer', text: '  ' }, cause === 'engine_summary_usage' ? undefined : finalReport);
+    const summary = { ...turn, stopped: () => cause === 'engine_summary_closed',
+      prepareSummary: () => ({ turn: { instructions: 'summarize', message: 'text', reads: [], exactReadHistory: true as const }, finish() {} }) };
+    await withEngineTurn(summary, async () => {
+      const first = await request('compaction');
+      assert.equal(runFailure(new Error(first.message.errorMessage), 'model').cause, cause);
+      const next = await request('compaction');
+      assert.equal(runFailure(new Error(next.message.errorMessage), 'model').cause, 'engine_summary_predecessor');
+    });
+  });
+}
+
+for (const kind of ['renew', 'rejected', 'unknown'] as const) test('unavailable usage distinguishes ' + kind, async () => {
+  const { turn } = engineTurn(async () => { throw new Error('private'); }, {
+    ...finalReport, state: 'unknown', ...(kind !== 'unknown' && { refusal: { v: 1, kind, id: 'a'.repeat(64) } }),
+  });
+  const { message, row } = await request('reply', turn);
+  assert.deepEqual(tokens(row), [0, 0, 0, 0]);
+  assert.equal(runFailure(new Error(message.errorMessage), 'model').cause,
+    kind === 'renew' ? 'engine_credential_renewal' : kind === 'rejected' ? 'engine_credential_rejected' : 'engine_usage_unknown');
 });

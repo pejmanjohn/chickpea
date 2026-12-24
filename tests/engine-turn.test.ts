@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import { claudeSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -137,7 +138,7 @@ test('a step is authorized only while every row of the table holds, and each row
     assert.equal(await engineStepRefusal(context(failing)), refusal, label);
     const { result, warned } = await warnings(() => authorizeEngineStep(context(failing)));
     assert.equal(result, false, label);
-    assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.step_refused', refusal }]], label);
+    assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.step_refused', refusal }]], label);
   }
 });
 
@@ -210,8 +211,8 @@ test('a conversational Slack requester gets a step check, a missing deployment l
     const { host, seen } = fakeHost([]);
     const turn = open({ authority: authority(change, staged).authority, host, plan: staged });
     const { warned } = await warnings(() =>
-      assert.rejects(turn.harness.step([system, request('Where is order 43?')], signal), /launch was refused/, label));
-    assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal }]], label);
+      assert.rejects(turn.harness.step([system, request('Where is order 43?')], signal), { reason: 'engine_launch_refused' }, label));
+    assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.launch_refused', refusal }]], label);
     await turn.close();
     assert.deepEqual({ ...seen, released: 0 }, { opened: [], sent: [], released: 0 }, label);
   }
@@ -239,8 +240,8 @@ test('the owner\'s turn waits for the first authorized step, offers the mounted 
 
   // A message folded into the turn asks the harness for a fresh launch.
   const { warned } = await warnings(() =>
-    assert.rejects(turn.harness.step([...messages, request('And order 44?')], signal), /launch was refused/));
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+    assert.rejects(turn.harness.step([...messages, request('And order 44?')], signal), { reason: 'engine_launch_refused' }));
+  assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
   assert.equal(seen.opened.length, 1, 'no second launch');
   await turn.close();
   assert.equal(seen.released, 1);
@@ -258,7 +259,7 @@ test('closing a turn whose engine does not confirm its stop still ends the grant
   stopped.abort(new Error('Stopped.'));
   await assert.rejects(step);
   const { warned } = await warnings(() => turn.close());
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
+  assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
   assert.equal(seen.sent.at(-1), 'stop');
   assert.equal(seen.released, 1);
 });
@@ -293,8 +294,8 @@ test('close returns at the cleanup deadline when the Sandbox never answers the r
   t.mock.timers.tick(1);
   await settle();
   assert.equal(returned, true, 'close returned at the deadline');
-  assert.deepEqual(lines(warned), [[{ event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
-  assert.deepEqual(lines(logged), [[{ event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 6_000, released: false }]]);
+  assert.deepEqual(lines(warned), [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.cleanup_unconfirmed' }]]);
+  assert.deepEqual(lines(logged), [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 6_000, released: false }]]);
 
   warned.mock.resetCalls();
   logged.mock.resetCalls();
@@ -303,7 +304,7 @@ test('close returns at the cleanup deadline when the Sandbox never answers the r
   t.mock.timers.tick(250);
   await closing;
   assert.deepEqual(lines(warned), []);
-  assert.deepEqual(lines(logged), [[{ event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 250, released: true }]]);
+  assert.deepEqual(lines(logged), [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.closed', sessionMs: 0, releaseMs: 250, released: true }]]);
 });
 
 function mounted(...names: string[]): Message {
@@ -326,8 +327,8 @@ test('an answered history turn refuses a reply relaunch for a folded message', a
   const messages = [system, request('First')];
   assert.deepEqual(await turn.harness.step(messages, signal), { kind: 'answer', text: 'Done.' });
   const { warned } = await warnings(() => assert.rejects(
-    turn.harness.step([...messages, fauxAssistantMessage('Done.'), request('And another?')], signal), /launch was refused/));
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+    turn.harness.step([...messages, fauxAssistantMessage('Done.'), request('And another?')], signal), { reason: 'engine_launch_refused' }));
+  assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
   assert.equal(seen.opened.length, 1);
   await turn.close();
 });
@@ -473,8 +474,8 @@ test('a tool change or a large result cannot replace the engine when the link la
     await turn.harness.step(messages, signal);
     finish(messages, READ, 'call', {}, change === 'result' ? 'x'.repeat(32_001) : 'Found.');
     if (change === 'tools') messages.push(mounted('extra'));
-    const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), /launch was refused/));
-    assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
+    const { warned } = await warnings(() => assert.rejects(turn.harness.step(messages, signal), { reason: 'engine_launch_refused' }));
+    assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', SUBMISSION), event: 'chickpea.native_engine.launch_refused', refusal: 'relaunch' }]]);
     assert.equal(seen.opened.length, 1);
     await turn.close();
   }
@@ -670,9 +671,9 @@ test('failed revocation withholds a final answer or fails operation close for an
     const result = turn.harness.step(messages, signal);
     if (name === 'write') {
       assert.equal((await result).kind, 'answer');
-      await assert.rejects(turn.close(), /revocation unconfirmed/);
+      await assert.rejects(turn.close(), { reason: 'engine_revocation_unconfirmed' });
     } else {
-      await assert.rejects(result, /revocation unconfirmed/);
+      await assert.rejects(result, { reason: 'engine_revocation_unconfirmed' });
       await turn.close();
     }
     assert.deepEqual(seen.sent, ['start', 'result', 'permit', 'erase']);
@@ -728,7 +729,7 @@ test('a vanished native route still discards its unopened prediction', async () 
   const releases: Parameters<EngineHost['release']>[0][] = [];
   host.release = async target => { releases.push(target); return true; };
   const turn = open({ host, authority: authority({ route: () => undefined }).authority });
-  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), /launch was refused/);
+  await assert.rejects(turn.harness.step([system, request('Lookup')], signal), { reason: 'engine_launch_refused' });
   await turn.close();
   assert.equal(releases[0]?.unclaimedOnly, true);
   assert.equal(releases[0]?.turn.turnJobId, TURN);

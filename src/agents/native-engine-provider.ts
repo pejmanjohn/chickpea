@@ -6,22 +6,24 @@ import {
 } from '@earendil-works/pi-ai';
 import type { FlueExecutionInterceptor } from '@flue/runtime';
 
-import { opaqueId } from '../work/admission.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
-import { ENGINE_BLOCKS, engineStop } from '../sandbox/native/engine-ending.ts';
-import { EngineLinkRefused } from '../sandbox/native/engine-host.ts';
+import { submissionFields } from '../observability/engine-log.ts';
+import { EngineStepError, engineEnding, knownStepCause, linkCause, stepMarker, withEnding } from '../observability/engine-failure.ts';
+import { knownErrorKind } from '../slack/agent-failure-diagnostics.ts';
+import { HistoryOverflow } from './slack-harness.ts';
+import { EngineLinkRefused, SubscriptionBusy } from '../sandbox/native/engine-host.ts';
 import { noteStoppedPrompt } from '../observability/prompt.ts';
 import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
 import type { HostedReason } from '../config/hosted-refusal.ts';
-import { currentHostedAttempt, engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
+import { ModelAccessError, currentHostedAttempt, engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
 import type { EngineReport } from '../sandbox/native/engine-contract.ts';
-import { SubscriptionPlanLimit } from '../slack/agent-failure.ts';
+import { SubscriptionPlanLimit, WebAccessUnavailable } from '../slack/agent-failure.ts';
 import { NATIVE_ENGINE_NAMES } from '../slack/message-format.ts';
 import { currentFlueObservationContext } from '../work/model-invocation.ts';
 import { openEngineTurn, type EngineTurn, type OpenEngineTurn } from './engine-turn.ts';
@@ -63,6 +65,10 @@ export async function withEngineTurn<T>(turn: EngineTurn, operation: () => Promi
     scope.closed = true;
     await scope.summary;
   }
+}
+
+export function currentEngineSubmission() {
+  return turns.getStore()?.turn.submissionId;
 }
 
 export function currentUploadReceiver() {
@@ -118,10 +124,10 @@ function omitted(model: Model<Api>): AssistantMessage {
   return final;
 }
 
-function refused(model: Model<Api>): AssistantMessageEventStream {
+function refused(model: Model<Api>, reason: 'engine_scope_missing' | 'engine_purpose_refused'): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const error: AssistantMessage = {
-    ...message(model), stopReason: 'error', errorMessage: 'The native engine does not answer this request.',
+    ...message(model), stopReason: 'error', errorMessage: logStepFailure(turns.getStore()?.turn, new EngineStepError(reason)),
   };
   if (currentModelRequestPurpose() === 'compaction') markUnspentEngineRequest(error);
   stream.push({ type: 'error', reason: 'error', error });
@@ -129,31 +135,36 @@ function refused(model: Model<Api>): AssistantMessageEventStream {
   return stream;
 }
 
-const stepFailures = new Map([
-  ['Slack worker ended or lost its place.', 'worker'], ['Unexpected Slack tool.', 'tool'],
-  ['Unexpected second Slack model request.', 'second_request'], ['Slack worker expired.', 'expired'],
-  ['Slack turn access ended.', 'access'], ['Missing or mismatched Slack tool result.', 'result'],
-  ['Unexpected Slack answer.', 'answer'], ['Unexpected Slack answer prefix.', 'prefix'],
-  ['Unexpected Slack follow-up receipt.', 'receipt'], ['Slack worker cleanup unconfirmed.', 'cleanup'],
-  ['Engine revocation unconfirmed.', 'cleanup'], ['Engine usage unavailable.', 'usage'],
-  ['Missing Slack usage report.', 'usage'], ['Unreported model request.', 'usage'],
-  ['Changed Slack answer.', 'answer'], ['Invalid Slack tool call.', 'tool'],
-]);
+function stepCause(error: unknown, report?: EngineReport) {
+  if (error instanceof EngineStepError) return knownStepCause(error.reason) ?? 'other';
+  if (error instanceof InstallationNotAdmittedError) return 'installation_not_admitted';
+  if (error instanceof SubscriptionPlanLimit || report?.refusal?.kind === 'plan_limit') return 'engine_plan_limit';
+  if (error instanceof SubscriptionBusy) return 'subscription_busy';
+  if (error instanceof WebAccessUnavailable) return 'web_access_unavailable';
+  if (error instanceof HistoryOverflow) return 'context_too_long';
+  if (error instanceof EngineLinkRefused) return error.monthlyHours ? 'monthly_hours' : linkCause(error.reason);
+  if (error instanceof ModelAccessError && error.code === 'scope_missing') return 'engine_scope_missing';
+  return 'other';
+}
 
-function logStepFailure(turn: EngineTurn, error: unknown, report?: EngineReport) {
+function logStepFailure(turn: EngineTurn | undefined, error: unknown, report?: EngineReport, fixed?: string) {
+  let marker = fixed ?? 'Slack worker failed.';
   try {
-    const turnRef = opaqueTurnRef(turn.failureJobId?.());
-    if (!turnRef || report?.refusal || error instanceof SubscriptionPlanLimit ||
-        error instanceof InstallationNotAdmittedError || error instanceof EngineLinkRefused && error.monthlyHours) return;
-    const reason = error instanceof EngineLinkRefused ? 'link' :
-      error instanceof Error && stepFailures.get(error.message) || 'other';
-    const ending = report ? report.ending : turns.getStore()?.lastEnding;
-    const blocks = ENGINE_BLOCKS.filter(block => Array.isArray(ending?.blocks) && ending.blocks.includes(block));
+    const reason = stepCause(error, report);
+    const ending = engineEnding(report?.ending ?? turns.getStore()?.lastEnding);
+    const word = knownStepCause(reason);
+    if (fixed) marker = withEnding(fixed, ending);
+    else if (word) marker = stepMarker(word, ending);
+    const observed = turn ? undefined : currentFlueObservationContext();
+    const turnRef = opaqueTurnRef(turn?.failureJobId?.() ?? observed?.target?.turnJobId);
+    const submission = submissionFields(turn?.submissionId ?? observed?.submissionId);
+    if (!turnRef && !submission.flueSubmissionRef) return marker;
+    const name = reason === 'other' && error instanceof Error && error.name;
     console.warn({ event: 'chickpea.native_engine.step_failed', turnRef, reason,
-      ...('submissionId' in turn && typeof turn.submissionId === 'string'
-        ? { flueSubmissionRef: opaqueId('fluesubmission', turn.submissionId) } : {}),
-      stopReason: engineStop(ending?.stop), blocks: blocks.join('+') || 'none' });
+      ...(reason === 'other' && { errorKind: knownErrorKind(name) ? name : 'unknown' }),
+      ...submission, ...ending });
   } catch { /* Diagnostics cannot change a step's outcome. */ }
+  return marker;
 }
 
 function reportedUsage({ usage: { input, output, cacheRead, cacheWrite } }: EngineReport): Usage {
@@ -172,9 +183,9 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
     let report: EngineReport | undefined;
     let unspent = true;
     try {
-      if (previous && (await previous).stopReason !== 'stop') throw new Error();
+      if (previous && (await previous).stopReason !== 'stop') throw new EngineStepError('engine_summary_predecessor');
       signal.throwIfAborted();
-      if (scope.closed || turn.stopped?.()) throw new Error();
+      if (scope.closed || turn.stopped?.()) throw new EngineStepError('engine_summary_closed');
       if (!attempt?.turn) {
         if (attempt) attempt.finish('unmatched');
         else turn.harness.logSummary?.('history', 'unmatched');
@@ -190,18 +201,21 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
         report = turn.takeReport(() => { unspent = true; });
         if (turn.stopped?.()) noteStoppedPrompt();
       }
-      if (signal.aborted || turn.stopped?.() || report?.state !== 'final' || step.kind !== 'answer' || !step.text.trim()) throw new Error();
+      if (signal.aborted || turn.stopped?.()) throw new EngineStepError('engine_summary_closed');
+      if (report?.state !== 'final') throw new EngineStepError('engine_summary_usage');
+      if (step.kind !== 'answer') throw new EngineStepError('engine_summary_tool');
+      if (!step.text.trim()) throw new EngineStepError('engine_summary_blank');
       attempt.finish('ok');
       stream.push({ type: 'done', reason: 'stop', message: {
         ...message(model), content: [{ type: 'text', text: step.text }], responseId: report.responseId, usage: reportedUsage(report),
       } });
     } catch (error) {
-      if (!signal.aborted) logStepFailure(turn, error, report);
+      const marker = signal.aborted ? 'Slack worker failed.' : logStepFailure(turn, error, report);
       // Flue accepts an aborted completion as text. Only error prevents
       // a partial or empty summary from becoming a canonical record.
       const final: AssistantMessage = {
         ...message(model), stopReason: 'error',
-        errorMessage: error instanceof InstallationNotAdmittedError ? error.message : 'Slack worker failed.',
+        errorMessage: error instanceof InstallationNotAdmittedError ? error.message : marker,
         ...(report && report.state !== 'unknown' ? { responseId: report.responseId, usage: reportedUsage(report) } : {}),
       };
       if (error instanceof InstallationNotAdmittedError && !report) unspent = true;
@@ -218,13 +232,13 @@ function summarize(scope: Operation, model: Model<Api>, messages: Message[], sig
 const engineStep: StreamFunction = (model, context, options) => {
   const purpose = currentModelRequestPurpose();
   const scope = turns.getStore();
-  if (!scope || scope.closed) return refused(model);
+  if (!scope || scope.closed) return refused(model, 'engine_scope_missing');
   const { turn } = scope;
   if (purpose === 'compaction') {
     return summarize(scope, model, context.messages, options?.signal ?? new AbortController().signal,
       turn.prepareSummary?.(context.messages, options?.maxTokens ?? 0));
   }
-  if (purpose !== 'reply') return refused(model);
+  if (purpose !== 'reply') return refused(model, 'engine_purpose_refused');
   turn.beginStep?.();
   const stop = new AbortController();
   const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
@@ -246,15 +260,20 @@ const engineStep: StreamFunction = (model, context, options) => {
         stop.abort();
       }
       report = turn.takeReport(unspent);
-      if (report) scope.lastEnding = report.ending;
+      if (report?.ending) scope.lastEnding = report.ending;
       if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') {
         if (!turn.onPlanLimit) throw new SubscriptionPlanLimit();
         await turn.onPlanLimit();
       }
-      if (report?.state === 'unknown') throw new Error('Engine usage unavailable.');
+      if (report?.state === 'unknown') {
+        if (report.refusal?.kind === 'renew') throw new EngineStepError('engine_credential_renewal');
+        if (report.refusal?.kind === 'rejected') throw new EngineStepError('engine_credential_rejected');
+        if (report.refusal?.kind === 'plan_limit') throw new SubscriptionPlanLimit();
+        throw new EngineStepError('engine_usage_unknown', 'Engine usage unavailable.');
+      }
       if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }
-  }, error => logStepFailure(turn, error, report));
+  }, (error, fixed) => logStepFailure(turn, error, report, fixed));
 };
 
 export interface EngineInterceptorDependencies {

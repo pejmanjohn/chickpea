@@ -119,11 +119,11 @@ async function answer(
   try { if (arrival.sink) timing.writer = arrival.sink.getWriter(); }
   catch { /* A missing or broken sink is independent of the grant. */ }
   if (arrival.allow && (decision.local || policy.traceCheck)) timing.refs = arrival.timing;
-  if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
+  if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant', 'grant_check');
   const { deploymentId, bindingDigest, seal } = arrival;
   const checked = await decision.validate(arrival, timing);
   if ('response' in checked) return checked;
-  if (!deploymentId || installationId && deploymentId !== installationId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant');
+  if (!deploymentId || installationId && deploymentId !== installationId || !bindingDigest || !seal || arrival.source || !arrival.seq) return denied('denied_grant', 'grant_authority');
   const authority = { deploymentId, bindingDigest, seal, ...installation };
   const scoped = (answer: Arrival) => answer.installationId === installationId && answer.deploymentId === deploymentId &&
     answer.bindingDigest === bindingDigest && answer.seal === authority.seal && answer.seq === arrival.seq;
@@ -147,12 +147,12 @@ async function answer(
     ...(env.CHICKPEA_ENGINE_TRANSPORT_KEY ? { CHICKPEA_ENGINE_TRANSPORT_KEY: env.CHICKPEA_ENGINE_TRANSPORT_KEY } : {}),
   }, { installationId }) : env;
   if ('read' in checked) {
-    if (!arrival.binding) return denied('denied_grant');
+    if (!arrival.binding) return denied('denied_grant', 'models_binding');
     const reserved = await reserve({ op: 'models' });
     if (!reserved.allow) return localReply(arrival.seq);
     const { source, listEpoch: epoch } = reserved;
     if (!scoped(reserved) || !source || !epoch || !matches(reserved) || request.signal.aborted ||
-        Date.now() >= until) return denied('denied_grant');
+        Date.now() >= until) return denied('denied_grant', 'models_reservation');
     const renew = async () => {
       const call = { op: 'listRenewal' as const, placeholder, ...authority, seq: reserved.seq, epoch };
       try { await stub.engineEgress(call); }
@@ -162,7 +162,7 @@ async function answer(
   }
   const spend = await timing.measure('provider', 'grant_spend',
     () => reserve({ op: 'spend', model: checked.model }), result => !result.allow);
-  if (!spend.allow || !scoped(spend)) return denied('denied_grant');
+  if (!spend.allow || !scoped(spend)) return denied('denied_grant', 'grant_spend');
   timing.refs = spend.timing ?? timing.refs;
   let latest: UsageReport | undefined;
   const storeReport = async (report: UsageReport) => {
@@ -186,7 +186,7 @@ async function answer(
   const { source } = spend;
   if (!source || !matches(spend) || Date.now() >= until || request.signal.aborted) {
     await interrupted();
-    return denied('denied_grant');
+    return denied('denied_grant', 'grant_source');
   }
   const transport = transportEnv();
   const upstream = await timing.measure('provider', 'upstream_headers', () => checked.send(transport, deps, source), response => !response.ok)
@@ -202,7 +202,7 @@ async function answer(
     const { fields, rejected, renew, exhausted } = await policy.refusal(upstream, sent.limits);
     if (rejected || renew) {
       const proof = installationId && rejected ? policy.rejectionProof?.(transport, source) : undefined;
-      if (installationId && rejected && !proof) return denied('denied_grant');
+      if (installationId && rejected && !proof) return denied('denied_grant', 'rejection_proof');
       await storeReport({
         state: 'unknown', responseId: '', refusal: { v: 1, kind: renew ? 'renew' : 'rejected', id: bindingDigest,
           ...(proof ? { proof } : {}) },

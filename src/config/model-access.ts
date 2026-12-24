@@ -428,7 +428,7 @@ export function createModelAccessInterceptor(
             const { currentFlueObservationContext } = await import('../work/model-invocation.ts');
             const env = cell?.env ?? (await import('../agents/turn-input.ts')).agentObjectEnv() as PlatformEnv;
             if (cell?.hosted || deploymentServesManyInstallations(env)) {
-              hostedRefusal('model', cell ? 'no_attempt' : 'no_cell', currentFlueObservationContext()?.target?.turnJobId, env);
+              hostedRefusal('model', cell ? 'no_attempt' : 'no_cell', currentFlueObservationContext()?.target?.turnJobId, env, currentFlueObservationContext()?.submissionId);
             }
           } catch { /* Preserve the original scope error. */ }
         }

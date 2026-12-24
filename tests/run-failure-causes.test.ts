@@ -71,7 +71,7 @@ const markers = {
 const kinds = ['tool_input_validation', 'tool_output_validation', 'submission_timeout',
   'submission_interrupted', 'submission_retry_exhausted'] as const;
 // Refusals are exercised through the report exchange in routine-engine-limits.
-type Covered = Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
+type Covered = import('../src/observability/engine-failure.ts').EngineStepCause | Injected | keyof typeof markers | typeof kinds[number] | 'model_route_unavailable'
   | 'cancelled' | 'superseded' | `engine_${import('../src/routines/engine-report.ts').OccurrenceRefusal}`;
 type AllCovered<T extends never> = T;
 export type MissingCause = AllCovered<Exclude<RunFailureCause, Covered>>;
@@ -556,4 +556,21 @@ test('a connection lost in preparation does not imply a Durable Object reset', a
   await execute(await occurrence(t, 'unknown'), 'unknown', undefined, { prepare: new Error('Network connection lost.') });
   assert.deepEqual(logs('run.failed').map(l => [l.stage, l.platformReset, l.swallowedAt]),
     [['prepare', 'connection_lost', 'routine_prepare']]);
+});
+
+test('the scheduled ending carries only the closed engine cause, stop and blocks', async t => {
+  const logs = capture(t);
+  await execute(await occurrence(t, 'engine_step_failed'), 'engine_step_failed', async () => {
+    throw new AgentRunError({ outcome: 'failed', submissionId, cause: { type: 'operation_failed', message: canary,
+      meta: { reason: 'Engine reply (tool_use/text+unknown_tool). Slack worker failed (engine_sequence).' } } });
+  });
+  assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stopReason, l.blocks, l.failureClass]),
+    [['engine_sequence', 'tool_use', 'text+unknown_tool', 'tool_failed']]);
+  const { store, occurrenceId } = await occurrence(t, 'unknown');
+  await store.transitionRun({ occurrenceId, from: ['admitting'], to: 'failed', at: now + 1, failureClass: 'tool_failed',
+    diagnostic: { cause: 'engine_sequence', stage: 'model', ending: { stopReason: canary, blocks: canary } } as never });
+  assert.equal(logs('run.failed').length, 2);
+  for (const word of [canary, 'constructor', 'engine_sequence503']) {
+    assert.equal(runFailure(new Error('Slack worker failed (' + word + ').'), 'model').cause, 'unknown');
+  }
 });

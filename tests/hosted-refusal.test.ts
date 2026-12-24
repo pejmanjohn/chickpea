@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
@@ -48,8 +49,8 @@ async function fixture(t: TestContext) {
   t.mock.method(console, 'warn', (...args: unknown[]) => {
     if ((args[0] as { event?: string })?.event === event) rows.push(args);
   });
-  const expect = (site: HostedSite, reason: HostedReason, turnRef = reference) =>
-    assert.deepEqual(rows, [[{ event, site, reason, turnRef }]]);
+  const expect = (site: HostedSite, reason: HostedReason, turnRef = reference, submissionId = context.submissionId) =>
+    assert.deepEqual(rows, [[{ event, site, reason, turnRef, ...(submissionId && { flueSubmissionRef: opaqueId('fluesubmission', submissionId) }) }]]);
   configureInstallationAdmission(async () => 'admitted');
   configureWorkspaceSubscriptionEnrollment(async id => id === installationId);
   configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES,
@@ -480,7 +481,7 @@ for (const reason of ['instance', 'submission', 'stage_missing'] as const) scena
       code: 'scope_missing', message: 'No persisted run binds model access for this attempt.',
     });
   });
-  f.expect('lookup', reason);
+  f.expect('lookup', reason, reference, reason === 'submission' ? '' : context.submissionId);
 });
 
 scenario('a new reason and a fresh attempt each get their own warning', async f => {
@@ -491,7 +492,7 @@ scenario('a new reason and a fresh attempt each get their own warning', async f 
     await assert.rejects(f.access(model, { ...session, taskId: 'child' }, never), denied);
   });
   assert.deepEqual(f.rows, ['harness', 'task', 'harness', 'task'].map(reason =>
-    [{ event, site: 'model', reason, turnRef: reference }]));
+    [{ event, site: 'model', reason, turnRef: reference, flueSubmissionRef: opaqueId('fluesubmission', context.submissionId) }]));
 });
 
 scenario('an engine stage read failure keeps its error and logs a fixed reason', async f => {

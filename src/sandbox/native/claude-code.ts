@@ -159,7 +159,7 @@ function processFor(launch: DriverLaunch) {
           if (!released || !current?.rejectedTool) throw new Error('Unexpected tool batch.');
           for (const call of input.tool_calls) {
             live();
-            await current.rejectedTool(call.tool_use_id);
+            await current.rejectedTool(call.tool_use_id, call.tool_name);
           }
           await beforeResult!();
           return {};

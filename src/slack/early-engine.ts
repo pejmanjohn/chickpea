@@ -1,3 +1,4 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
 import { sourceGeneration, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
 import { engineEnrolled } from '../config/installation-admission.ts';
 import { randomUUID } from 'node:crypto';
@@ -77,7 +78,7 @@ export async function releaseEarly(env: PromptSlackAgentInput['env'], plan: Runt
       return first;
     })(), 6000).catch(() => undefined);
     if (!result?.ok) {
-      console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
+      engineLog('warn', { ...submissionFields(submissionId), event: 'chickpea.native_engine.release_unconfirmed' });
       return;
     }
     if (result.spent) {
@@ -109,7 +110,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
   const { turn, hostId, engine, job } = identity(env, plan, turnJobId, instanceId, submissionId);
   const link = () => connectEngine(env, hostId);
   const build = cloudflareWorkerVersionId(env);
-  const mark = { event: 'chickpea.native_engine.early_start', turnRef: opaqueTurnRef(turnJobId) };
+  const mark = { ...submissionFields(submissionId), event: 'chickpea.native_engine.early_start', turnRef: opaqueTurnRef(turnJobId) };
   const probe = async () => {
     try {
       const result = await within(link().engineLink({ op: 'prepare', probe: true, turn, engine, readyBy: Date.now() + 1000 }), 500);
@@ -166,7 +167,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     firstStart.register?.(turnJobId, () => releaseEarly(env, plan, { turnJobId, instanceId, submissionId, early }, 'stop'));
     const [allowed, proof] = await Promise.all([renewable || authorize(early), stage(build)]);
     if (!allowed || firstStart.stopped()) {
-      console.info({ ...mark, reason: 'refused', authorityStartAt, authorityEndAt });
+      engineLog('info', { ...mark, reason: 'refused', authorityStartAt, authorityEndAt });
       throw new Error('Early engine authority unavailable.');
     }
     return proof;
@@ -177,7 +178,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     !hosted && !!env && engineEnrolled(env, { engine }), fresh, probe, bounds ? build : undefined, candidate);
   const early = staged.early;
   if (!early || !input.pendingStart || !body) {
-    console.info({ ...mark, reason });
+    engineLog('info', { ...mark, reason });
     await stage();
     return;
   }
@@ -189,7 +190,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     delete state.earlySubmissionId;
     delete staged.early;
     delete input.pendingStart;
-    console.info({ ...mark, reason, authorityStartAt, authorityEndAt });
+    engineLog('info', { ...mark, reason, authorityStartAt, authorityEndAt });
     return;
   }
   // Staging can outlive the runner's cached answer. This claim can spend before Flue accepts.
@@ -203,7 +204,7 @@ export async function stageAndStart(input: PromptSlackAgentInput, staged: SlackT
     turn: { instructions: body.instructions, message: body.user, reads: [...body.tools], exactReadHistory: true as const,
       ...(effort ? { effort } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}),
       ...(maxThinkingTokens ? { maxThinkingTokens } : {}) } };
-  console.info({ ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
+  engineLog('info', { ...mark, reason, authorityStartAt, authorityEndAt, startSentAt: Date.now() });
   // Dispatch proceeds immediately. Only the consumer observes the execution.
   void link().engineLink({ op: 'claim', turn, deploymentId: source.installationId, source, request: { job: job(early), command }, attachBy: early.attachBy }).catch(() => {});
 }
