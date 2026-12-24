@@ -9558,6 +9558,7 @@
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
+        "\"web_unavailable\"",
         {
           "object": {
             "decision": "#ScopedEngineDecision",
@@ -17992,7 +17993,9 @@
         "kind": "\"engine_report\"",
         "status": {
           "union": [
+            "\"agent_changed\"",
             "\"capacity\"",
+            "\"member_inactive\"",
             "\"plan_limit\"",
             "\"ready\"",
             "\"renewal_failed\"",
@@ -18007,12 +18010,15 @@
       "object": {
         "action": {
           "union": [
+            "\"agent_changed\"",
             "\"capacity\"",
+            "\"member_inactive\"",
             "\"plan_limit\"",
             "\"ready\"",
             "\"recover\"",
             "\"renewal_failed\"",
-            "\"route_changed\""
+            "\"route_changed\"",
+            "\"unspent_plan_limit\""
           ]
         },
         "attemptId": "string",
@@ -22105,6 +22111,7 @@
         "\"route_changed\"",
         "\"stopped\"",
         "\"turn_ended\"",
+        "\"web_unavailable\"",
         {
           "object": {
             "dispatchStartedAt": "number",

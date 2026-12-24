@@ -3,12 +3,14 @@ import { getCurrentSystemPrompt, type Message } from '@earendil-works/pi-ai';
 import { FlueError, type DeliveredMessage } from '@flue/runtime';
 
 import { engineAccess } from '../agents/engine-route.ts';
+import { boundedOwnerWait } from '../agents/hosted-attempt.ts';
 import { engineSettings } from '../agents/engine-settings.ts';
 import type { EngineTurn } from '../agents/engine-turn.ts';
 import { assertRuntimePlanInstallation } from '../agents/runtime-plan.ts';
 import { parseRoutineExecutionInitialData, type RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { SlackHarnessTurn } from '../agents/slack-harness.ts';
 import { requireEngineAdmission } from '../config/engine-authority.ts';
+import { hostedOccurrenceRefusal } from '../config/hosted-refusal.ts';
 import { routeRefusal, warmRefusal } from '../config/hosted-engine.ts';
 import { workspaceVendor } from '../config/model-route-record.ts';
 import { assertInstallationOwnership, deploymentServesManyInstallations } from '../config/installation-scope.ts';
@@ -92,11 +94,29 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const route = plan.modelRoute;
   const reports = await prepareOccurrenceReports(stub, target);
   if (!reports) return refuse();
-  if (hosted && (!route || !workspaceVendor(route.provider) || !plan.runtimeModel ||
-      await warmRefusal(env, route.provider) || routeRefusal(env, plan))) {
-    await reports.onRefusal('route_changed');
-    return refuse();
+  if (hosted) {
+    const reason = !route || !workspaceVendor(route.provider) || !plan.runtimeModel ? 'route'
+      : await warmRefusal(env, route.provider) || routeRefusal(env, plan);
+    if (reason) {
+      hostedOccurrenceRefusal('bind', reason, target.occurrenceId, env);
+      return refuse();
+    }
   }
+  const hostedCheck = async (starting = false, nonce?: string) => {
+    const site = nonce ? 'permit' : 'check';
+    const by = Math.min(target.expiresAt, Date.now() + 15_000);
+    const decision = await boundedOwnerWait(() => check(starting, nonce), by).catch(() => undefined);
+    if (decision === undefined) {
+      hostedOccurrenceRefusal(site, 'timeout', target.occurrenceId, env);
+      return 'turn_ended' as const;
+    }
+    if (typeof decision === 'string' && decision !== 'allowed') {
+      hostedOccurrenceRefusal(site, decision, target.occurrenceId, env);
+      if (decision === 'route_changed' || decision === 'renewal_failed' ||
+          decision === 'member_inactive' || decision === 'agent_changed') await reports.onRefusal(decision);
+    }
+    return decision;
+  };
   const access = hosted ? { env, engineModel: plan.runtimeModel!, agentId: plan.agentId, runId: submissionId }
     : engineAccess(env, plan, submissionId);
   const host = occurrenceHost(env, target, { ...reports, ...(hosted ? { route } : {}) });
@@ -115,11 +135,8 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     },
     async authorize(phase) {
       if (hosted) {
-        if (phase === 'permit') return host.authorizePermit(check);
-        const decision = await check();
-        if (decision === 'allowed') return true;
-        await reports.onRefusal('route_changed');
-        return false;
+        if (phase === 'permit') return host.authorizePermit(hostedCheck);
+        return await hostedCheck() === 'allowed';
       }
       const decision = await check(launches === 1 && phase === 'start');
       return typeof decision === 'object' && decision.kind === 'workspace' && host.authorizeSource(decision.source);

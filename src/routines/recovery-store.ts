@@ -6,7 +6,7 @@
  */
 import { isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { deliveryRecoveryDeadlineAt, ROUTINE_CUSTOMER_BLOCKERS } from './recovery-window.ts';
+import { deliveryRecoveryDeadlineAt, ROUTINE_CUSTOMER_BLOCKERS, SUBSCRIPTION_BUSY } from './recovery-window.ts';
 import {
   emitRoutineOperatorIncidentTelemetry,
   isRoutineTime,
@@ -358,17 +358,21 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
     store.transitionRun({ occurrenceId, from: ['running'], to: 'succeeded', at });
     return true;
   }
+  const refusal = !settlement && store.db.get(
+    `SELECT json_extract(engine_run_json, '$.refusal.kind') AS kind FROM routine_runs
+     WHERE id = ? AND json_extract(engine_run_json, '$.v') IN (1, 2)
+       AND json_extract(engine_run_json, '$.refusal.v') = 1`, run.id)?.kind;
   // A settlement an older store saved keeps its summary only in its JSON.
   const effects = run.sideEffects ?? settlement?.sideEffects;
-  const uncertain = settlement ? (effects?.uncertainWrites ?? 0) > 0 : unsettledWritesUncertain(store, run);
+  const uncertain = settlement ? (effects?.uncertainWrites ?? 0) > 0 : refusal !== 'capacity' && unsettledWritesUncertain(store, run);
   const failure = settlement?.outcome === 'completed'
     ? { failureClass: 'delivery_unknown' as const, publicError: 'Chickpea finished this run but could not confirm its Slack post, and did not post it again.' }
     : settlement
       ? { failureClass: settlement.failureClass, publicError: settlement.publicError }
       : uncertain
         ? { failureClass: 'unknown_external_outcome' as const, publicError: 'The routine stopped after an external change Chickpea could not confirm.' }
-        : store.db.get(`SELECT 1 FROM routine_runs WHERE id = ? AND json_extract(engine_run_json, '$.v') IN (1, 2)
-            AND json_extract(engine_run_json, '$.refusal.v') = 1 AND json_extract(engine_run_json, '$.refusal.kind') = 'plan_limit'`, run.id)
+        : refusal === 'capacity' ? SUBSCRIPTION_BUSY
+        : refusal === 'plan_limit'
           ? { failureClass: 'spend_limited' as const, publicError: 'The routine could not complete safely.' }
           : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
   const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure });

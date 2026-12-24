@@ -23485,7 +23485,7 @@ const waitingStatus = { serverNow: providerNow, method: 'api_key', state: 'unava
 
 for (const id of ['anthropic', 'openai'] as const) {
   test(id + ' explains limits only for a connected and selected hosted subscription', async () => {
-    const note = "On a subscription, Agents can't yet code, make images or run practice runs. An API key covers all of it.";
+    const note = "On a subscription, Agents can't yet code or make images, and practice runs and previews don't work. An API key covers all of it.";
     const disconnected = { ...connectedStatus, state: 'retired', subscriptionConnected: false };
     for (const [selfHosted, status, shown] of [
       [false, connectedStatus, true], [true, connectedStatus, false], [false, keyStatus, false], [false, disconnected, false],

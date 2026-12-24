@@ -14,7 +14,7 @@ import { routinePostCount, type RoutineDefinition, type RoutineRecoveryDelivery,
 
 const MISSED = new Set<RoutineFailureClass>([
   'deadline_exceeded', 'slack_rate_limited', 'internal_error', 'workflow_interrupted', 'admission_unknown',
-  'capacity_limited', 'delivery_unknown',
+  'delivery_unknown',
 ]);
 
 const EFFECT_PLACES: Record<string, string> = {
@@ -48,6 +48,7 @@ function eventNoticeText(kind: RoutineNoticeKind, run: RoutineRun, routine: Rout
     case 'uncertain_delivery':
       return noticeLines(`⚠️ **${name}**`, `${started} finished, but Slack did not confirm its post, so I did not post it again. ${next}`);
     case 'missed':
+      if (run.failureClass === 'capacity_limited') return noticeLines(`⚠️ **${name}**`, `${reason} ${next}`);
       return noticeLines(`⚠️ **${name}**`, `${started} could not finish or post in time. ${next}`);
     default:
       return noticeLines(`⚠️ **${name}**${off ? ' is paused' : ''}`, `${started} did not finish: ${reason} ${next}`);
@@ -131,6 +132,9 @@ function scheduleNoticeCopy(
       text: lines(`⚠️ **${name}**`,
         `The run scheduled for ${at} timed out before it finished. If this keeps happening, try shortening the task or narrowing what it covers. ${next}${credit}`),
     };
+  }
+  if (failure === 'capacity_limited') {
+    return { kind: 'missed', text: lines(`⚠️ **${name}**`, `${escapeSlackControlCharacters(bare)} ${next}${credit}`) };
   }
   if (failure && MISSED.has(failure)) {
     return {

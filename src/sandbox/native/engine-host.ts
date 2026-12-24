@@ -5,7 +5,7 @@ import type { ScopedEngineDecision } from '../../config/engine-authority.ts';
 import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
-import type { HostedReason } from '../../config/hosted-refusal.ts';
+import { hostedRefusal, type HostedReason } from '../../config/hosted-refusal.ts';
 import { currentHostedAttempt } from '../../config/model-access.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -127,15 +127,15 @@ export function occurrenceHost(
           route.connection.installationId !== installation || route.payer !== 'workspace-subscription') return false;
       const nonce = randomUUID();
       const decision = await check(false, nonce);
-      if (typeof decision !== 'object' || decision.kind !== 'workspace') {
-        await dependencies.onRefusal?.(decision === 'renewal_failed' ? decision : 'route_changed');
-        return false;
-      }
+      if (typeof decision !== 'object' || decision.kind !== 'workspace') return false;
       const { source, occurrenceProof: proof } = decision;
-      if (hostedSourceRefusal(env, source, engine === 'codex' ? 'openai' : 'anthropic', route.connection,
-          { target, route, proof, nonce })) return false;
-      if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) return false;
-      return host.authorizeSource!(structuredClone(source));
+      const reason = hostedSourceRefusal(env, source, engine === 'codex' ? 'openai' : 'anthropic', route.connection,
+        { target, route, proof, nonce });
+      if (reason) return hostedRefusal('source', reason, turn.turnJobId, env);
+      if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
+        return hostedRefusal('source', 'source_expired', turn.turnJobId, env);
+      }
+      return host.authorizeSource!(structuredClone(source)) || hostedRefusal('source', 'source_pending', turn.turnJobId, env);
     },
     takeReport: host.takeReport,
     get requestId() { return host.spent > 1 ? firstJobId + ':' + host.spent : firstJobId; },
@@ -163,8 +163,8 @@ export function stopHostedTurn(env: Record<string, unknown>, turn: EngineTurnRef
 
 interface HostDependencies {
   sandbox?: EngineSandbox;
-  onPlanLimit?(): Promise<void>;
-  onRefusal?(reason: 'capacity' | 'route_changed' | 'renewal_failed'): Promise<void>;
+  onPlanLimit?(unspent?: boolean): Promise<void>;
+  onRefusal?(reason: 'capacity'): Promise<void>;
 }
 
 function createHost(
@@ -177,8 +177,12 @@ function createHost(
   const hostedOccurrence = !!installationId && !!firstJobId;
   const id = engineSandboxId(turnJobId, installationId);
   const attempt = installationId && currentHostedAttempt() || undefined;
+  function reportRefusal(reason: HostedReason) {
+    if (hostedOccurrence) hostedRefusal('host', reason, turnJobId, env);
+    else attempt?.report('host', reason);
+  }
   function refuse(reason: HostedReason) {
-    attempt?.report('host', reason);
+    reportRefusal(reason);
     return new EngineLinkRefused('no_grant');
   }
   if (attempt && attempt.installationId !== installationId) throw refuse('installation');
@@ -260,10 +264,11 @@ function createHost(
       if (paid && (call.op === 'claim' || call.op === 'exchange')) {
         if (attempt) source = attempt.takeSource();
         if (!source || engineSpec(call.request.job.harness)?.provider !== source.provider + '/') {
-          attempt?.report('host', source ? 'source_provider' : 'source_missing');
+          reportRefusal(source ? 'source_provider' : 'source_missing');
           return { ok: false, reason: 'no_grant' };
         }
         if (hostedOccurrence && (Date.now() < source.authorizedAt - 1000 || Date.now() >= source.authorizedAt + 15_000)) {
+          reportRefusal(Date.now() < source.authorizedAt ? 'source_future' : 'source_expired');
           source = undefined;
           return { ok: false, reason: 'no_grant' };
         }
@@ -272,14 +277,14 @@ function createHost(
           const connection = sourceGeneration(source);
           const wrongInstallation = call.turn.installation !== undefined && call.turn.installation !== source.installationId;
           if (wrongInstallation || call.turn.connection !== undefined && call.turn.connection !== connection) {
-            attempt?.report('host', wrongInstallation ? 'source_installation' : 'source_generation');
+            reportRefusal(wrongInstallation ? 'source_installation' : 'source_generation');
             return { ok: false, reason: 'no_grant' };
           }
           call.turn.installation = source.installationId;
           call.turn.connection = connection;
         } else {
           if (!revision) {
-            attempt?.report('host', 'revision_missing');
+            reportRefusal('revision_missing');
             return { ok: false, reason: 'no_grant' };
           }
           call.expectedRevision = revision;
@@ -402,7 +407,8 @@ function createHost(
         unrendered('refused', result?.ok === false && REFUSALS.has(result.reason) ? result.reason : result ? 'mismatch' : 'error');
       }
       let followUp = false;
-      let unclaimed = false;
+      // A denied first authority check precedes start. There is no session to erase.
+      let unclaimed = hostedOccurrence && !replaces;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
         get followUp() { return followUp; },
@@ -430,6 +436,7 @@ function createHost(
           let result: EngineLinkResult;
           const connection = connections || 1;
           if (command.kind === 'start') {
+            unclaimed = false;
             maxImageBytes = 0;
             sealed = false;
             pageBoot = undefined;
@@ -473,12 +480,13 @@ function createHost(
                 unclaimed = true;
                 releasing ??= Promise.resolve(true);
               }
-              await dependencies.onPlanLimit?.();
+              await dependencies.onPlanLimit?.(!spent && !replaces && !prediction);
               throw new EngineLinkRefused(result.reason, hours);
             }
             if (hostedOccurrence && command.kind === 'start' && sealed && !spent && !replaces && result.reason === 'capacity') {
               unclaimed = true;
               releasing ??= Promise.resolve(true);
+              reportRefusal('capacity');
               await dependencies.onRefusal?.('capacity');
             }
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });

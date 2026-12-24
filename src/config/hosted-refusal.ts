@@ -1,4 +1,4 @@
-import { engineSandboxId } from '../sandbox/native/engine-config.ts';
+import { engineSandboxId, occurrenceId, occurrenceRef } from '../sandbox/native/engine-config.ts';
 import { installationScopeOf } from './installation-scope.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
@@ -6,7 +6,7 @@ import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 export type HostedSite = 'lookup' | 'bind' | 'agent' | 'model' | 'tool' | 'refresh' | 'live' |
   'check' | 'permit' | 'source' | 'admission' | 'provider' | 'engine' | 'turn' | 'host' | 'owner_permit';
 export type HostedReason =
-  | 'generation' | 'instance' | 'submission' | 'agent' | 'runtime_model' | 'payer' | 'scope' | 'installation'
+  | 'capacity' | 'renewal_failed' | 'generation' | 'instance' | 'submission' | 'agent' | 'runtime_model' | 'payer' | 'scope' | 'installation'
   | 'session' | 'task' | 'operation' | 'conversation' | 'no_prompt'
   | 'alternate_authority' | 'alternate_host' | 'relaunch' | 'revision_missing'
   | 'no_cell' | 'no_attempt' | 'compaction' | 'restricted_tool' | 'model_mismatch'
@@ -39,6 +39,12 @@ function reference(env: PlatformEnv | undefined, turnJobId: string | undefined) 
     }
   } catch { /* The missing binding may itself be the refusal. */ }
   return opaqueTurnRef(turnJobId) ?? null;
+}
+
+export function hostedOccurrenceRefusal(site: HostedSite, reason: HostedReason, id: string, env: PlatformEnv) {
+  let ref: string | undefined;
+  try { ref = occurrenceRef(occurrenceId(id)); } catch { /* Invalid input has no reference. */ }
+  return hostedRefusal(site, reason, ref, env);
 }
 
 export function hostedRefusal(site: HostedSite, reason: HostedReason, turnJobId: string | undefined, env: PlatformEnv | undefined) {

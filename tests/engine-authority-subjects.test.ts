@@ -379,3 +379,128 @@ for (const engine of ['claude-code', 'codex'] as const) for (const ending of ['r
     assert.deepEqual(seen, [command, { kind: 'erase' }]);
   });
 }
+
+for (const [fact, reason] of [
+  ['installation', 'owner_installation'], ['organization', 'owner_organization'], ['workspace', 'owner_workspace'],
+  ['instance', 'not_owner'], ['claimBy', 'not_owner'], ['receipt', 'not_staged'], ['route', 'unbound'],
+  ['expiry', 'turn_ended'], ['event editor', 'member_inactive'],
+] as const) {
+  test('hosted occurrence authority checks ' + fact, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+    const { hostedOccurrenceAuthority } = await import('../src/config/engine-authority.ts');
+    const { db, stores, env, subject, payer, agent } = await fixture(t, true, 'claude-code', 'scope_a');
+    const scope = { ...env };
+    const check = () => withCloudflareUserAgent(async () => hostedOccurrenceAuthority(stores, subject, scope));
+    assert.equal(await withCloudflareUserAgent(() => authorizeEngineSource(stores, env, subject, true)), 'allowed');
+    assert.ok('plan' in await check());
+    switch (fact) {
+      case 'installation': db.run("UPDATE installation_binding SET installation_id = 'other'"); break;
+      case 'organization': db.run("UPDATE installation_binding SET organization_id = 'other'"); break;
+      case 'workspace': {
+        const org = stores.identity.getOrganization()!;
+        t.mock.method(stores.identity, 'getOrganization', () => ({ ...org, slackTeamId: 'other' }));
+        break;
+      }
+      case 'instance': subject.instanceId = 'unscoped'; break;
+      case 'claimBy': Object.assign(subject, { claimBy: START + 10 }); break;
+      case 'receipt': db.run("UPDATE config_agent_schedule_references SET authority_receipt_id = 'other'"); break;
+      case 'route': Reflect.deleteProperty(scope, 'ENGINE'); break;
+      case 'expiry': t.mock.timers.tick(59_998); break;
+      case 'event editor': {
+        db.run("UPDATE routine_runs SET trigger_source = 'event'");
+        db.run("UPDATE routines SET trigger_kind = 'event'");
+        t.mock.method(stores.config, 'getAgent', () => ({ ...agent, creatorMembershipId: 'other', editPolicy: 'creator' }));
+        assert.ok('plan' in await check());
+        db.run("UPDATE identity_memberships SET role = 'member' WHERE membership_id = ?", payer);
+        break;
+      }
+    }
+    const result = await check();
+    assert.ok('decision' in result);
+    assert.equal(result.reason, reason);
+  });
+}
+
+test('automatic pause after three failures preserves another attached run, while a person stops it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { db, stores, env, subject, state, control } = await fixture(t, true, 'claude-code', 'scope_a');
+  const check = () => withCloudflareUserAgent(() => authorizeEngineSource(stores, env, subject, true));
+  assert.equal(await check(), 'allowed');
+  // One active run per routine. Simulate the state left by a sibling's automatic pause.
+  db.run("UPDATE routines SET state = 'paused', paused_reason = 'consecutive_failures', consecutive_failures = 3");
+  assert.equal(state().stopPending, undefined);
+  assert.equal(await check(), 'allowed');
+  control('pause');
+  assert.equal(state().stopPending, true);
+  assert.equal(await check(), 'stopped');
+});
+
+test('a replaced connection during ChatGPT renewal is a route change', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { db, stores, env, subject } = await fixture(t, true, 'codex', 'scope_a');
+  const { seedSubscription } = await import('./fixtures/workspace-subscription.ts');
+  await seedSubscription(db, 'openai', 90_000, env);
+  const fetch = t.mock.fn(async () => {
+    db.run("UPDATE app_settings SET value = json_set(value, '$.revision', ?) WHERE key LIKE 'provider.%.connection'", crypto.randomUUID());
+    return new Response(null, { status: 503 });
+  });
+  assert.equal(await withCloudflareUserAgent(() => authorizeEngineSource(stores, env,
+    { ...subject, nonce: crypto.randomUUID() }, true, { fetch })), 'route_changed');
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('an owner timeout records only a reason and an opaque occurrence reference', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { stores, env, subject } = await fixture(t, true, 'claude-code', 'scope_a');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { configureInstallationAdmission } = await import('../src/config/installation-admission.ts');
+  configureInstallationAdmission(async () => { t.mock.timers.tick(15_000); return 'admitted'; });
+  assert.equal(await withCloudflareUserAgent(() => authorizeEngineSource(stores, env,
+    { ...subject, nonce: crypto.randomUUID() }, true)), 'turn_ended');
+  const log = warn.mock.calls.at(-1)!.arguments[0];
+  assert.ok(log.turnRef && !JSON.stringify(log).includes(subject.occurrenceId));
+  assert.deepEqual(log, { event: 'chickpea.native_engine.hosted_refusal', site: 'owner_permit', reason: 'timeout', turnRef: log.turnRef });
+});
+
+test('each signed occurrence field is required even with an otherwise valid source', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { stores, env, plan, subject } = await fixture(t, true, 'claude-code', 'scope_a');
+  const { hostedSourceRefusal } = await import('../src/config/hosted-source-verifier.ts');
+  const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+  const route = plan.modelRoute!;
+  const nonce = crypto.randomUUID();
+  const decision = await withCloudflareUserAgent(() => authorizeEngineSource(stores, env, { ...subject, nonce }, true));
+  assert.ok(typeof decision === 'object' && decision.kind === 'workspace');
+  const verify = (changedTarget = target, changedRoute = route) => hostedSourceRefusal(env, decision.source,
+    'anthropic', route.connection!, { nonce, target: changedTarget, route: changedRoute, proof: decision.occurrenceProof });
+  assert.equal(verify(), undefined);
+  for (const field of ['engine', 'model', 'expiresAt', 'instanceId']) {
+    assert.equal(verify({ ...target, [field]: field === 'expiresAt' ? target.expiresAt + 1 : 'other' }), 'source_proof', field);
+  }
+  for (const field of ['incarnation', 'tableRevision', 'modelsPolicyId', 'sendPolicyId']) {
+    assert.equal(verify(target, { ...route, [field]: 'other' }), 'source_proof', field);
+  }
+  assert.equal(verify(target, { ...route, connection: { ...route.connection!, endpointPolicyId: 'other' } }), 'source_proof');
+});
+
+test('a scheduled run never enables a follow-up, even if a companion offers it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: START + 2 });
+  const { stores, env, plan, subject } = await fixture(t, true, 'claude-code', 'scope_a');
+  const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+  const { startCommand } = await import('./fixtures/engine-container.ts');
+  const engineLink = t.mock.fn(async (call: import('../src/sandbox/native/engine-contract.ts').EngineLinkCall) => {
+    assert.ok('source' in call && call.source);
+    return { ok: true, installationId: 'scope_a', spent: 1, occurrenceReport: 1, followUp: true,
+      sourceVersion: 1, bindingDigest: call.source.bindingDigest } as const;
+  });
+  const host = occurrenceHost(env, target, { route: plan.modelRoute, sandbox: { engineLink } });
+  const session = host.open();
+  const check = (_: boolean, nonce: string) => withCloudflareUserAgent(() =>
+    authorizeEngineSource(stores, env, { ...subject, nonce }, true));
+  assert.equal(await host.authorizePermit(check), true);
+  await session.exchange({ job: session.job, command: startCommand });
+  assert.equal(session.followUp, false);
+  assert.equal(await host.authorizePermit(check), true);
+  await assert.rejects(session.exchange({ job: session.job, command: { kind: 'permit', seq: 2, followUp: 'Other task' } }));
+  assert.equal(engineLink.mock.callCount(), 1);
+});
