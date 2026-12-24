@@ -1258,6 +1258,32 @@ test('a schedule refusal logs a digest and only exact public guidance reaches th
     messageDigest: createHash('sha256').update(message).digest('hex') })));
 });
 
+test('only a schedule refusal logs a digest: another refusal can name what a person wrote', async t => {
+  const f = await saveSurfaceFixture(() => NOW);
+  t.after(() => f.close());
+  const info = t.mock.method(console, 'info', () => {});
+  const agent = await f.config.getAgent(SURFACE_AGENT);
+  const other = await f.config.createAgent({
+    id: 'agent_other', name: 'Other', instructions: 'Help.', enabled: true, creatorMembershipId: f.actor.membershipId,
+    editPolicy: 'creator_and_admins', skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  await f.config.updateAgent(other.id, { slackPresence: {
+    requestedHandle: 'private-handle', normalizedHandle: 'private-handle', desiredState: 'active', health: 'healthy', userGroupId: 'SOTHER',
+    avatar: { kind: 'generated', revision: 1, seed: 'other' },
+  } }, other.revision);
+  const result = await f.service.applyWorkspaceChanges({
+    context: { ...f.actor, origin: { kind: 'admin', sessionId: 'session' } }, idempotencyKey: 'private-handle',
+    operations: [{ itemId: 'edit', kind: 'update_agent', agentId: agent.id, expectedRevision: agent.revision,
+      patch: { requestedHandle: 'private-handle' } }],
+  });
+  assert.ok('outcomes' in result);
+  assert.match(result.outcomes[0]?.instruction ?? '', /private-handle/);
+  const lines = info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome');
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].outcome, 'failed');
+  assert.equal(lines[0].messageDigest, undefined);
+});
+
 test('routine error codes and guidance are checked independently before leaving management', async t => {
   const { RoutineStateError } = await import('../src/routines/types.ts');
   const { createHash } = await import('node:crypto');

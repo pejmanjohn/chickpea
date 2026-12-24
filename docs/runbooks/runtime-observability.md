@@ -407,7 +407,8 @@ A schedule request can fail before any run exists. Look for a management
 `control_routine` or `run_routine`. A recognized routine code such as
 `routine_schedule_in_past` gives the `reason`. When only a general code
 survives, including on replay, compare `messageDigest` across failures to
-group the same explanation without logging its text.
+group the same explanation without logging its text. Other management
+refusals log no digest, since their sentences can name a handle or an account.
 
 ## Turn latency and relay alarm logs
 

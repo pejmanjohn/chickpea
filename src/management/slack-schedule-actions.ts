@@ -39,7 +39,7 @@ import { isWebConversationId } from '../slack/web-conversation-id.ts';
 
 // Exact Core sentences only. Never distinguish missing work from work the caller cannot see.
 const SCHEDULE_GUIDANCE = new Set([
-  SCHEDULE_AGENT_NOT_AVAILABLE, ROUTINE_CONNECTIONS_REQUIRED_MESSAGE,
+  SCHEDULE_AGENT_NOT_AVAILABLE,
   'The schedule Agent is not active in this Channel.', 'The schedule Agent is not available.',
   'A required account is unavailable. Select an eligible account explicitly; accounts are never substituted.',
   'A required connection is no longer available to the Runs as member.',
@@ -51,7 +51,7 @@ const SCHEDULE_GUIDANCE = new Set([
   'Routine time zone must be a valid IANA time zone.',
   'That local time does not exist in the selected time zone. Choose another time.',
   'Routine schedules must be at least five minutes apart.', 'Routine schedule must be a five-field cron expression.',
-  'Routine schedule has no occurrence in the next 370 days.', 'Too many routines run near that time.',
+  'Routine schedule has no occurrence in the next 370 days.',
   'A routine destination is immutable.', 'A direct routine must remain private.', 'Routine destination is invalid.',
   'Wait for the active one-time occurrence to finish before editing it.', 'Routine already has an active occurrence.',
   'Routine content cannot contain credentials. Configure a channel connection instead.',

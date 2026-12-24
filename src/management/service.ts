@@ -9162,6 +9162,8 @@ function requireManagementApplyResult(
 // The detail survives in-process outcome spreads but stays out of JSON receipts and RPC results.
 const routineReason = Symbol('routineReason');
 
+const SCHEDULE_OPERATIONS: ReadonlySet<string> = new Set(['save_routine', 'control_routine', 'run_routine']);
+
 function emitOperationOutcomes(
   surface: LiveManagementActor['origin']['kind'],
   result: ManagementApplyResult,
@@ -9174,7 +9176,9 @@ function emitOperationOutcomes(
       ...(outcome.code ? { reason: outcome.code } : {}),
       ...(routineReason in outcome && typeof outcome[routineReason] === 'string'
         ? { routineReason: outcome[routineReason] } : {}),
-      ...(outcome.disposition === 'failed' && outcome.instruction ? { failureMessage: outcome.instruction } : {}),
+      // Only a schedule's refusals are fixed sentences. Others name a handle, an account or a file, and a digest would confirm a guess.
+      ...(outcome.disposition === 'failed' && outcome.instruction && SCHEDULE_OPERATIONS.has(outcome.operationKind)
+        ? { failureMessage: outcome.instruction } : {}),
     });
   }
   return result;
