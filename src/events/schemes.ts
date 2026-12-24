@@ -9,8 +9,8 @@
  * rest on unsigned headers, because their senders sign nothing better:
  * GitHub's and Sentry's event types, and Zendesk's delivery IDs.
  *
- * Datadog, Amplitude and Salesforce sign nothing. They repeat a password that
- * Chickpea made, so whoever has it may say anything.
+ * Datadog, Amplitude, Salesforce and HubSpot's workflows sign nothing. They
+ * repeat a password that Chickpea made, so whoever has it may say anything.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -18,7 +18,7 @@ import { eventTypeLabel } from '../routines/event-payload.ts';
 import { isRecord } from '../security/content-validation.ts';
 
 export const EVENT_SCHEMES = ['standard_webhooks', 'github', 'stripe', 'sentry', 'linear', 'zendesk',
-  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo', 'datadog', 'amplitude', 'salesforce'] as const;
+  'jira', 'pagerduty', 'posthog', 'granola', 'attio', 'customer_io', 'klaviyo', 'datadog', 'amplitude', 'salesforce', 'hubspot'] as const;
 export type EventScheme = typeof EVENT_SCHEMES[number];
 
 /** Where a sender that cannot sign puts its password. Cloudflare's logs hide a header whose name says "secret". */
@@ -110,15 +110,16 @@ const signsBody = (header: string, lead = ''): Pick<Scheme, 'header' | 'encoding
   },
 });
 
-const SENDS_PASSWORD: Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim'> = {
-  header: PASSWORD_HEADER,
+/** A sender that repeats its password in a header, as it is. */
+const sendsPassword = (header: string): Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim'> => ({
+  header,
   encoding: 'hex',
   key: utf8,
   claim(headers) {
-    const password = headers.get(PASSWORD_HEADER);
+    const password = headers.get(header);
     return password ? { signatures: [], password } : undefined;
   },
-};
+});
 
 /** https://www.standardwebhooks.com. Each sender that follows it names its events in its own way. */
 const STANDARD_WEBHOOKS: Pick<Scheme, 'header' | 'encoding' | 'key' | 'claim' | 'id'> = {
@@ -254,15 +255,18 @@ const SCHEMES: Record<EventScheme, Scheme> = {
   },
   // Its body is the one that Admin gives to paste there. A name that Datadog did not fill in still starts with `$`.
   datadog: {
-    ...SENDS_PASSWORD,
+    ...sendsPassword(PASSWORD_HEADER),
     type: (_headers, { transition, event_type: type }) => typeof transition === 'string' && /^[A-Za-z]/.test(transition)
       ? `monitor.${transition.toLowerCase().replace(/[ -]/g, '_')}` : type,
     id: (_headers, { id, transition }) => typeof id === 'string' && /^\w/.test(id) ? `${id}:${String(transition)}` : undefined,
   },
-  amplitude: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.event_type, id: (_headers, payload) => payload.uuid ?? payload.$insert_id },
+  amplitude: { ...sendsPassword(PASSWORD_HEADER), type: (_headers, payload) => payload.event_type, id: (_headers, payload) => payload.uuid ?? payload.$insert_id },
   // The run of the flow that sent it, where its owner filled that in. One run may be about several records.
-  salesforce: { ...SENDS_PASSWORD, type: (_headers, payload) => payload.type,
+  salesforce: { ...sendsPassword(PASSWORD_HEADER), type: (_headers, payload) => payload.type,
     id: (_headers, { event_id: run, type, id }) => typeof run === 'string' && run ? `${run}:${String(type)}:${String(id)}` : undefined },
+  // Its own page shows this header and no other. A workflow has no ID for its runs to send, so the body tells a repeat:
+  // Admin has its owner put in it when the record last changed.
+  hubspot: { ...sendsPassword('authorization'), type: (_headers, payload) => payload.event },
 };
 
 /** Whether any sender's signature is here. Asked first, so a request with none costs the store nothing. */

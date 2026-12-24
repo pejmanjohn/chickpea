@@ -20,7 +20,7 @@
   // and `real` that it looks like any other event, so the Agent starts on it.
   // `reads`: it sends only IDs, so the Agent reads the rest through this connection, and a made-up id shows nothing.
   // `password`: it signs nothing, and sends what Chickpea made as it is. `carries` is that as the app takes it, and
-  // `payload` the body to paste there, where it sends what its owner writes.
+  // `payload` the body to paste there, where it sends what its owner writes. `after` is what else HubSpot is to send.
   // `unnamed`: no more of its events can be had by name. PostHog's hold spaces and signs, and are chosen there. Of
   // Attio's, only what is created can be told from a copy.
   var ISSUE = { id: 2400000001, number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
@@ -85,6 +85,7 @@
   function salesforce(type, more) {
     return Object.assign({ type: type, id: "006000000000001", name: "Acme renewal", owner: "Sam", link: "https://example.my.salesforce.com/006000000000001", event_id: "interview-sample" }, more);
   }
+  function hubspot(event, more) { return Object.assign({ event: event, id: "1234567890", changed_at: "1790000000000" }, more); }
   var SENDERS = {
     github: {
       label: "GitHub", issued: true, first: "", nameHeader: "X-GitHub-Event", types: "issues.opened, pull_request.*",
@@ -400,6 +401,29 @@
         { id: "case_escalated", says: "a case is escalated", gives: "sums it up and says what's holding it up", name: "Escalated cases", one: "case", many: "cases", tick: "cases that become <b>Escalated</b>", types: ["case.escalated"], groupBy: "id",
           fields: [["the priority", "priority"], ["the subject", "name"], ["the owner", "owner"]], task: "Sum up the case and say what's holding it up.",
           sample: { title: "\u201cCan't sign in since Monday\u201d", event: salesforce("case.escalated", { id: "500000000000001", name: "Can't sign in since Monday", link: "https://example.my.salesforce.com/500000000000001", priority: "High", status: "Escalated", account: "Acme", description: "The whole team is locked out." }) } }
+      ]
+    },
+    hubspot: {
+      label: "HubSpot", issued: true, password: true, types: "deal.lost, contact.*", first: " To have one now, press Test under Test action there.", real: true,
+      docs: "https://knowledge.hubspot.com/workflows/how-do-i-use-webhooks-with-hubspot-workflows", sent: "",
+      steps: function (tick, names, after) {
+        return [["In HubSpot, open <b>Automation</b>, then <b>Workflows</b>, and make one for " + (tick || "what should start this") + ". It needs Data Hub Professional."],
+          ["Add the action <b>Send a webhook</b>, leave its method on <b>POST</b>, and paste this as the <b>Webhook URL</b>.", "address"],
+          ["As its authentication, choose <b>API key</b>, and add a secret with this as its value.", "secret"], ["Write <b>Authorization</b> as the <b>API key name</b>, and choose <b>Request header</b> as its location."],
+          ["Choose <b>Customize request body</b>. Press <b>Add static value</b>, with the key <b>event</b> and this value.", "event"],
+          ["Press <b>Add property</b>, and add <b>Record ID</b> as <b>id</b> and <b>Last modified date</b> as <b>changed_at</b>, so that no event looks like a repeat. Then add what the Agent should read, such as " +
+            (after || "a <b>name</b>") + "."], ["Save it, and turn the workflow on."]];
+      },
+      happens: [
+        { id: "won", says: "a deal is won", gives: "tells the team, with what they need to start", name: "Won deals", one: "deal", many: "deals", tick: "deals whose stage becomes <b>Closed won</b>", after: "the deal's <b>name</b> and <b>amount</b>", types: ["deal.won"], groupBy: "id",
+          fields: [["the amount", "amount"], ["the name", "name"]], task: "Tell the team who we won and what it's worth, in two lines.",
+          sample: { title: "Acme renewal, 42,000", event: hubspot("deal.won", { name: "Acme renewal", amount: "42000" }) } },
+        { id: "form", repeats: true, about: "person", says: "someone fills in a form", gives: "says who they are and who should answer", name: "Filled-in forms", one: "form", many: "forms", tick: "contacts who fill in your form", after: "their <b>name</b>, <b>email</b>, <b>company</b> and <b>message</b>", types: ["form.submitted"], groupBy: "id",
+          fields: [["the company", "company"], ["the email address", "email"], ["the message", "message"]], task: "Say who they are, what they want and who should answer.",
+          sample: { title: "Sam from Acme, asking for a demo", event: hubspot("form.submitted", { name: "Sam Lee", email: "sam@example.com", company: "Acme", message: "Can we see a demo next week?" }) } },
+        { id: "ticket", says: "a ticket comes in", gives: "sums it up and suggests a first reply", name: "New tickets", one: "ticket", many: "tickets", tick: "new <b>tickets</b>", after: "the ticket's <b>name</b>, <b>description</b> and <b>priority</b>", types: ["ticket.created"], groupBy: "id",
+          fields: [["the priority", "priority"], ["the name", "name"], ["the description", "description"]], task: "Sum up the ticket and suggest a first reply.",
+          sample: { title: "\u201cI was charged twice\u201d", event: hubspot("ticket.created", { name: "I was charged twice", description: "My card shows two payments for one order.", priority: "HIGH" }) } }
       ]
     },
     standard_webhooks: {
@@ -1304,7 +1328,7 @@
       var issued = sender.issued;
       if (setup.secret) {
         return copyRowHtml("trigger-issued", sender.password ? "Password" : "Signing secret", sender.carries ? sender.carries(setup.secret) : setup.secret) + '<p class="hint">Copy it now. It isn\'t shown again.' +
-          (sender.password ? " " + sender.label + " can't sign what it sends, so whoever has this can start " + esc(agentName()) + " too." : "") + "</p>";
+          (sender.password ? " " + sender.label + " doesn't sign what it sends, so whoever has this can start " + esc(agentName()) + " too." : "") + "</p>";
       }
       if (issued) {
         return '<p class="hint">' + (setup.trigger.needs === "secret" ? "This trigger has no secret yet." : "It was shown once. If you lost it, make a new one. The old one stops working at once.") + "</p><div>" +
@@ -1324,15 +1348,22 @@
       if (what === "origin") return copyRowHtml("trigger-origin", "URL", (trigger.address || "").slice(0, at));
       if (what === "path") return copyRowHtml("trigger-path", "Path", (trigger.address || "").slice(at));
       if (what === "payload") return copyRowHtml("trigger-payload", "Payload", payloadOf(trigger));
+      if (what === "event") return copyRowHtml("trigger-event", "Event", namedEvent(trigger) || exampleOf(trigger).event);
       return what === "secret" ? secretHtml(setup) : "";
+    }
+
+    function exampleOf(trigger) { return happeningOf(trigger.sender, trigger.filter).sample.event; }
+
+    // A name that starts the trigger, or none when any does.
+    function namedEvent(trigger) {
+      var types = trigger.filter.types;
+      return types.find(function (type) { return !/\*$/.test(type); }) || (types.length ? types[0].replace(/\*$/, "created") : "");
     }
 
     // An example of what the trigger takes, so that what is made from it there starts it.
     function payloadOf(trigger) {
-      var sender = SENDERS[trigger.sender];
-      var types = trigger.filter.types;
-      var named = types.find(function (type) { return !/\*$/.test(type); }) || types.length && types[0].replace(/\*$/, "created");
-      return sender.payload || JSON.stringify(Object.assign({}, happeningOf(trigger.sender, trigger.filter).sample.event, named ? { type: named } : {}));
+      var named = namedEvent(trigger);
+      return SENDERS[trigger.sender].payload || JSON.stringify(Object.assign({}, exampleOf(trigger), named ? { type: named } : {}));
     }
 
     // The page where the app keeps its webhooks, so that nobody has to look for it.

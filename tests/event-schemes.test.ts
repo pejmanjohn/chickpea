@@ -81,8 +81,9 @@ const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; bo
   datadog: { type: 'monitor.triggered', body: '{"id":"1234567","transition":"Triggered"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
   amplitude: { type: 'purchase', body: '{"uuid":"u1","event_type":"purchase"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
   salesforce: { type: 'opportunity.won', body: '{"type":"opportunity.won","id":"006"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
+  hubspot: { type: 'deal.won', body: '{"event":"deal.won","id":"1"}', sign: () => ({ authorization: SECRET }) },
 };
-const PASSWORDS = ['datadog', 'amplitude', 'salesforce'] as const;
+const PASSWORDS = ['datadog', 'amplitude', 'salesforce', 'hubspot'] as const;
 const sendsPassword = (scheme: string) => (PASSWORDS as readonly string[]).includes(scheme);
 /** What one event of a body is. Attio and Klaviyo send a list of them. */
 const eventIn = (body: string) => { const sent = JSON.parse(body); return sent.webhook_id ? sent.events[0] : sent.meta ? sent.data[0] : sent; };
@@ -387,25 +388,27 @@ test('each new sender names its events as its own settings do, and its signed ID
 
 test('a password is taken whole, in its own header, and only from a sender that cannot sign', () => {
   for (const scheme of PASSWORDS) {
-    const { body } = SENT[scheme];
+    const { body, sign } = SENT[scheme];
+    const header = Object.keys(sign(body))[0]!;
     const check = (headers: Record<string, string>, secret = SECRET) => read(scheme, secret, headers, body).kind;
-    assert.equal(check({ [PASSWORD_HEADER]: SECRET }), 'event', scheme);
+    assert.equal(check({ [header]: SECRET }), 'event', scheme);
+    assert.equal(check({ [header === PASSWORD_HEADER ? 'authorization' : PASSWORD_HEADER]: SECRET }), 'refused', `${scheme}: another sender's header`);
     for (const wrong of ['', SECRET.slice(0, -1), `${SECRET}x`, SECRET.toUpperCase(), `${SECRET}, ${SECRET}`, hmac(body), 'x'.repeat(100_000)]) {
-      assert.equal(check({ [PASSWORD_HEADER]: wrong }), 'refused', `${scheme}: ${wrong.slice(0, 60)}`);
+      assert.equal(check({ [header]: wrong }), 'refused', `${scheme}: ${wrong.slice(0, 60)}`);
     }
     assert.equal(check({ authorization: `Bearer ${SECRET}` }), 'refused', scheme);
-    assert.equal(check({ [PASSWORD_HEADER]: '' }, ''), 'refused', `${scheme} with no secret`);
+    assert.equal(check({ [header]: '' }, ''), 'refused', `${scheme} with no secret`);
   }
   // One that signs is never let in by its secret, so a secret seen once in a log of ours would open nothing by itself.
   for (const [scheme, { body, sign }] of Object.entries(SENT) as Array<[keyof typeof SENT, (typeof SENT)['github']]>) {
     if (sendsPassword(scheme)) continue;
-    assert.equal(read(scheme, SECRET, { [PASSWORD_HEADER]: SECRET }, body).kind, 'refused', scheme);
+    assert.equal(read(scheme, SECRET, { [PASSWORD_HEADER]: SECRET, authorization: SECRET }, body).kind, 'refused', scheme);
     const [name] = Object.keys(sign(body)).filter((header) => header.includes('signature'));
     assert.equal(read(scheme, SECRET, { ...sign(body), [name!]: SECRET }, body).kind, 'refused', `${scheme}: its secret for a signature`);
   }
 });
 
-test('Datadog, Amplitude and Salesforce events are named and known again by what their bodies say', () => {
+test('Datadog, Amplitude, Salesforce and HubSpot events are named and known again by what their bodies say', () => {
   const told = (scheme: (typeof PASSWORDS)[number], body: object) => {
     const text = JSON.stringify(body);
     const result = read(scheme, SECRET, SENT[scheme].sign(text), text);
@@ -426,4 +429,9 @@ test('Datadog, Amplitude and Salesforce events are named and known again by what
   assert.equal(lead('run-1'), lead('run-1'));
   assert.equal(new Set([lead('run-1'), lead('run-2'), lead('run-1', '00R')]).size, 3, 'a record that changes back is not a repeat, and one run may be about many');
   assert.equal(lead(''), 'body');
+  assert.deepEqual(told('hubspot', { event: 'deal.won', id: '1', changed_at: '1790000000000' }), ['deal.won', 'body']);
+  assert.deepEqual(told('hubspot', { id: '1' }), ['other', 'body'], 'a body whose owner gave it no event');
+  const key = (body: object) => { const text = JSON.stringify(body); const result = read('hubspot', SECRET, SENT.hubspot.sign(text), text); return result.kind === 'event' && result.event.dedupeKey; };
+  assert.equal(key({ event: 'deal.won', id: '1', changed_at: '1' }), key({ event: 'deal.won', id: '1', changed_at: '1' }));
+  assert.notEqual(key({ event: 'deal.won', id: '1', changed_at: '1' }), key({ event: 'deal.won', id: '1', changed_at: '2' }), 'a deal won twice is no repeat');
 });

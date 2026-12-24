@@ -250,18 +250,20 @@ relabel it past a type filter, so a filter that must hold belongs on a field.
 | Scheme | Secret comes from |
 | --- | --- |
 | Standard Webhooks, GitHub, Jira, PostHog, Klaviyo | Chickpea, shown once |
-| Datadog, Amplitude, Salesforce | Chickpea, shown once, as a password |
+| Datadog, Amplitude, Salesforce, HubSpot | Chickpea, shown once, as a password |
 | Stripe, Sentry, Linear, Zendesk, PagerDuty, Granola, Attio, Customer.io | The provider, pasted in Admin |
 
 A custom sender uses Standard Webhooks, which signs an ID and a time. A bare
 HMAC over the body has neither, so two equal events would look like one.
 PostHog and Granola use it too, and have rows of their own because each names its
-events in its own way. HubSpot signs the full URL, and Notion sends its secret to the
-address in a request that nothing signs, so both come later.
+events in its own way. Notion sends its secret to the address in a request that nothing
+signs, so it comes later.
 
-Datadog, Amplitude and Salesforce cannot sign. They can send a header, so they send
-a password there, `X-Chickpea-Secret`. The maintainer accepted this for these three on
-2026-12-24. It is weaker than a signature in two ways, and nothing here mends either:
+Datadog, Amplitude and Salesforce cannot sign, and HubSpot's workflows sign only for an
+app that somebody has built. They can send a header, so they send a password there: in
+`X-Chickpea-Secret`, and from HubSpot in `Authorization`, the one header that its own
+page shows. The maintainer accepted this for these four on 2026-12-24. It is weaker than
+a signature in two ways, and nothing here mends either:
 
 - whoever sees one request, or the settings page of the app, can send events of their
   own until the password is replaced. Anybody who administers the app can see it;
@@ -270,18 +272,22 @@ a password there, `X-Chickpea-Secret`. The maintainer accepted this for these th
 
 So Chickpea makes the password, 32 random bytes, and takes no pasted one. It is
 compared by hash, so the time taken says nothing of it. It works only for a trigger of
-one of these three: a sender that signs is never let in by its secret. The name of the
-header has "secret" in it because Cloudflare's own logs then hide it. That is a rule of
-theirs and covers no proxy that an owner puts in front, so nothing of ours logs the
-headers of a request either. The person who sets the trigger up is told what it means
-for them. A trigger can still do
-no more than its owner allowed, 50 times a day.
+one of these four, and only in that one's header: a sender that signs is never let in by
+its secret. Cloudflare's own logs hide `Authorization`, and any header with "secret" in
+its name, which is why ours has it. That is a rule of theirs and covers no proxy that an
+owner puts in front, so nothing of ours logs the headers of a request either. The person
+who sets the trigger up is told what it means for them. A trigger can still do no more
+than its owner allowed, 50 times a day.
 
 Datadog and Salesforce send a body that their owner writes. Admin gives Datadog's to
 paste, made only of names that Datadog also uses in its own suggestion or that hold no
 quotes, since a body that is not JSON is no event. For Salesforce it gives a sample
 that starts the trigger it is for, with a place for the ID of the flow's run. Without
-it a record that changes back and forth would look like a repeat.
+it a record that changes back and forth would look like a repeat. HubSpot takes a body
+only as rows of a key and a value, and has no ID for a workflow's run. So Admin asks for
+the event's name, the record's ID and when it last changed, and the body tells a repeat.
+HubSpot can also send every property of a record. That is not what Admin suggests: it
+can be hundreds of fields, and most would be cut before the Agent reads them.
 
 Secrets are kept by `ConnectionSecretSettingsStore`. It encrypts only the keys
 that `src/config/connection-secret-keys.ts` names and stores any other key as
@@ -511,6 +517,7 @@ of it.
 | E10 | Set a trigger up by asking in Slack. | T3 |
 | E11 | Seven more senders: Jira, PagerDuty, PostHog, Granola, Attio, Customer.io and Klaviyo. | T3 |
 | E12 | Senders that can only repeat a password: Datadog, Amplitude and Salesforce. | T3 |
+| E13 | HubSpot, by a password from a workflow. | T3 |
 
 E9 follows E8, because it is a practice run. Those need a deployment that serves
 many installations, whose state store erases each one, and until E8 no such

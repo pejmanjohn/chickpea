@@ -360,7 +360,7 @@ test('what cannot work is refused before anything is saved', async (t) => {
   await refused({ task: 'Use ghp_0123456789abcdefghijklmnopqrstuvwxyz12 to look.' }, [400, 'routine_credential_rejected']);
   await refused({ timezone: 'Mars/Olympus' }, [400, 'routine_invalid_timezone']);
   await refused({ filter: { types: [], conditions: [{ path: 'a..b', op: 'exists' }] } }, [400, 'invalid_request']);
-  await refused({ sender: 'hubspot' }, [400, 'invalid_request']);
+  await refused({ sender: 'fax' }, [400, 'invalid_request']);
   await refused({ runsAsMembershipId: 'membership_admin' }, [400, 'invalid_request']);
   await refused({}, [409, 'triggers_unavailable'], { scheduling: false });
   await refused({}, [400, 'idempotency_key_required'], { headers: { 'idempotency-key': '' } });
