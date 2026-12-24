@@ -18,6 +18,7 @@ const causes = [
   'provider_http', 'provider_stream_cut', 'provider_timeout', 'context_too_long',
   'provider_connection_failed', 'provider_stream_error', 'engine_step_failed', 'engine_stopped',
   'subscription_busy', 'web_access_unavailable', 'monthly_hours', 'model_route_unavailable',
+  'model_connection_missing', 'model_connection_unread', 'model_unsupported',
   'tool_input_validation', 'tool_output_validation', 'submission_timeout', 'submission_interrupted',
   'submission_retry_exhausted', 'uncertain_write', 'result_invalid', 'delivery_failed',
   'access_denied', 'credential_unavailable', 'deadline_exceeded', 'out_of_usage',
@@ -115,6 +116,8 @@ export function emitRunFailed(
       : skipReason ? skips[skipReason]
       : original?.cause === 'engine_stopped' || original?.cause === 'monthly_hours' ? original.cause
       : engineRefusal ? `engine_${engineRefusal}`
+      // A named cause from before the run is closer than the class its ending was stored under.
+      : original?.stage === 'prepare' && original.cause !== 'unknown' ? original.cause
       : (failureClass && classes[failureClass]) ?? original?.cause ??
         (run.status === 'skipped' ? 'schedule_skipped' : completed ? 'delivery_failed' : 'unknown');
     let attempts: RoutineAdmissionAttempt[] = [];

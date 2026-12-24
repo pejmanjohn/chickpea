@@ -1,7 +1,8 @@
 import { EngineStepError, knownStepCause, readStepMarker, replyFields } from '../observability/engine-failure.ts';
 import type { FrozenRuntimeModelRoute } from '../config/runtime-model.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
-import { ModelRouteUnavailableError } from '../config/installation-model-access.ts';
+import { ModelResolutionError } from '../config/errors.ts';
+import { ModelRouteUnavailableError, RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
 import { opaqueRunRef } from '../observability/runtime-latency.ts';
 import { monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
@@ -20,6 +21,15 @@ function marker(text: unknown) {
   if (text.endsWith(SUBSCRIPTION_BUSY_MARKER)) return 'subscription_busy';
   if (text.endsWith(SubscriptionPlanLimit.marker)) return 'engine_plan_limit';
   if (text.endsWith('(request_too_large)')) return 'context_too_long';
+}
+
+/** Why this Agent has no model to run on, before any request is sent. */
+export function modelProblem(error: unknown) {
+  const status = error instanceof ModelResolutionError ? error.repair?.status
+    : error instanceof RuntimeModelReadinessError ? error.status : undefined;
+  if (!status) return;
+  if (error instanceof RuntimeModelReadinessError && error.transient) return 'model_connection_unread';
+  return status === 'unsupported' ? 'model_unsupported' : 'model_connection_missing';
 }
 
 /** Capture the facts before reducing the error to its public class. */
@@ -57,6 +67,8 @@ export function runFailure(error: unknown, stage: RunStage, source?: FrozenRunti
       return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };
     }
     if (error instanceof ModelRouteUnavailableError) return { ...evidence, cause: 'model_route_unavailable' };
+    const model = modelProblem(error);
+    if (model) return { ...evidence, cause: model };
     if (engine && (engine !== 'engine_step_failed' || !step)) return { ...evidence, cause: engine, ...reply };
     if (step) return { ...evidence, ...step };
     if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };

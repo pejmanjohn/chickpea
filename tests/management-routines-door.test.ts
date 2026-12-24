@@ -143,6 +143,27 @@ test('MCP lists and manages the signed-in person\'s own DM routines, and nobody 
     assert.equal((await f.routines.getRoutine(ownerRoutine.id))?.deletedAt, null);
   }, { slackFacts: ROOMS }));
 
+test('one approval deletes every routine it lists', () =>
+  withFixture('delete-two-routines', async (f) => {
+    const helper = await createAgent(f, f.owner, 'agent_lobby', { name: 'Lobby helper' });
+    await grant(f, helper.id, 'C_LOBBY');
+    for (const itemId of ['first', 'second']) {
+      const saved = await apply(f, mcp(f.owner), itemId, [{
+        ...channelRoutine(f, helper.id, 'C_LOBBY'), itemId, name: itemId,
+      } as ManagementOperation]);
+      assert.equal(disposition(saved), 'applied', JSON.stringify(saved.outcomes));
+    }
+    const routines = await f.routines.listRoutines(f.workspaceId, 'C_LOBBY');
+    assert.equal(routines.length, 2);
+    const proposalId = proposalOf(await apply(f, mcp(f.owner), 'delete-both', routines.map(({ id, version, name }) => ({
+      itemId: name, kind: 'delete_routine' as const, workspaceId: f.workspaceId,
+      channelId: 'C_LOBBY', routineId: id, expectedVersion: version,
+    }))));
+    const confirmed = await f.service.confirmWorkspaceChange({ context: mcp(f.owner), proposalId });
+    assert.equal(confirmed.status, 'completed', JSON.stringify(confirmed));
+    for (const { id } of routines) assert.notEqual((await f.routines.getRoutine(id))?.deletedAt, null);
+  }, { slackFacts: ROOMS }));
+
 test('changing a routine\'s Agent stays in Slack; taking over its Runs as is MCP\'s Admin repair', () => {
   const reassign = {
     itemId: 'reassign', kind: 'reassign_routine_agent', workspaceId: 'T1',
