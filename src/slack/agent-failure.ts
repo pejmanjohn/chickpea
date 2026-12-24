@@ -10,6 +10,18 @@ export class SubscriptionPlanLimit extends Error {
   static readonly marker = 'Slack worker failed (plan_limit).';
 }
 
+// Flue can retry an error containing an HTTP status. Separate the digits
+// so a deployment setting such as 503 cannot look like one.
+export function monthlyHoursMarker(hours: number) {
+  return `Slack worker failed (monthly_hours=${String(hours).split('').join('_')}).`;
+}
+
+export function monthlyHoursFromMessage(message: string) {
+  const digits = /Slack worker failed \(monthly_hours=([1-9](?:_\d){0,15})\)\.$/.exec(message)?.[1];
+  const hours = Number(digits?.replaceAll('_', ''));
+  return Number.isSafeInteger(hours) ? hours : undefined;
+}
+
 export type AgentPromptFailureKind =
   | 'agent'
   | 'provider'

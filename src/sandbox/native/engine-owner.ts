@@ -2,7 +2,7 @@ import { installationScopeOfObjectName, scopedObjectName, splitInstallationObjec
 import { isDeepStrictEqual } from 'node:util';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { engineOwnerCap, engineUntil } from './engine-config.ts';
+import { engineMonthlyHours, engineOwnerCap, engineUntil } from './engine-config.ts';
 import { within } from './engine-container.ts';
 import type { OwnerRpc } from './engine-contract.ts';
 import { engineId, specs } from './engine-spec.ts';
@@ -32,11 +32,34 @@ function decode(value: unknown): State {
 }
 const seatsUsed = (pools: State['pools']) => Array.from(pools.values()).flatMap(pool => pool.slots);
 const end = (entry: number | { expiresAt: number }) => typeof entry === 'number' ? entry : entry.expiresAt;
+// Old owners strictly decode each claim. Keep one separate checkpoint for
+// the whole set, advanced atomically whenever membership or a deadline changes.
+const MONTHLY = 'chickpea.engine.monthly-hours.v1';
+const nonnegative = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const checkpoint = v.strictObject({ at: nonnegative, usedMs: nonnegative });
+function monthlyUsage(raw: unknown, held: State['held'], now: number) {
+  // A pre-upgrade lease has no known start. Count it from first observation.
+  if (raw === undefined) return { at: now, usedMs: 0 };
+  const previous = v.parse(checkpoint, raw);
+  const at = Math.max(now, previous.at);
+  const date = new Date(at);
+  const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+  const since = Math.max(previous.at, month);
+  let usedMs = previous.at < month ? 0 : previous.usedMs;
+  for (const entry of held.values()) {
+    // checkingSince starts the teardown fence, which holds capacity only.
+    if (typeof entry === 'object' && entry.checkingSince !== undefined) continue;
+    usedMs += Math.max(0, Math.min(at, end(entry)) - since);
+  }
+  return { at, usedMs };
+}
+
 interface Env {
   CHICKPEA_TENANCY?: string;
   ENGINE: { getByName(name: string): PoolEngine };
   ENGINE_OWNER: { idFromName(name: string): { toString(): string } };
   CHICKPEA_ENGINE_OWNER_CAP?: string;
+  CHICKPEA_ENGINE_MONTHLY_HOURS?: string;
   CHICKPEA_ENGINE_UNTIL?: string;
 }
 
@@ -95,7 +118,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
   }
 
   // Only local storage inside the gate. Effects follow sync, including retries.
-  async #change<T>(update: (state: State, now: number) => T, fill = true, alarm = false) {
+  async #change<T>(update: (state: State, now: number, usedMs: number) => T, fill = true, alarm = false) {
     const { result, actions, expired } = await this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.#storage;
       const value = await storage.get(KEY);
@@ -103,6 +126,8 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       this.#validate(state);
       const { held } = state;
       const now = Date.now();
+      const saved = this.#installationId ? storage.kv.get(MONTHLY) : undefined;
+      const usage = this.#installationId ? monthlyUsage(saved, held, now) : undefined;
       const expired: { ref: string; epoch: string; target: string; alternate?: string }[] = [];
       for (const [ref, entry] of held) {
         if (end(entry) > now) continue;
@@ -131,7 +156,7 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
         for (const [ref, expiry] of pool.misses) if (expiry <= now) pool.misses.delete(ref);
         if (!this.#enrolled(pool.engine) || now >= engineUntil(this.env.CHICKPEA_ENGINE_UNTIL)) pool.quiet = 0;
       }
-      const result = update(state, now);
+      const result = update(state, now, usage?.usedMs ?? 0);
       const { pools } = state;
       const actions: PoolAction[] = [];
       const deadlines = Array.from(held.values(), end);
@@ -149,9 +174,16 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
       }
       const next = pools.size ? state : held.size ? held : undefined;
       // A consumed alarm needs rearming even on a read-only pass.
-      if (!alarm && isDeepStrictEqual(value, next)) return { result, actions, expired };
-      if (!next) await storage.deleteAll();
+      const adopt = usage && saved === undefined && held.size > 0;
+      if (!alarm && !adopt && isDeepStrictEqual(value, next)) return { result, actions, expired };
+      if (!next && !usage) await storage.deleteAll();
       else await storage.transaction(async tx => {
+        if (usage) await tx.put(MONTHLY, usage);
+        if (!next) {
+          await tx.delete([KEY, SCOPE]);
+          await tx.deleteAlarm();
+          return;
+        }
         if (value === undefined && this.#installationId) await tx.put(SCOPE, this.#installationId);
         await tx.put(KEY, next);
         await tx.setAlarm(Math.min(...deadlines));
@@ -291,10 +323,15 @@ export class EngineOwner extends DurableObject<Env> implements OwnerRpc, PoolOwn
     const full = { ok: false, reason: 'capacity' } as const;
     const attempted = new Set<string>();
     for (;;) {
-      const result = await this.#change(({ held, pools }, now) => {
+      const result = await this.#change(({ held, pools }, now, usedMs) => {
         const slots = seatsUsed(pools);
         const prior = held.get(ref);
         if (expiresAt <= now || expiresAt > now + FULL + 5_000) return full;
+        const renewing = typeof prior === 'object' && prior.epoch === epoch && prior.checkingSince === undefined;
+        if (this.#installationId && !renewing) {
+          const monthlyHours = engineMonthlyHours(this.env.CHICKPEA_ENGINE_MONTHLY_HOURS);
+          if (usedMs >= monthlyHours * 3_600_000) return { ...full, monthlyHours };
+        }
         if (prior === undefined && held.size + slots.length >= cap) {
           // Rejoin a recent drop first. A failed or backed-off victim
           // must not hide a disposable sibling from real demand.

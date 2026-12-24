@@ -78,6 +78,7 @@ import {
 } from './agent-creation-terminal.ts';
 import { fundingRefusalText } from './credits-ask.ts';
 import {
+  monthlyHoursFromMessage,
   SubscriptionPlanLimit,
   classifyFailureText,
   classifyFlueRunFailure,
@@ -155,6 +156,7 @@ export class AgentPromptFailure extends Error {
   readonly kind: AgentPromptFailureKind;
   /** Only for the live Slack reply. The settlement stays an ordinary failed run. */
   subscriptionLimit?: 'Claude' | 'ChatGPT';
+  monthlyHours?: number;
   /** A `daily-limit` failure's limit; undefined for every other kind. */
   readonly dailyLimit: DailyLimitAdmission | undefined;
   /**
@@ -231,6 +233,9 @@ export class AgentReplyReadInterrupted extends AgentPromptFailure {
 /** `generic`: the text for a failure with no words of its own, as the turn's conversation words it. */
 export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): string {
   if (!(error instanceof AgentPromptFailure)) return generic;
+  if (error.monthlyHours) {
+    return `This workspace has used its ${error.monthlyHours} hours of subscription time this month. Subscription Agents answer again on the 1st. An Agent on an API key works now.`;
+  }
   if (error.subscriptionLimit) {
     return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
   }
@@ -688,10 +693,17 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     const failure = new AgentPromptFailure(kind);
     failure.toolCallCount = toolCalls.count;
     const route = input.runtimePlan?.modelRoute;
-    if (kind === 'agent' && route?.payer === 'workspace-subscription' && !isWebConversationId(input.runtimePlan?.conversation.channelId) &&
-        errorChainIncludes(error, link => typeof link.message === 'string' && link.message.endsWith(SubscriptionPlanLimit.marker))) {
-      if (route.harness === 'claude-code') failure.subscriptionLimit = 'Claude';
-      if (route.harness === 'codex') failure.subscriptionLimit = 'ChatGPT';
+    if (kind === 'agent' && route?.payer === 'workspace-subscription' && !isWebConversationId(input.runtimePlan?.conversation.channelId)) {
+      errorChainIncludes(error, link => {
+        if (typeof link.message !== 'string') return false;
+        const hours = monthlyHoursFromMessage(link.message);
+        if (hours) failure.monthlyHours = hours;
+        else if (link.message.endsWith(SubscriptionPlanLimit.marker)) {
+          if (route.harness === 'claude-code') failure.subscriptionLimit = 'Claude';
+          if (route.harness === 'codex') failure.subscriptionLimit = 'ChatGPT';
+        }
+        return !!(hours || failure.subscriptionLimit);
+      });
     }
     throw failure;
   }

@@ -47,6 +47,8 @@ function replayBytes(picture: EngineImage, harness: string) {
 type RelaunchReason = 'summary' | 'memory' | 'file_check' | 'tools' | 'result';
 
 export interface SlackHarnessLink {
+  /** A rejected first claim left no session to stop or erase. */
+  readonly unclaimed?: boolean;
   readonly media?: boolean;
   readonly followUp?: boolean;
   readonly maxImageBytes?: number;
@@ -811,7 +813,7 @@ export class SlackHarnessTurn {
     delete this.session.pending;
     delete this.session.sentFollowUp;
     const { link, answer, erased } = this.session;
-    if (erased) {
+    if (erased || link.unclaimed) {
       delete this.session;
       return;
     }

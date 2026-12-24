@@ -11,6 +11,8 @@ interface Transaction {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
   setAlarm(at: number): Promise<void>;
+  deleteAlarm(): Promise<void>;
+  delete(keys: string[]): Promise<number>;
 }
 
 export interface EngineStorage {

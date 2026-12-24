@@ -2,6 +2,7 @@ import type { EngineStorage } from '../../src/sandbox/native/engine-store.ts';
 
 export class EngineMemory implements EngineStorage {
   readonly kv = new Map<string, unknown>();
+  get monthly() { return this.kv.get('chickpea.engine.monthly-hours.v1'); }
   get rows() {
     return this.kv.size + [this.value, this.route, this.legacy].filter(row => row !== undefined).length;
   }
@@ -31,13 +32,25 @@ export class EngineMemory implements EngineStorage {
         get: key => this.get(key),
         async put(key, next) {
           writes++;
-          if (key === 'chickpea.engine.installation.v1') markers.set(key, next);
+          if (key === 'chickpea.engine.installation.v1' || key === 'chickpea.engine.monthly-hours.v1') markers.set(key, structuredClone(next));
           else if (key === 'chickpea.engine.route') route = structuredClone(next);
           else value = structuredClone(next);
         },
+        async delete(keys) {
+          writes++;
+          for (const key of keys) {
+            if (key === 'claims') value = undefined;
+            else markers.set(key, undefined);
+          }
+          return keys.length;
+        },
+        async deleteAlarm() { writes++; alarm = null; },
         async setAlarm(at) { writes++; alarm = at; },
       });
-      for (const [key, marker] of markers) this.kv.set(key, marker);
+      for (const [key, marker] of markers) {
+        if (marker === undefined) this.kv.delete(key);
+        else this.kv.set(key, marker);
+      }
       if (writes) Object.assign(this, { value, alarm, route, writes: this.writes + writes, synced: false });
       return result as T;
     });

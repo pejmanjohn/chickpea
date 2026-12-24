@@ -461,17 +461,17 @@ test('named engines and owners persist scope only with work and refuse another n
   const ownerMarker = t.mock.method(seat.kv, 'set');
   await a.start();
   assert.equal(engineMarker.mock.callCount(), 1);
-  assert.equal(ownerMarker.mock.callCount(), 1);
+  assert.equal(ownerMarker.mock.calls.filter(c => c.arguments[0] === 'chickpea.engine.installation.v1').length, 1);
   for (const [storage, create, name, foreign] of [
     [l.fixtures.get(l.ref('a'))!.storage, NativeEngine, l.ref('a'), l.ref('b')],
     [l.seats.get(l.payer('a'))!, EngineOwner, l.payer('a'), l.payer('b')],
   ] as const) {
     const construct = (name: string) => new create({ id: id(name), storage } as never, l.env as never);
-    assert.equal(storage.rows, 2);
+    assert.equal(storage.rows, storage === seat ? 3 : 2);
     assert.equal(storage.kv.get('chickpea.engine.installation.v1'), 'a');
     construct(name);
     assert.throws(() => construct(foreign));
-    storage.kv.set([...storage.kv.keys()][0]!, 'invalid~scope');
+    storage.kv.set('chickpea.engine.installation.v1', 'invalid~scope');
     assert.throws(() => construct(name));
     assert.equal(storage.kv.get('chickpea.engine.installation.v1'), 'invalid~scope');
   }
@@ -495,7 +495,7 @@ test('a failed first transaction leaves neither work nor scope on either object'
     assert.equal((await a.target.engineLink(a.claim)).ok, false);
     assert.ok(aborted);
     for (const object of [seat, a.f.storage]) {
-      assert.equal(object.rows, 0);
+      assert.equal(object.rows, !failOwner && object === seat ? 1 : 0);
       assert.equal(object.alarm, null);
     }
   }
@@ -520,10 +520,11 @@ test('canonical owners enforce each installation cap across eviction and clear s
   await restored.release(l.ref('a'), epoch);
   assert.equal(storage.alarm, null);
   assert.equal(storage.value, undefined);
-  assert.equal(storage.rows, 0);
+  assert.equal(storage.rows, 1);
+  assert.ok(storage.monthly);
   assert.throws(() => l.wakeOwner(l.payer('a')), /Wrong owner/);
   assert.ok((await l.owner(l.payer('a')).claim(l.ref('a'), until, 32, epoch)).ok);
-  assert.equal(storage.rows, 2);
+  assert.equal(storage.rows, 3);
   storage.value = structuredClone(l.seats.get(l.payer('b'))!.value);
   await assert.rejects(restored.alarm(), /Wrong owner/);
 });
@@ -811,7 +812,8 @@ test('hosted teardown keeps the alarm through a lost owner release without any v
   await a.f.storage.fire(() => l.wake(a.ref).alarm());
   await l.settle();
   assert.equal(storage.value, undefined);
-  assert.equal(storage.rows, 0);
+  assert.equal(storage.rows, 1);
+  assert.ok(storage.monthly);
   const retired = await new EngineStore(a.f.storage, 'a').read();
   assert.ok(retired.phase === 'retired');
   assert.equal(a.f.storage.rows, 2);
@@ -847,7 +849,8 @@ test('hosted owner drops two orphaned seats at the fixed bound and late releases
   assert.deepEqual(await attempt(), { ok: false, reason: 'capacity' });
   now++;
   await storage.fire(() => l.wakeOwner(name).alarm());
-  assert.equal(storage.rows, 0);
+  assert.equal(storage.rows, 1);
+  assert.ok(storage.monthly);
   assert.equal(storage.alarm, null);
   assert.equal(vacancy.mock.callCount(), 0);
   assert.ok((await attempt()).ok);
@@ -883,7 +886,8 @@ test('an owner recovers when the engine disappears after taking its seat but bef
   const late = seat.alarm! + FULL + 1;
   t.mock.method(Date, 'now', () => late);
   await seat.fire(() => l.wakeOwner(name).alarm());
-  assert.equal(seat.rows, 0);
+  assert.equal(seat.rows, 1);
+  assert.ok(seat.monthly);
   assert.equal(seat.alarm, null);
 });
 
@@ -905,7 +909,8 @@ test('a hosted engine releases its attempted epoch when both owner acknowledgeme
   const epoch = calls.mock.calls[0]!.arguments[3];
   assert.equal(calls.mock.calls[1]!.arguments[3], epoch);
   assert.deepEqual(release.mock.calls[0]!.arguments, [a.ref, epoch]);
-  assert.equal(seat.rows, 0);
+  assert.equal(seat.rows, 1);
+  assert.ok(seat.monthly);
   assert.equal(seat.alarm, null);
   assert.equal(a.f.storage.rows, 0);
   assert.equal(a.f.storage.alarm, null);
@@ -1089,12 +1094,12 @@ for (const hang of ['inspect', 'setInactivityTimeout'] as const) {
       // Inspection is still unavailable after destroy. No absence proof yet.
       assert.equal(result.ok, false);
       assert.equal((await store.read()).phase, 'closing');
-      assert.ok(l.seats.get(l.payer('a'))!.rows);
+      assert.ok(l.seats.get(l.payer('a'))!.value);
       blocked.mock.restore();
       assert.ok((await stop()).ok);
     } else assert.ok(result.ok);
     assert.equal((await store.read()).phase, 'retired');
-    assert.equal(l.seats.get(l.payer('a'))!.rows, 0);
+    assert.equal(l.seats.get(l.payer('a'))!.rows, 1);
   });
 }
 
@@ -1149,6 +1154,136 @@ test('a stopped container at an ID wake is retired and returns its seat on the f
   assert.equal(a.f.container.calls.fetched, probes);
   assert.equal(a.f.container.calls.started.length, 1);
   assert.equal((await new EngineStore(a.f.storage, 'a').read()).phase, 'retired');
-  assert.equal(seat.rows, 0);
+  assert.equal(seat.rows, 1);
+  assert.ok(seat.monthly);
   assert.equal(seat.alarm, null);
+});
+
+const HOUR = 3_600_000;
+function monthly(t: TestContext, hours?: string) {
+  const l = hosted(t, 'claude-code');
+  if (hours !== undefined) Object.assign(l.env, { CHICKPEA_ENGINE_MONTHLY_HOURS: hours });
+  const name = l.payer('a');
+  const owner = l.owner(name);
+  const storage = l.seats.get(name)!;
+  const ref = l.ref('a');
+  const epoch = randomUUID();
+  let now = Date.UTC(2026, 11, 31, 22);
+  t.mock.method(Date, 'now', () => now);
+  return { ...l, name, owner, ownerForOther: l.owner(l.payer('b')), storage, ref, epoch,
+    now: () => now, advance: (ms: number) => { now += ms; },
+    usage: () => storage.monthly as { at: number; usedMs: number },
+    claim: (ms: number, key = ref, token = epoch) => l.owner(name).claim(key, now + ms, 2, token),
+  };
+}
+
+test('monthly hours survive release, renewal and eviction with the original claims format', async t => {
+  const m = monthly(t);
+  assert.ok((await m.claim(20_000)).ok);
+  assert.deepEqual(m.storage.value, new Map([[m.ref, { epoch: m.epoch, expiresAt: m.now() + 20_000 }]]));
+  m.advance(5000);
+  m.wakeOwner(m.name);
+  assert.ok((await m.claim(HOUR)).ok);
+  m.advance(2000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.deepEqual(m.usage(), { at: m.now(), usedMs: 7000 });
+  assert.equal(m.storage.transactions, 3);
+  assert.equal(m.storage.alarm, null);
+  m.advance(5000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, 7000);
+});
+
+test('monthly hours end at the original expiry, including a late alarm and release', async t => {
+  const m = monthly(t);
+  m.advance(2 * HOUR);
+  assert.ok((await m.claim(12_000)).ok);
+  m.advance(20_000);
+  await m.storage.fire(() => m.wakeOwner(m.name).alarm());
+  assert.equal(m.usage().usedMs, 12_000);
+  m.advance(10_000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, 12_000);
+  assert.ok((await m.claim(5000)).ok);
+  m.advance(FULL + 6000);
+  await m.storage.fire(() => m.wakeOwner(m.name).alarm());
+  assert.equal(m.usage().usedMs, 17_000);
+  assert.equal(m.storage.alarm, null);
+});
+
+test('monthly hours sum both seats before admission and keep only live renewals at the limit', async t => {
+  const m = monthly(t, '1');
+  const second = engineSandboxId('second', 'a');
+  const token = randomUUID();
+  assert.ok((await m.claim(HOUR)).ok);
+  assert.ok((await m.claim(HOUR, second, token)).ok);
+  m.advance(HOUR / 2);
+  const full = { ok: false, reason: 'capacity', monthlyHours: 1 };
+  assert.deepEqual(await m.claim(HOUR, m.ref, randomUUID()), full);
+  await m.owner.release(second, token);
+  const refused = await m.claim(HOUR, second, randomUUID());
+  assert.deepEqual(refused, full);
+  // The previous peer reads only ok and reason, and never launches.
+  const legacy = ({ ok, reason }: { ok: false; reason: 'capacity' }) => ({ ok, reason });
+  assert.ok(!refused.ok);
+  assert.deepEqual(legacy(refused), { ok: false, reason: 'capacity' });
+  assert.ok((await m.claim(HOUR)).ok);
+  m.advance(1000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, HOUR + 1000);
+  assert.deepEqual(await m.claim(HOUR), full);
+  assert.ok((await m.ownerForOther.claim(engineSandboxId('other', 'b'), m.now() + HOUR, 2, token)).ok);
+});
+
+test('monthly hours start at zero in the new UTC month and split a held seat at midnight', async t => {
+  const m = monthly(t, '1');
+  assert.ok((await m.claim(FULL)).ok);
+  m.advance(HOUR);
+  const other = engineSandboxId('other', 'a');
+  assert.equal((await m.claim(HOUR, other)).ok, false);
+  m.advance(HOUR);
+  assert.ok((await m.claim(5000, other)).ok);
+  assert.equal(m.usage().usedMs, 0);
+  m.advance(3000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, 6000);
+});
+
+test('monthly hours accept pre-counter leases without charging invented history', async t => {
+  const m = monthly(t);
+  m.storage.value = new Map([[m.ref, { epoch: m.epoch, expiresAt: m.now() + 5000 }]]);
+  m.storage.kv.set('chickpea.engine.installation.v1', 'a');
+  assert.ok((await m.wakeOwner(m.name).claim(m.ref, m.now() + HOUR, 2, m.epoch)).ok);
+  m.advance(2000);
+  await m.owner.release(m.ref, m.epoch);
+  assert.equal(m.usage().usedMs, 2000);
+});
+
+test('monthly hours fail closed on invalid configuration or damaged usage', async t => {
+  const m = monthly(t, '0');
+  await assert.rejects(m.claim(HOUR), /Invalid engine monthly hours/);
+  assert.equal(m.storage.rows, 0);
+  Object.assign(m.env, { CHICKPEA_ENGINE_MONTHLY_HOURS: '1' });
+  m.storage.kv.set('chickpea.engine.monthly-hours.v1', { at: m.now(), usedMs: -1 });
+  await assert.rejects(m.claim(HOUR));
+  assert.equal(m.storage.transactions, 0);
+});
+
+test('monthly hours require a positive whole number only for installation owners', async t => {
+  const { engineMonthlyHours } = await import('../src/sandbox/native/engine-config.ts');
+  assert.equal(engineMonthlyHours(undefined), 150);
+  assert.equal(engineMonthlyHours('503'), 503);
+  for (const bad of [0, '', '01', '0', '1.2', '1e2', '-1', '999999999999999999']) assert.throws(() => engineMonthlyHours(bad));
+  const storage = new EngineMemory();
+  const owner = new EngineOwner({ storage, blockConcurrencyWhile: (work: () => unknown) => work() } as never,
+    { CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_MONTHLY_HOURS: '1' });
+  const ref = engineSandboxId('local');
+  const epoch = randomUUID();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  assert.ok((await owner.claim(ref, now + FULL, 2, epoch)).ok);
+  now += HOUR;
+  assert.ok((await owner.claim(engineSandboxId('second'), now + FULL, 2, randomUUID())).ok);
+  assert.equal(storage.kv.size, 0);
+  assert.equal(storage.writes, 4);
 });

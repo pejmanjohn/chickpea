@@ -231,6 +231,32 @@ test('a failed read recovers the first request count from exact cleanup and a la
     [['failed', 'claude-code', 'partial', 17]]);
 });
 
+test('monthly hours settle an occurrence as spend limited without a spend, retry or key fallback', async t => {
+  const h = await harness(t);
+  const { prepareOccurrenceReports } = await import('../src/routines/engine-report.ts');
+  const { occurrenceHost } = await import('../src/sandbox/native/engine-host.ts');
+  const { claudeSource } = await import('./fixtures/workspace-source.ts');
+  const { startCommand } = await import('./fixtures/engine-container.ts');
+  const current = runningEngine(h.stores.routines, h.initial.id)!;
+  const target = { ...current.target, attemptId: h.subject.attemptId };
+  const reports = await prepareOccurrenceReports(h.stub, target);
+  assert.ok(reports);
+  const engineLink = t.mock.fn(async () => ({ ok: false, reason: 'capacity', monthlyHours: 150 } as const));
+  const host = occurrenceHost(undefined, target, { ...reports, sandbox: { engineLink } });
+  assert.ok(host.authorizeSource(claudeSource));
+  const session = host.open();
+  await assert.rejects(session.exchange({ job: session.job, command: startCommand }));
+  const unspent = t.mock.fn();
+  assert.equal(host.takeReport(unspent), undefined);
+  assert.equal(unspent.mock.callCount(), 1);
+  assert.equal(await prepareOccurrenceReports(h.stub, target), undefined);
+  const run = await h.run('error');
+  assert.deepEqual([run.status, run.failureClass], ['failed', 'spend_limited']);
+  assert.match(h.posts[0]!, /this workspace is out of usage/);
+  assert.equal(h.deps.resolveCredential.mock.callCount(), 0);
+  assert.equal(engineLink.mock.callCount(), 1);
+});
+
 test('only a current attempt can report a plan limit and an older store cannot acknowledge one', async t => {
   const h = await harness(t);
   const current = runningEngine(h.stores.routines, h.initial.id)!;
