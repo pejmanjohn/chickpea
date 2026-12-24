@@ -10,13 +10,14 @@ import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
 import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
+import { probeLogs as runLogProbe } from './lib/native-engine-log-probe.mjs';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
   preflightEnvironmentMutation, readBoundedAuthorityJson, readEnvironmentDeployReceipt, resolveLaneAuthorityCredentials, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
-import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { application, checkLane, cloudflare, CompanionError, companionObservability, currentVersion, inspect, probeBinding, replaceFixture, requireState, secret } from './lib/native-engine-readback.mjs';
 import { engineTransport, OPERATOR_SECRETS_ENV, retiredEngineInputs, ringPrefix } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
@@ -30,7 +31,7 @@ const day = 86_400_000;
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
 const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NAME]
-Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine
+Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine [--probe-logs]
 Let running turns finish before deploying either Worker.
 Set CHICKPEA_NATIVE_ENGINES to the installed clients, for example [{"engine":"claude-code"},{"engine":"codex"}].
 Supply CHICKPEA_ENGINE_TRANSPORT_KEY in CHICKPEA_DEPLOY_SECRETS_FILE on both deployments.
@@ -58,7 +59,7 @@ function configFor(name, account_id, vars, image, instance) {
     name, account_id, main: join(root, 'src/sandbox/native/engine-worker.ts'),
     compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
     workers_dev: false, preview_urls: false, routes: [],
-    observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
+    observability: companionObservability,
     logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
     ...(instance === undefined ? {} : { define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(instance) } }),
     vars, durable_objects: { bindings: [
@@ -200,10 +201,15 @@ function interrupted(file, name, print) {
   print({ interrupted: { command, name, CHICKPEA_ENGINE_UNTIL, startedAt } });
 }
 
-async function park(api, name, record, sleep) {
+async function park(api, name, record, sleep, probe = false) {
   const base = '/workers/scripts/' + name;
   const inventory = await api(base + '/settings').catch(() => undefined);
-  const slots = (Array.isArray(inventory?.bindings) ? inventory.bindings : []).flatMap(item =>
+  // Parking replaces all vars but leaves the uploaded code in place. Keep
+  // the fixture marker, failing closed if we cannot inspect the bindings.
+  const bindings = Array.isArray(inventory?.bindings) ? inventory.bindings : undefined;
+  const mayBeFixture = probe || !bindings || bindings.some(item => item?.name === probeBinding);
+  const parkedVars = mayBeFixture ? { ...inert, [probeBinding]: '1' } : inert;
+  const slots = (bindings ?? []).flatMap(item =>
     typeof item?.name === 'string' && (item.name.startsWith(ringPrefix) ||
       retiredEngineInputs.includes(item.name) && item.type === 'secret_text') ? [item.name] : []);
   const disabled = { type: 'secret_text', name: secret, text: parked };
@@ -225,7 +231,7 @@ async function park(api, name, record, sleep) {
     { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
     // Keep an invalid transport sentinel. Omission alone need not remove a secret.
     ...ownerBinding, disabled,
-    ...Object.entries(inert).map(([name, text]) => ({ type: 'plain_text', name, text })),
+    ...Object.entries(parkedVars).map(([name, text]) => ({ type: 'plain_text', name, text })),
   ] }));
   try {
     await api(base + '/settings', 'PATCH', { body });
@@ -252,7 +258,7 @@ async function park(api, name, record, sleep) {
     requireState(!resources.bindings.some(item => item.name?.startsWith(ringPrefix)), 'Credential ring removal unconfirmed.');
     const transport = resources.bindings.filter(item => item.name === secret);
     requireState(transport.length === 1 && transport[0].type === 'secret_text', 'Could not confirm parked secret binding.');
-    for (const [key, value] of Object.entries(inert)) {
+    for (const [key, value] of Object.entries(parkedVars)) {
       const matches = resources.bindings.filter(item => item.name === key);
       requireState(matches.length === 1 && matches[0].type === 'plain_text' && matches[0].text === value,
         'Could not confirm parked ' + key + '.');
@@ -262,7 +268,7 @@ async function park(api, name, record, sleep) {
   } catch (error) {
     return { tokenReplaced: true, parked: false, readbackError: reason(error) };
   }
-  return { tokenReplaced: true, parked: true, vars: inert };
+  return { tokenReplaced: true, parked: true, vars: parkedVars };
 }
 
 async function uploadSecret(directory, values, run, signals) {
@@ -386,11 +392,12 @@ export async function nativeEngineCommand(args, {
   env = process.env, now = Date.now, print = value => console.log(JSON.stringify(value, null, 2)),
   claim = assertLiveEnvironmentClaim, checkIdle = assertEnvironmentReleaseAllowed, lease = requireLaneLease, openWindow = openLaneDeployWindow,
   admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch, signals = process,
-  beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
+  probeLogs = runLogProbe, beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
 } = {}) {
   const [command, flag, file] = args;
   if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
+  const probe = deploy && args.length === 2 && flag === '--probe-logs';
   const plan = command === 'plan';
   const remove = command === 'remove-main-secret';
   const explicitRemoval = remove && args.length === 3 && flag === '--secret' &&
@@ -398,7 +405,7 @@ export async function nativeEngineCommand(args, {
       /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/.test(file));
   const removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
-  requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval), usage);
+  requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval || probe), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
   const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
@@ -599,11 +606,20 @@ export async function nativeEngineCommand(args, {
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
       print({ expiry });
-      writePrivateJson(configPath, configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE));
+      const config = configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE);
+      const publish = async (main, fixture = false) => {
+        writePrivateJson(configPath, { ...config, main, vars: fixture ? { ...vars, [probeBinding]: '1' } : vars });
+        await uploadSecret(directory, values, run, signals);
+        return inspect(api, name, repository, { image, vars, fixture }, { onVersion: record });
+      };
       let report;
       try {
-        await uploadSecret(directory, values, run, signals);
-        report = await inspect(api, name, repository, { image, vars }, { onVersion: record });
+        if (probe) {
+          await publish(join(root, 'scripts/fixtures/native-engine-log-worker.mjs'), true);
+          await probeLogs({ directory, account, api, name, fence });
+          print({ companionLogProbe: 'passed' });
+        }
+        report = await publish(config.main);
         fence();
         window?.commit(null);
       } catch (error) {
@@ -611,14 +627,14 @@ export async function nativeEngineCommand(args, {
         parking = true;
         let outcome;
         try {
-          const result = await park(api, name, record, sleep);
+          const result = await park(api, name, record, sleep, probe);
           outcome = result.parked ? 'Automatic park succeeded.'
             : 'Automatic park failed verification. The token was replaced. ' + result.readbackError + ' Verify immediately.';
         } catch (failure) {
           outcome = 'Automatic park failed. ' + reason(failure)
             + (/^PUT .* returned HTTP 404/.test(reason(failure)) ? ' No companion Worker found. Verify before retrying.' : ' Run park immediately.');
         }
-        throw new CompanionError(reason(error) + '\n' + outcome);
+        throw new CompanionError(reason(error) + '\n' + outcome + (probe ? '\n' + replaceFixture : ''));
       }
       print(report);
     }

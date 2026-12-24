@@ -8,7 +8,13 @@ const fields = new Set([
   'x-codex-installation-id', 'x-codex-window-id', 'x-codex-turn-metadata',
 ]);
 
-function safeLabel(value: unknown): value is string {
+const codes = new Set([
+  'invalid_function_parameters', 'model_not_found', 'unsupported', 'unsupported-value', 'unsupported_value',
+  'invalid_value', 'invalid_type', 'missing_required_parameter', 'unknown_parameter', 'context_length_exceeded',
+  'rate_limit_exceeded', 'usage_limit_reached', 'insufficient_quota', 'invalid_api_key', 'server_error',
+]);
+
+function safeParameter(value: unknown): value is string {
   if (typeof value !== 'string' || !/^[a-z0-9_.\[\]-]{1,80}$/.test(value)) return false;
   if (fields.has(value)) return true;
   if (value.includes('.') || value.includes('[')) {
@@ -16,16 +22,12 @@ function safeLabel(value: unknown): value is string {
     return path.every((part, i) => fields.has(part) ||
       (i > 0 && fields.has(path[i - 1]!) && /^\d{1,4}$/.test(part)));
   }
-  // Reject opaque tokens, hexadecimal IDs and ID prefixes even inside a code.
-  return /^[a-z]+\d{0,2}(?:[_-][a-z]+\d{0,2})*$/.test(value) &&
-    !/[a-f0-9]{8}|[a-z0-9]{24}/.test(value) &&
-    !/(?:^|[-_])(?:acct|account|user|org|organization|proj|project|req|request_id|resp|msg|sess|session|thread|turn|file|id)[-_]/.test(value) &&
-    !/(?:^|[-_])(?:sk|key|token|bearer|cpe|chatcmpl|xox[baprs])[-_]/.test(value);
+  return false;
 }
 
 export function codexErrorFields({ code, param }: Record<string, unknown>) {
   return {
-    ...(safeLabel(code) ? { errorCode: code } : {}),
-    ...(safeLabel(param) ? { errorParam: param } : {}),
+    ...(typeof code === 'string' && codes.has(code) ? { errorCode: code } : {}),
+    ...(safeParameter(param) ? { errorParam: param } : {}),
   };
 }

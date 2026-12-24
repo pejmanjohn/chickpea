@@ -8,7 +8,7 @@ import type { EngineLinkCall, EngineRpc } from '../src/sandbox/native/engine-con
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { transport } from './fixtures/workspace-source.ts';
 import { scopedCall } from './fixtures/engine-container.ts';
-import { availableOwner } from './fixtures/engine-storage.ts';
+import { availableOwner, EngineMemory } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
 
 const hooks = registerHooks({
@@ -19,11 +19,11 @@ const hooks = registerHooks({
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
   },
 });
-const { NativeEngine, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
+const { NativeEngine, EngineOwner, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
 hooks.deregister();
 
-test('the companion exposes only the engine, picture and spare RPCs and alarm, no public service or Sandbox SDK', () => {
-  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink', 'picture', 'spare']);
+test('the companion exposes only the engine, denial, picture and spare RPCs and alarm, no public service or Sandbox SDK', () => {
+  assert.deepEqual(Object.getOwnPropertyNames(NativeEngine.prototype).sort(), ['alarm', 'constructor', 'engineEgress', 'engineLink', 'picture', 'recordDenied', 'spare']);
   assert.equal(worker.fetch().status, 404);
   const graph = reachable(['src/sandbox/native/engine-worker.ts'], true);
   for (const dependency of ['@cloudflare/sandbox', 'src/work/admission.ts', 'node:sqlite', 'node:child_process']) {
@@ -73,7 +73,7 @@ test('both intercepts reach the owning object and deny spoofed hosts, tenancy an
   assert.equal((await http.fetch(new Request('http://api.anthropic.com/api/settings', { headers }))).status, 520);
   assert.equal((await https.fetch(new Request('https://api.github.com/api/settings', { headers }))).status, 520);
   assert.equal((await https.fetch(new Request('https://api.anthropic.com/api/settings', { headers }))).status, 404);
-  assert.deepEqual(opened, [owner]);
+  assert.deepEqual(opened, [owner, owner, owner]);
   assert.equal(tokenReads, 0);
 });
 
@@ -218,7 +218,7 @@ test('a Codex refusal before lookup can be joined to the launch without trusting
     CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'codex' }]),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
     ENGINE_OWNER: { getByName: () => availableOwner },
-    ENGINE: { idFromName: () => owner, get: () => rpc },
+    ENGINE: { idFromName: () => owner, idFromString: String, get: () => rpc },
   };
   const ctx = {
     id: owner, container: container.api, storage,
@@ -278,4 +278,154 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
   const old = connectEngine(env, engineSandboxId(ref.turnJobId));
   assert.ok(!(await old.engineLink(scoped)).ok);
   assert.ok(!(await old.engineLink(scopedCall(permit))).ok);
+});
+
+test('companion boundaries discard raw exceptions, including storage, alarm and validation failures', async t => {
+  const raw = 'private_prompt private_answer private_arguments private_result private_tool private.pdf private_person private_key private_token private_header https://invalid.test/?private_query private_error';
+  const logs = (['log', 'info', 'warn', 'error'] as const).map(level => t.mock.method(console, level, () => {}));
+  const fail = () => { throw Object.assign(new Error(raw), { name: raw, cause: raw }); };
+  const safe = (error: Error) => error.message === 'Companion failed.' && !error.cause && !String(error.stack).includes('private_');
+  let gate!: Promise<unknown>;
+  const ctx = { id: { name: 'picture/v1/test' }, storage: { get: fail }, blockConcurrencyWhile: (work: () => Promise<unknown>) => gate = work() };
+  const env = { CHICKPEA_TENANCY: 'standalone' };
+  const owner = new EngineOwner(ctx as never, env);
+  assert.throws(() => owner.pop(raw, raw, 'codex', 1), safe);
+  assert.throws(() => owner.inspectSlot(raw as never), safe);
+  assert.throws(() => owner.release(raw, raw), safe);
+  await assert.rejects(owner.claim(raw, 1, 1, raw), safe);
+  await assert.rejects(owner.alarm(), safe);
+  await assert.rejects(gate, safe);
+  assert.throws(() => new EngineOwner({ get storage() { return fail(); } } as never, env), safe);
+  assert.throws(() => new NativeEngine({ id: { toString: fail } } as never, env as never), safe);
+  const engine = new NativeEngine(ctx as never, env as never);
+  await assert.rejects(engine.alarm(), safe);
+  const rpc = new NativeEngine({ id: raw, storage: ctx.storage } as never, env as never);
+  await assert.rejects(rpc.spare({ get op() { return fail(); } } as never), safe);
+  await assert.rejects(rpc.engineEgress({ get installationId() { return fail(); } } as never), safe);
+  const outbound = Reflect.construct(EngineOutbound, [{ get props() { return fail(); } }, env]);
+  await assert.rejects(async () => outbound.fetch(new Request('https://invalid.test/?private_query')), safe);
+  assert.doesNotMatch(JSON.stringify(logs.flatMap(log => log.mock.calls.map(call => call.arguments))), /private_/);
+});
+
+test('restore rejects with a fixed error and a failed background vacancy probe leaves the retry armed', async () => {
+  const fail = async () => { throw new Error('private_runtime_error'); };
+  const storage = new EngineMemory();
+  const tasks: Promise<unknown>[] = [];
+  const ctx = {
+    id: 'test', storage, container: { running: true, setInactivityTimeout: fail },
+    blockConcurrencyWhile(run: () => Promise<void>) {
+      const task = run();
+      tasks.push(task);
+      return task;
+    },
+    waitUntil(task: Promise<unknown>) { tasks.push(task); },
+  };
+  new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
+  await assert.rejects(tasks.shift()!, /^Error: Companion failed\.$/);
+  storage.value = new Map([[engineSandboxId('test'), { epoch: crypto.randomUUID(), expiresAt: 1 }]]);
+  const owner = new EngineOwner(ctx as never, { ENGINE: { getByName: () => ({ spare: fail }) } });
+  await owner.alarm();
+  assert.equal(tasks.length, 2);
+  await Promise.all(tasks);
+  assert.ok(storage.alarm);
+});
+
+test('EngineOutbound.fetch never writes a console line, even if delivery stalls or throws', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls: unknown[] = [];
+  for (const key of Object.keys(console)) {
+    if (typeof Reflect.get(console, key) === 'function' && !key.startsWith('_')) {
+      t.mock.method(console, key as 'log', (...args: unknown[]) => { calls.push(args); });
+    }
+  }
+  const props = { engine: 'codex', containerId: 'a'.repeat(64) };
+  const background: Promise<unknown>[] = [];
+  let sent = 0;
+  const env = {
+    CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60000),
+    ENGINE: { idFromString: String, get: () => ({ recordDenied() {
+      if (++sent === 1) throw new Error('delivery failed');
+      return new Promise(() => {});
+    } }) },
+  };
+  const entry = Reflect.construct(EngineOutbound, [{ props, waitUntil: (p: Promise<unknown>) => background.push(p) }, env]);
+  for (let i = 0; i < 2; i++) assert.equal((await entry.fetch(new Request('https://private.invalid/private'))).status, 520);
+  assert.deepEqual(calls, []);
+  assert.equal(sent, 2);
+  assert.equal(background.length, 1);
+  t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([
+    Promise.all(background).then(() => 'settled'), new Promise(resolve => setImmediate(resolve, 'pending')),
+  ]), 'settled');
+  assert.deepEqual(calls, []);
+});
+
+test('the object validates split and coalesced log records and ignores extra fields and forged traces', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const traces = t.mock.method(console, 'info', () => {});
+  const { outboundSink } = await import('../src/sandbox/native/outbound-log.ts');
+  const refs = { turnRef: 'turn_' + 'b'.repeat(24), launchRef: crypto.randomUUID() };
+  const writer = outboundSink('claude-code', 'a'.repeat(64), refs).getWriter();
+  const encode = (s: string) => new TextEncoder().encode(s);
+  const line = { method: 'GET', path: 'other', ms: 1, status: 520, decision: 'denied_request' };
+  const first = JSON.stringify({ ...line, url: 'private', errorCode: 'private', errorParam: 'private' });
+  const second = JSON.stringify({ spans: [], dropped: 0, anchorMs: 1, launchRef: 'private' });
+  await writer.write(encode(first.slice(0, 10)));
+  await writer.write(encode(first.slice(10) + '\n' + second + '\n' + first + '\n'));
+  await writer.close();
+  assert.equal(logs.mock.callCount(), 1);
+  assert.deepEqual(JSON.parse(String(logs.mock.calls[0]!.arguments[0])), { component: 'engine_egress', event: 'request', ...line });
+  assert.deepEqual(traces.mock.calls[0]!.arguments, [{ event: 'chickpea.native_engine.trace', process: 'outbound',
+    ...refs, spans: [], dropped: 0, anchorMs: 1 }]);
+});
+
+test('recordDenied requires the owning installation even on a wake by ID', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const storage = new EngineMemory();
+  storage.kv.set('chickpea.engine.installation.v1', 'one');
+  const rpc = new NativeEngine({ id: 'a'.repeat(64), storage } as never, {
+    CHICKPEA_TENANCY: 'installation', CHICKPEA_NATIVE_ENGINES: '[]',
+  } as never);
+  const line = { method: 'GET', path: 'other', ms: 1, status: 520, decision: 'denied_request' };
+  await rpc.recordDenied('claude-code', line, 'two');
+  await rpc.recordDenied('claude-code', line);
+  assert.equal(logs.mock.callCount(), 0);
+  await rpc.recordDenied('claude-code', line, 'one');
+  assert.equal(logs.mock.callCount(), 1);
+});
+
+test('the object replaces an unlisted path in both request and failure logs', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const failures = t.mock.method(console, 'warn', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  recordOutbound('codex', 'a'.repeat(64), {
+    method: 'GET', path: '/private', ms: 1, status: 520, decision: 'denied_request',
+  });
+  assert.equal(JSON.parse(logs.mock.calls[0]!.arguments[0]).path, 'other');
+  assert.equal(failures.mock.calls[0]!.arguments[0].path, 'other');
+});
+
+test('unknown labels and bad numbers affect only their own fields', async t => {
+  const logs = t.mock.method(console, 'log', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  recordOutbound('claude-code', 'a'.repeat(64), {
+    method: 'POST', path: '/v1/messages', decision: 'upstream_refused', status: 429, ms: -1, seq: Infinity,
+    modelCount: 'private', errorType: 'private', planRefusal: 'private', limits: { status: 'private', 'overage-in-use': 'true' },
+  });
+  assert.deepEqual(JSON.parse(logs.mock.calls[0]!.arguments[0]), {
+    component: 'engine_egress', event: 'request', method: 'POST', path: '/v1/messages', decision: 'upstream_refused',
+    status: 429, errorType: 'other', planRefusal: 'other', limits: { status: 'other', 'overage-in-use': 'true' },
+  });
+});
+
+test('a bad provider span field leaves the other trace fields intact', async t => {
+  const traces = t.mock.method(console, 'info', () => {});
+  const { recordOutbound } = await import('../src/sandbox/native/outbound-log.ts');
+  const refs = { turnRef: 'turn_' + 'b'.repeat(24), launchRef: crypto.randomUUID() };
+  recordOutbound('claude-code', 'a'.repeat(64), {
+    anchorMs: 10, dropped: 0, spans: [{ name: 'provider', phase: 'private', outcome: 'ok', startMs: 1, endMs: -1 }],
+  }, refs);
+  assert.deepEqual(JSON.parse(JSON.stringify(traces.mock.calls[0]!.arguments[0])).spans, [
+    { name: 'provider', phase: 'other', outcome: 'ok', startMs: 1 },
+  ]);
 });

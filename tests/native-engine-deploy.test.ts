@@ -39,9 +39,11 @@ const vars = {
   CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(now + 86_400_000),
   CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
 };
+const fixtureVars = { CHICKPEA_ENGINE_LOG_PROBE: '1' };
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const auth = ['auth', 'token', '--json'];
 const list = ['containers', 'images', 'list', '--json', '--filter', '^(' + account + '/)?' + app + '$'];
+const logging = { enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false, head_sampling_rate: 1 }, traces: { enabled: false } };
 const application = { name: app, scheduling_policy: 'durable_object' };
 
 function harness(t: TestContext) {
@@ -68,7 +70,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
+    probe: false, failProbe: false, staleProbeSettings: false, authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
     retainSecrets: false, staleRing: [] as string[], companionVersion: 'version-companion', failedRemoval: '',
     mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
@@ -76,7 +78,8 @@ function harness(t: TestContext) {
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
     onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failedKey: '', failSettings: false, failDelete: false, duplicate: false,
     otherBinding: false, wrongService: false, routes: vars.CHICKPEA_NATIVE_ENGINES, rotateAfterListing: false,
-    settings: { annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
+    appDetail: {} as Record<string, unknown>,
+    settings: { observability: structuredClone(logging), annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
       logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
     containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
@@ -109,6 +112,13 @@ function harness(t: TestContext) {
     exited.resolve(code);
   } });
   const tools = {
+    async probeLogs(input: { name: string }) {
+      assert.equal(input.name, name);
+      assert.ok(state.upload);
+      events.push('probe');
+      state.probe = false;
+      if (state.failProbe) throw new Error('probe failed');
+    },
     signals, holdUntil: () => state.sharedEnd,
     sleep: async (ms: number) => {
       state.clock += ms;
@@ -222,15 +232,15 @@ function harness(t: TestContext) {
         assert.deepEqual(Object.keys(payload), [secret]);
         state.uploadedValue = payload[secret];
         assert.deepEqual(config, {
-          name, account_id: account, main: resolve('src/sandbox/native/engine-worker.ts'),
+          name, account_id: account, main: resolve(state.probe ? 'scripts/fixtures/native-engine-log-worker.mjs' : 'src/sandbox/native/engine-worker.ts'),
           compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
           workers_dev: false, preview_urls: false, routes: [],
-          observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
+          observability: logging,
           logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
           ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
             define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
           }),
-          vars: { ...vars, ...(env[codexSwitch] ? { [codexSwitch]: 'on' } : {}), CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
+          vars: { ...vars, ...(state.probe ? fixtureVars : {}), ...(env[codexSwitch] ? { [codexSwitch]: 'on' } : {}), CHICKPEA_NATIVE_ENGINES: env.CHICKPEA_NATIVE_ENGINES!, CHICKPEA_ENGINE_UNTIL: String(Math.min(Number(env.CHICKPEA_ENGINE_UNTIL), state.expiresAt,
             state.sharedEnd, state.clock + 86_400_000)) },
           durable_objects: { bindings: [{ name: 'ENGINE', class_name: 'NativeEngine' }, { name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] },
           migrations: [{ tag: 'v1', new_sqlite_classes: ['NativeEngine'] }, { tag: 'v2', new_sqlite_classes: ['EngineOwner'] }],
@@ -300,16 +310,17 @@ function harness(t: TestContext) {
         assert.ok(init.body instanceof FormData);
         const patch = JSON.parse(String(init.body.get('settings')));
         const retained = patch.bindings.some((item: { name: string }) => item.name === codexSecret);
+        const parkedVars = 'CHICKPEA_ENGINE_LOG_PROBE' in state.vars ? { ...inert, ...fixtureVars } : inert;
         assert.deepEqual(patch, { bindings: [
           { type: 'durable_object_namespace', name: 'ENGINE', class_name: 'NativeEngine' },
           ...(state.migration === 'v2' ? [{ type: 'durable_object_namespace', name: 'ENGINE_OWNER', class_name: 'EngineOwner' }] : []),
           { name: secret, type: 'secret_text', text: placeholder },
           ...(retained ? [{ name: codexSecret, type: 'secret_text', text: placeholder }] : []),
-          ...Object.entries(inert).map(([name, text]) => ({ name, type: 'plain_text', text })),
+          ...Object.entries(parkedVars).map(([name, text]) => ({ name, type: 'plain_text', text })),
         ] });
         if (state.failSettings) return Response.json({ success: false }, { status: 400 });
         if (!state.dropped) {
-          state.vars = state.keepSwitch ? { ...inert, ...{ [codexSwitch]: 'on' } } : inert;
+          state.vars = state.keepSwitch ? { ...parkedVars, ...{ [codexSwitch]: 'on' } } : parkedVars;
           if (!state.retainSecrets && !state.keepRing) state.ring = [];
           if (!retained && !state.retainSecrets && !state.keepCodex) state.codex = '';
         }
@@ -354,8 +365,9 @@ function harness(t: TestContext) {
         ...(state.codex ? [{ name: codexSecret, type: 'secret_text' }] : []),
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
-      if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings, bindings: companionBindings });
-      if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app });
+      if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings,
+        bindings: state.staleProbeSettings ? companionBindings.filter(item => item.name !== 'CHICKPEA_ENGINE_LOG_PROBE') : companionBindings });
+      if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app, ...state.appDetail });
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
       }) : []);
@@ -428,26 +440,48 @@ test('deploy keeps credentials out of children, config, output and image while p
   assert.equal(h.events.at(-1), 'close');
 });
 
-test('post-deploy readback does not park when disabled observability or its enabled flag is omitted', async t => {
-  for (const settings of [{}, { observability: { logs: {}, traces: { enabled: false } } }]) {
+test('only a deploy preflight can replace a legacy logs-off companion', async t => {
+  const h = harness(t);
+  h.state.settings.observability = { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } };
+  await assert.rejects(h.run('verify'), /redeploy the companion/i);
+  // Keeping the old settings after upload must still fail.
+  await assert.rejects(h.run('deploy'), /observability.*Automatic park succeeded/s);
+  assert.ok(h.state.upload);
+});
+
+test('post-deploy readback requires Worker lines alone and automatically parks on drift', async t => {
+  for (const observability of [undefined, {}, { ...logging, enabled: false }, { ...logging, logs: { enabled: true } },
+    { ...logging, logs: { enabled: false, invocation_logs: false } }, { ...logging, logs: { enabled: true, invocation_logs: true } },
+    { ...logging, traces: {} }, { ...logging, traces: { enabled: true } }]) {
     const h = harness(t);
     h.state.exists = h.state.app = false;
-    Object.assign(h.state.settings, settings);
-    await h.run('deploy');
-    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage, transportBinding: true, parked: false });
-    assert.deepEqual(h.mutations, []);
+    h.state.settings.observability = observability;
+    await assert.rejects(h.run('deploy'), /settings.observability.*Automatic park succeeded/s);
+    assert.deepEqual(h.state.vars, inert);
   }
 });
 
-test('post-deploy readback names enabled observability, logs or traces and automatically parks', async t => {
-  for (const key of ['', 'logs', 'traces']) {
+test('verification refuses missing redaction, changed sampling or export destinations', async t => {
+  for (const drift of [
+    { redact_query_string: undefined }, { redact_query_string: false }, { head_sampling_rate: 0 },
+    ...['logs', 'traces'].flatMap(key => [
+      { [key]: { ...logging[key as 'logs' | 'traces'], destinations: ['external'] } },
+      { [key]: { ...logging[key as 'logs' | 'traces'], head_sampling_rate: 0.5 } },
+    ]),
+  ]) {
     const h = harness(t);
-    h.state.exists = h.state.app = false;
-    h.state.settings.observability = key ? { [key]: { enabled: true } } : { enabled: true };
-    const field = 'settings.observability' + (key ? '.' + key : '') + '.enabled';
-    await assert.rejects(h.run('deploy'), (error: Error) =>
-      error.message.includes(field + ' expected false, saw true.') && error.message.includes('Automatic park succeeded.'));
-    assert.deepEqual(h.state.vars, inert);
+    h.state.settings.observability = { ...logging, ...drift };
+    await assert.rejects(h.run('verify'), /settings.observability/);
+  }
+});
+
+test('container console output stays off across application API shapes', async t => {
+  const on = { logs: { enabled: true } };
+  for (const detail of [{ observability: { logs_enabled: true } }, { observability: on },
+    { configuration: { observability: on } }, { scheduling_hint: { target: { configuration: { observability: on } } } }]) {
+    const h = harness(t);
+    h.state.appDetail = detail;
+    await assert.rejects(h.run('verify'), /application.*observability/);
   }
 });
 
@@ -1047,4 +1081,64 @@ test('remove-main-secret permits only exact retired engine slots alongside dedic
   assert.equal(h.state.leftover, false);
   await h.run('--help');
   assert.match(String(h.output.at(-1)), /Let running turns finish before deploying either Worker/);
+});
+
+test('only an explicit lane rehearsal selects the private fixture and checks the deployed companion', async t => {
+  const h = harness(t);
+  h.state.probe = true;
+  await h.run('deploy', '--probe-logs');
+  assert.ok(h.events.includes('probe'));
+  assert.equal(h.calls.filter(call => call[0] === 'deploy').length, 2);
+  await assert.rejects(h.run('verify', '--probe-logs'), /Usage/);
+});
+
+test('verification refuses a probe fixture, even if its transport receipt matches', async t => {
+  const h = harness(t);
+  h.state.vars = { ...vars, ...fixtureVars };
+  await assert.rejects(h.run('verify'), /fixture.*npm run deploy -- native-engine.*without --probe-logs/s);
+});
+
+test('a failed log probe leaves a recognizable parked fixture until a normal upload replaces it', async t => {
+  const h = harness(t);
+  h.state.probe = h.state.failProbe = true;
+  h.state.staleProbeSettings = true; // Settings may still describe the preceding upload when park starts.
+  await assert.rejects(h.run('deploy', '--probe-logs'), /Automatic park succeeded.*fixture.*npm run deploy -- native-engine.*without --probe-logs/s);
+  assert.ok(h.events.includes('probe'));
+  assert.deepEqual(h.state.vars, { ...inert, ...fixtureVars });
+  await assert.rejects(h.run('verify'), /fixture.*without --probe-logs/s);
+  await h.run('deploy');
+  await h.run('verify');
+  assert.deepEqual(h.state.vars, vars);
+});
+
+test('the log proof needs the matching denial and scans complete stored events on every page', async () => {
+  // @ts-expect-error Deployment tooling is JavaScript.
+  const { checkStoredLogs } = await import('../scripts/lib/native-engine-log-probe.mjs');
+  const markers = ['host-secret', 'path-secret', 'query-secret', 'header-secret', 'stderr-secret', 'exception-secret'];
+  const containerRef = 'container_' + 'a'.repeat(24);
+  const metadata = { service: name, requestId: 'same-invocation' };
+  const refusal = { $metadata: metadata, source: { event: 'chickpea.codex.failure', containerRef, path: 'other', reason: 'denied_request' } };
+  const line = { $metadata: metadata, source: { message: JSON.stringify({
+    component: 'engine_egress', event: 'request', method: 'PATCH', path: 'other', status: 520, decision: 'denied_request',
+  }) } };
+  const check = (last: unknown[], abr = 1) => checkStoredLogs({
+    name, markers, containerRef, timeframe: { from: 100, to: 200 },
+    api: async (path: string, method: string, { body }: { body: string }) => {
+      assert.equal(path, '/workers/observability/telemetry/query');
+      assert.equal(method, 'POST');
+      const query = JSON.parse(body);
+      assert.equal(query.dry, true);
+      assert.deepEqual(query.timeframe, { from: 100, to: 200 });
+      assert.deepEqual(query.parameters.filters, []);
+      const events = query.offset ? last : [refusal, ...Array.from({ length: 99 }, (_, id) => ({ $metadata: { id: String(id) } }))];
+      return { run: { status: 'COMPLETED' }, statistics: { abr_level: abr }, events: { events } };
+    },
+  });
+  await check([line]);
+  await assert.rejects(check([]), /missing/);
+  await assert.rejects(check([{ ...line, $metadata: { ...metadata, requestId: 'other' } }]), /missing/);
+  await assert.rejects(check([line], 2), /incomplete/);
+  for (const marker of markers) {
+    await assert.rejects(check([line, { $workers: { event: { request: { url: marker } } } }]), /marker/);
+  }
 });

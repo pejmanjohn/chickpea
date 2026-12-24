@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { is } from 'valibot';
 
+import { closedReason } from './engine-link-log.ts';
 import { connectEngine } from './engine-connection.ts';
 import { decodeEngine, engineSpec, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
@@ -92,10 +93,8 @@ export interface EngineHost {
   release(predicted?: PredictedRelease): Promise<boolean>;
 }
 
-const REFUSALS = new Set<string>(['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit']);
-
 /** One content-free line per page view that ends without a picture on this side. */
-export function unrendered(outcome: 'unsupported' | 'refused', reason: string): undefined {
+export function unrendered(outcome: 'unsupported' | 'refused', reason: EngineLinkRefusal | 'host' | 'mismatch' | 'error'): undefined {
   console.info({ event: 'chickpea.native_engine.page_render', process: 'main', outcome, reason });
 }
 
@@ -427,7 +426,7 @@ function createHost(
           ...(early && consumer ? { consumer } : {}) }, true);
         if (result?.ok && result.pageBoot === boot && pageBoot === boot && result.seq === seq &&
             !releasing && opened.at(-1) === job.submissionId && pageJpeg(result.jpeg)) return result.jpeg;
-        unrendered('refused', result?.ok === false && REFUSALS.has(result.reason) ? result.reason : result ? 'mismatch' : 'error');
+        unrendered('refused', result?.ok === false ? closedReason(result.reason) : result ? 'mismatch' : 'error');
       }
       let followUp = false;
       // A denied first authority check precedes start. There is no session to erase.
@@ -518,7 +517,7 @@ function createHost(
                 result.reason !== 'lost' && result.reason !== 'unavailable') sealed = true;
             const hours = result.reason === 'capacity' ? result.monthlyHours : undefined;
             if (command.kind === 'start' && sealed && typeof hours === 'number' && hours > 0 && Number.isSafeInteger(hours)) {
-              console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: 'monthly_hours', hours });
+              console.warn({ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'monthly_hours', hours });
               if (!replaces && !prediction) {
                 unclaimed = true;
                 releasing ??= Promise.resolve(true);
@@ -532,7 +531,10 @@ function createHost(
               reportRefusal('capacity');
               await dependencies.onRefusal?.('capacity');
             }
-            console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
+            const kind = command.kind;
+            console.warn({ event: 'chickpea.native_engine.link_refused',
+              command: ['start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase'].includes(kind) ? kind : 'unknown',
+              reason: closedReason(result.reason) });
             if (unclaimed && result.reason === 'capacity' && hours === undefined) throw new SubscriptionBusy();
             throw new EngineLinkRefused(result.reason);
           }

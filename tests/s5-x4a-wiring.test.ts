@@ -1,3 +1,4 @@
+import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { sealSource, scopeOf, claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -442,7 +443,7 @@ test('Codex refuses a changed catalog, a stale upload, a cross-engine replacemen
   let posts = 0;
   const logs = t.mock.method(console, 'log', () => {});
   const env = {
-    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+    ENGINE: { idFromString: (id: string) => id, get: () => withOutboundLogs({ engineEgress: f.rawEgress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
     get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads++;
@@ -580,9 +581,13 @@ for (const end of ['failed', 'stop', 'disconnect', 'incomplete'] as const) {
 }
 
 test('off-route Codex traffic does not reach the grant', async () => {
-  let lookups = 0;
+  let reports = 0;
+  let grants = 0;
   const env = {
-    ENGINE: { idFromString() { lookups++; throw new Error(); } },
+    ENGINE: { idFromString: String, get: () => ({
+      async recordDenied() { reports++; throw new Error('unavailable'); },
+      async engineEgress() { grants++; },
+    }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     NATIVE_ENGINE_CODEX_AUTH: 'unused',
   };
@@ -591,7 +596,7 @@ test('off-route Codex traffic does not reach the grant', async () => {
     const result = await send(new Request(url, { headers, method: 'POST' }), env, { engine: 'codex', containerId: owner });
     assert.equal(result.status, 520);
   }
-  assert.equal(lookups, 0);
+  assert.deepEqual({ reports, grants }, { reports: 2, grants: 0 });
 });
 
 test('Codex startup during activation stays local until the grant sync completes', async t => {
@@ -645,7 +650,7 @@ test('Codex catalog refresh during a tool stays local across eviction without re
   let reads = 0;
   let forwards = 0;
   const env = {
-    ENGINE: { idFromString: String, get: () => ({ engineEgress: f.rawEgress }) },
+    ENGINE: { idFromString: String, get: () => withOutboundLogs({ engineEgress: f.rawEgress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(f.deps.until),
     get CHICKPEA_ENGINE_TRANSPORT_KEY() {
       reads++;
