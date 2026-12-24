@@ -351,3 +351,42 @@ test('a replacement after early attach recovers only its own interrupted spend',
   assert.equal(host.takeReport(), undefined);
   assert.deepEqual(ops(calls), ['claim', 'claim', 'release']);
 });
+
+for (const prior of ['replacement', 'prediction']) {
+  test('a monthly refusal still cleans up a ' + prior, async () => {
+    const { host, calls } = stand(call => call.op === 'claim' && (prior === 'prediction' || !!call.replaces)
+      ? { ok: false, reason: 'capacity', monthlyHours: 150 } : { ok: true, spent: 0 });
+    const command = { kind: 'start', turn: startTurn } as const;
+    if (prior === 'prediction') assert.ok((await host.prepare(turn)).ok);
+    else {
+      const first = host.open(turn);
+      await first.exchange({ job: first.job, command });
+    }
+    const link = host.open(turn);
+    await quiet(() => assert.rejects(link.exchange({ job: link.job, command }),
+      error => error instanceof EngineLinkRefused && error.monthlyHours === 150));
+    assert.equal(link.unclaimed, false);
+    assert.ok(await host.release());
+    assert.deepEqual(ops(calls), [prior === 'prediction' ? 'prepare' : 'claim', 'claim', 'release']);
+  });
+}
+
+test('a monthly refusal on reconnect cannot prove the first attempt went unspent', async () => {
+  const calls: EngineLinkCall[] = [];
+  const host = engineHost({
+    CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: 'claude-code' }]),
+    ENGINE: { idFromName: String, get: () => ({ async engineLink(call: EngineLinkCall) {
+      calls.push(call);
+      if (calls.length === 1) throw Object.assign(new Error(), { retryable: true });
+      return call.op === 'claim' ? { ok: false, reason: 'capacity', monthlyHours: 150 } : { ok: true };
+    } }) },
+  }, turn.turnJobId);
+  host.authorizeSource!(claudeSource);
+  const link = host.open(turn);
+  await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } }),
+    error => error instanceof EngineLinkRefused && error.reason === 'capacity' && error.monthlyHours === undefined));
+  assert.equal(link.unclaimed, false);
+  host.takeReport(() => assert.fail('unknown spend'));
+  assert.ok(await host.release());
+  assert.deepEqual(ops(calls), ['claim', 'claim', 'release']);
+});

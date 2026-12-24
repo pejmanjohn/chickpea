@@ -1,5 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 
+import { monthlyHoursText } from '../slack/agent-failure.ts';
 import { canonicalSlackReplyText, escapeSlackControlCharacters } from '../slack/message-format.ts';
 import { dailyLimitScopeOfText } from '../slack/web-client-presenter.ts';
 import type { ShadowWorkLifecycle } from '../work/lifecycle.ts';
@@ -38,8 +39,7 @@ export async function deliverRoutinePauseNotice(
   // leaves the runs after it silent (`none`); a notice Slack refused posts again.
   if (previous && pauseNoticeOf(previous).status !== 'failed') return undefined;
   const at = formatRoutineTime(input.run.scheduledFor, input.routine.timezone);
-  const [cause, until] = PAUSE_REASONS[dailyLimitScopeOfText(input.run.publicError) ?? 'usage'];
-  const why = `${cause} It ${input.run.triggerSource === 'event' ? 'takes new events again' : 'runs again on schedule'} ${until}`;
+  const why = pauseReason(input.run);
   const text = [
     `⏸️ **${escapeSlackControlCharacters(input.routine.name)} is paused**`,
     '',
@@ -55,6 +55,15 @@ export async function deliverRoutinePauseNotice(
   );
 }
 
+function pauseReason({ publicError, triggerSource }: RoutineRun) {
+  // Read only our own fixed text back from the settlement.
+  const hours = Number(/^This workspace has used its ([1-9]\d*) hours /.exec(publicError ?? '')?.[1]);
+  if (Number.isSafeInteger(hours) && publicError === monthlyHoursText(hours, 'run')) {
+    return publicError.replace(/^This /, 'this ');
+  }
+  const [cause, until] = PAUSE_REASONS[dailyLimitScopeOfText(publicError) ?? 'usage'];
+  return `${cause} It ${triggerSource === 'event' ? 'takes new events again' : 'runs again on schedule'} ${until}`;
+}
 
 const PAUSE_REASONS = {
   usage: ['this workspace is out of usage.', 'once usage is added.'],

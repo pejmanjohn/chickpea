@@ -49,6 +49,14 @@ export function engineOwnerCap(raw: unknown) {
   return Number(raw);
 }
 
+export function engineMonthlyHours(raw: unknown) {
+  if (raw === undefined) return 150;
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw) * 3_600_000)) {
+    throw new Error('Invalid engine monthly hours.');
+  }
+  return Number(raw);
+}
+
 export function engineUntil(value: unknown): number {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return 0;
   const ms = Number(value);

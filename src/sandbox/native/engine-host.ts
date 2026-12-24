@@ -34,7 +34,7 @@ const RELEASE_DEADLINE_MS = 6_000;
 export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
 
 export class EngineLinkRefused extends Error {
-  constructor(readonly reason: EngineLinkRefusal) {
+  constructor(readonly reason: EngineLinkRefusal, readonly monthlyHours?: number) {
     super('The engine link refused a command.');
     this.name = 'EngineLinkRefused';
   }
@@ -361,9 +361,11 @@ function createHost(
         unrendered('refused', result?.ok === false && REFUSALS.has(result.reason) ? result.reason : result ? 'mismatch' : 'error');
       }
       let followUp = false;
+      let unclaimed = false;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
         get followUp() { return followUp; },
+        get unclaimed() { return unclaimed; },
         get media() { return maxImageBytes > 0; },
         get maxImageBytes() { return maxImageBytes; },
         job, firstPermit: true, ...(early ? { attaching: true as const } : {}), ...(specs[decodeEngine(turn)].fixedTools ? {} : { retool: true as const }), maxResultLength: MAX_ENGINE_RESULT_LENGTH,
@@ -422,6 +424,16 @@ function createHost(
             // CLI. A refusal on reconnect cannot vouch for the first attempt.
             if (command.kind === 'start' && !early && connections <= connection &&
                 result.reason !== 'lost' && result.reason !== 'unavailable') sealed = true;
+            const hours = result.reason === 'capacity' ? result.monthlyHours : undefined;
+            if (command.kind === 'start' && sealed && typeof hours === 'number' && hours > 0 && Number.isSafeInteger(hours)) {
+              console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: 'monthly_hours', hours });
+              if (!replaces && !prediction) {
+                unclaimed = true;
+                releasing ??= Promise.resolve(true);
+              }
+              await dependencies.onPlanLimit?.();
+              throw new EngineLinkRefused(result.reason, hours);
+            }
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
             throw new EngineLinkRefused(result.reason);
           }

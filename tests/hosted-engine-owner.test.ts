@@ -507,7 +507,7 @@ test('the exact staged Agent pays for two scoped model steps with one launch and
   assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
   assert.deepEqual(runner.sends, [true, true]);
   assert.deepEqual(runner.records, ['customer', 'customer']);
-  assert.deepEqual([state.enrollment, funding, runner.seats.rows], [1, 1, 0]);
+  assert.deepEqual([state.enrollment, funding, runner.seats.rows], [1, 1, 1]);
   assert.equal((await runner.spend()).status, 520);
 }));
 
@@ -529,7 +529,7 @@ test('the hosted submission owns Flue’s nested session prompt and model operat
   assert.ok(!warnings.mock.calls.some(call => call.arguments[0]?.event === 'chickpea.native_engine.hosted_refusal'));
   assert.deepEqual(runner.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
   assert.deepEqual(runner.sends, [true, true]);
-  assert.equal(runner.seats.rows, 0);
+  assert.equal(runner.seats.rows, 1);
 }));
 
 function linkedPorts(t: TestContext) {
@@ -587,12 +587,12 @@ for (const first of ['completed', 'failed', 'evicted'] as const) {
       throw new Error('Interrupted');
     }), /Interrupted/);
     assert.equal(r.sends.length, first === 'completed' ? 2 : 1);
-    assert.equal(r.seats.rows, gone ? 2 : 0);
+    assert.equal(r.seats.rows, gone ? 3 : 1);
     gone = false;
     assert.equal(await r.run(), first === 'evicted' ? 'Order 43: shipped' : 'error');
     assert.ok(claims.length === 2 && claims[0] === claims[1]);
     assert.equal(r.sends.length, first === 'failed' ? 1 : 2);
-    assert.equal(r.seats.rows, 0);
+    assert.equal(r.seats.rows, 1);
   }));
 }
 
@@ -649,7 +649,7 @@ for (const loss of ['customer', 'enrolled', 'member', 'disconnect', 'Stop'] as c
     });
     assert.ok(result === 'error' || result === 'aborted');
     assert.deepEqual(r.sends, [true]);
-    assert.equal(r.seats.rows, 0);
+    assert.equal(r.seats.rows, 1);
   }));
 }
 
@@ -781,7 +781,7 @@ test('hosted Claude rejection retires only its subscription and the next turn ne
     const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
     assert.ok(posts.includes(AGENT_FAILURE_TEXT));
     assert.deepEqual(r.sends, [true]);
-    assert.equal(r.seats.rows, 0);
+    assert.equal(r.seats.rows, 1);
     assert.deepEqual(await status(), { status: { method: 'subscription', revision: before.revision,
       state: 'retired', subscriptionConnected: false, pending: false } });
     assert.equal(store.settings.getEncryptedCredentialRevision(before.ref!), undefined);
@@ -1358,8 +1358,11 @@ test('a hosted subscription follow-up is never folded into a key or subscription
   }
 }));
 
-async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & { failure?: () => Promise<Response> }, tool = async () => {}, prior = '', limits?: string) {
+async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & {
+  failure?: () => Promise<Response>; arrange?: (runner: ReturnType<typeof linkedRunner>) => void;
+}, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
+  f.arrange?.(r);
   const { turn, assignment } = f.job;
   const posts: string[] = [];
   const ok = async () => ({ ok: true, channel: turn.channelId, ts: '1800000000.000005', messages: [] });
@@ -1448,7 +1451,7 @@ for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as c
     assert.equal(r.history(), thread);
     assert.deepEqual(r.commands, ['claim', 'permit', 'result', 'permit', 'erase']);
     assert.deepEqual(r.sends, [true, true]);
-    assert.deepEqual([state.enrollment, state.funding, r.seats.rows], [1, 1, 0]);
+    assert.deepEqual([state.enrollment, state.funding, r.seats.rows], [1, 1, 1]);
   }));
 }
 
@@ -1551,7 +1554,7 @@ for (const loss of ['customer', 'enrolled', 'member', 'agent', 'disconnect', 'ke
       assert.ok(!r.commands.includes('claim'));
     }
     assert.equal(r.sends.length, loss === 'overflow' ? 0 : 1);
-    assert.equal(r.seats.rows, 0);
+    assert.equal(r.seats.rows, loss === 'overflow' ? 0 : 1);
     const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
     assert.ok(posts.includes(loss === 'Stop' ? 'Stopped by <@U12345678>.' : AGENT_FAILURE_TEXT));
   }));
@@ -1633,7 +1636,7 @@ for (const transition of ['reconnect', 'replace', 'reselect'] as const) test(
     const r = linkedRunner(t, { ...f, expectedToken: token });
     assert.equal(await r.run(), 'Order 43: shipped');
     assert.deepEqual(r.sends, [true, true]);
-    assert.equal(r.seats.rows, 0);
+    assert.equal(r.seats.rows, 1);
     return f;
   }
   await connect();
@@ -1814,3 +1817,47 @@ test('hosted ChatGPT challenges force one paced renewal without retiring the sig
     assert.equal(runner.renewals, 1);
     assert.equal((await f.permit()).revision, source.revision);
   }));
+
+for (const provider of ['Claude', 'ChatGPT'] as const) {
+  test(provider + ' monthly hours refuse before boot with one content-free notice and no charge', t => withCloudflareUserAgent(async () => {
+    if (provider === 'Claude') linkedPorts(t);
+    const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, 'app_mention') : await chatgpt(t, undefined, 'app_mention');
+    const warnings = t.mock.method(console, 'warn', () => {});
+    const { posts, r } = await slackReply(t, { ...f, arrange(runner) {
+      runner.seats.kv.set('chickpea.engine.monthly-hours.v1', { at: Date.now(), usedMs: 150 * 3_600_000 });
+    } });
+    assert.equal(posts, 'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st at 00:00 UTC. An Agent on an API key works now.');
+    assert.deepEqual([r.container.calls.started, r.sends, r.records, r.renewals], [[], [], [], 0]);
+    assert.deepEqual(r.commands, ['claim']);
+    const event = 'chickpea.native_engine.link_refused';
+    assert.deepEqual(warnings.mock.calls.filter(c => c.arguments[0]?.event === event)
+      .map(c => c.arguments), [[{ event, command: 'start', reason: 'monthly_hours', hours: 150 }]]);
+  }));
+}
+
+for (const reason of ['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const) {
+  test('monthly hours leave the Slack reply unchanged for ' + reason, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'app_mention');
+    const { posts } = await slackReply(t, { ...f, arrange(runner) {
+      const link = runner.links.engineLink.bind(runner.links);
+      runner.links.engineLink = async (call, max) => call.op === 'claim'
+        ? { ok: false, reason, ...(reason === 'capacity' ? {} : { monthlyHours: 150 }) } : link(call, max);
+    } });
+    const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+    assert.equal(posts, AGENT_FAILURE_TEXT);
+  }));
+}
+
+test('monthly hours use the companion setting even when it resembles a retryable status', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t, 'fixture_a', true, 'app_mention');
+  const { posts, r } = await slackReply(t, { ...f, arrange(runner) {
+    const link = runner.links.engineLink.bind(runner.links);
+    runner.links.engineLink = async (call, max) => call.op === 'claim'
+      ? { ok: false, reason: 'capacity', monthlyHours: 503 } : link(call, max);
+  } });
+  assert.match(posts, /used its 503 hours of subscription time/);
+  assert.doesNotMatch(r.errorMessage!, /503/);
+  assert.deepEqual(r.records, []);
+}));
