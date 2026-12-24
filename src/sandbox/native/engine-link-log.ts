@@ -17,7 +17,7 @@ export function linkReference(address: string, stub?: object) {
 const refusals: ReadonlySet<EngineLinkRefusal> = new Set([
   'capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit',
 ]);
-function closedReason(reason: EngineLinkRefusal) {
+export function closedReason(reason: EngineLinkRefusal) {
   return refusals.has(reason) ? reason : 'unavailable';
 }
 
@@ -42,6 +42,32 @@ function classify(error: unknown) {
     if ('name' in error && error.name === 'AbortError') return 'abort';
   }
   return isSandboxDisconnect(error) ? 'retryable_disconnect' : 'other';
+}
+
+// Workers Logs can capture the exception independently of the invocation log.
+// Keep retry semantics and fixed local diagnostics, never the original stack,
+// cause, validation issues, arbitrary error name or platform message.
+export function companionFailure(error: unknown): Error {
+  try {
+    switch (classify(error)) {
+      case 'overloaded': return Object.assign(new Error('Companion overloaded.'), { overloaded: true });
+      case 'abort': return Object.assign(new Error('Companion aborted.'), { name: 'AbortError' });
+      case 'retryable_disconnect': return Object.assign(new Error('Companion disconnected.'), { retryable: true });
+    }
+    const message = error instanceof Error ? error.message : undefined;
+    switch (message) {
+      case 'Wrong owner.': case 'Wrong engine address.': case 'Invalid engine instance.':
+      case 'Invalid engine monthly hours.': case 'The grant ended before its usage was stored.':
+        return new Error(message);
+    }
+  } catch { /* Even reading a thrown value can fail. */ }
+  return new Error('Companion failed.');
+}
+
+// Preserve synchronous throws as well as asynchronous rejection and alarm retries.
+export function companionCall<T>(work: () => Promise<T>): Promise<T> {
+  try { return work().catch(error => { throw companionFailure(error); }); }
+  catch (error) { throw companionFailure(error); }
 }
 
 type Work = () => Promise<EngineLinkResult>;

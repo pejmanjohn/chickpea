@@ -37,13 +37,13 @@ const ANTHROPIC_BETAS = new Set([
 /** Left out and not refused, as Anthropic's filter does. The API refuses a `cache_control.scope` without it, so the body check deletes each one. */
 const DROPPED_BETA_PREFIX = 'prompt-caching-scope';
 const RESPONSE_HEADERS = ['content-type', 'request-id'];
-/** How Anthropic counted the request, in response headers it sets. A logged value is one short word or number. */
-const LIMIT_HEADER_PREFIX = 'anthropic-ratelimit-unified-';
-const LIMIT_FIELDS = [
-  'status', 'representative-claim', 'fallback', 'overage-status', 'overage-in-use', 'overage-disabled-reason',
-  '5h-utilization', '7d-utilization',
-] as const;
-const LIMIT_VALUE = /^[A-Za-z0-9_.-]{1,40}$/;
+// These classes also drive the grant's plan-limit decision. Never copy a header value.
+const statuses = ['allowed', 'allowed_warning', 'rejected'];
+const limitClasses = {
+  status: statuses, 'overage-status': statuses, 'overage-in-use': ['true', 'false'],
+  'overage-disabled-reason': ['out_of_credits'],
+  'representative-claim': ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps'],
+};
 /** The two refusals that mean the plan token was not taken as Claude Code's own use. The message is matched and never logged. */
 const PLAN_REFUSALS = [
   ['third_party_usage', /^Third-party apps now draw from your extra usage/],
@@ -362,12 +362,12 @@ export function usageScanner(
   });
 }
 
-type Counted = Partial<Record<typeof LIMIT_FIELDS[number], string>>;
-function countedAs(headers: Headers): Counted | undefined {
-  const counted: Counted = {};
-  for (const field of LIMIT_FIELDS) {
-    const value = headers.get(LIMIT_HEADER_PREFIX + field);
-    if (value !== null && LIMIT_VALUE.test(value)) counted[field] = value;
+function countedAs(headers: Headers) {
+  const counted: Record<string, string> = {};
+  for (const [field, classes] of Object.entries(limitClasses)) {
+    const value = headers.get('anthropic-ratelimit-unified-' + field);
+    const label = classes.find(label => label === value);
+    if (label) counted[field] = label;
   }
   return Object.keys(counted).length ? counted : undefined;
 }
@@ -411,9 +411,8 @@ export const messagesPolicy: OutboundPolicy = {
     } };
   },
   metadata(headers) {
-    const requestId = /^[\w-]{1,64}$/.exec(headers.get('request-id') ?? '')?.[0];
     const limits = countedAs(headers);
-    return { ...(requestId ? { requestId } : {}), ...(limits ? { limits } : {}) };
+    return limits ? { limits } : {};
   },
   rejectionProof: hostedRejectionProof,
   async refusal({ body, status }, limits) {

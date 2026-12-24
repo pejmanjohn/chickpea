@@ -285,9 +285,9 @@ test('Codex refusals log the safe code and parameter independently, never provid
     await check({ code: 'unsupported-value', param: field }, { errorCode: 'unsupported-value', errorParam: field });
   }
   const limit = 'invalid_'.repeat(9) + 'argument';
-  await check({ code: limit, param: null }, { errorCode: limit });
+  await check({ code: limit, param: null }, {});
   for (const unsafe of [
-    null, {}, [code], 7, '', limit + 's', 'Bad', 'bad value', 'bad\n', 'bad/path', 'é', 'a@example.org',
+    'private_tool', 'private', 'private_file', 'private_answer', null, {}, [code], 7, '', limit + 's', 'Bad', 'bad value', 'bad\n', 'bad/path', 'é', 'a@example.org',
     'example.org', 'api.example.test', '127.0.0.1', 'input[0].example.com', 'acct_owner', 'org-abc123',
     'input.127.0.0.1', 'tools[0].parameters.properties.private', 'bad_proj_owner', 'session-abc', 'xoxb-private',
     'input[2].user_123', 'req_abc', 'sk-test-token', 'u0abc123xy', 'abcdef0123456789',
@@ -374,7 +374,9 @@ test('only a verified Codex launch can read model metadata, without spending or 
   assert.equal(reads, 1);
   assert.deepEqual(await response.json(), { models });
   assert.equal(response.headers.has('set-cookie'), false);
-  assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])).models, models.map(m => m.slug));
+  const record = JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0]));
+  assert.equal(record.modelCount, models.length);
+  assert.equal(record.models, undefined);
   for (reply of [
     Response.redirect('https://example.invalid/private'), Response.json({ models }, { status: 401 }),
     Response.json({ models: [{ slug: 'gpt-6.1-terra', description: accessToken }] }),

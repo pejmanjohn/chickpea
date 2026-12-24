@@ -3,6 +3,9 @@ import { engineUntil } from '../../src/sandbox/native/engine-config.ts';
 import { engineRoutes } from './native-engine-profile.mjs';
 
 export const secret = transportKey;
+export const companionObservability = {
+  enabled: true, logs: { enabled: true, invocation_logs: false }, traces: { enabled: false },
+};
 export class CompanionError extends Error {}
 
 export function requireState(ok, message) {
@@ -136,13 +139,19 @@ function requireObject(field, value) {
   requireState(value && typeof value === 'object' && !Array.isArray(value), field + ' expected an object, saw ' + observed(value));
 }
 
-function checkDisabled(field, value) {
-  if (value === undefined) return;
-  requireObject(field, value);
-  if (value.enabled !== undefined) expect(field + '.enabled', value.enabled, false);
+// Wrangler omits disabled container logs. Check both generations and the rollout target.
+function checkContainer(detail) {
+  for (const [path, flag] of [
+    ['observability.logs_enabled', detail.observability?.logs_enabled],
+    ['observability.logs.enabled', detail.observability?.logs?.enabled],
+    ['configuration.observability.logs.enabled', detail.configuration?.observability?.logs?.enabled],
+    ['scheduling_hint.target.configuration.observability.logs.enabled', detail.scheduling_hint?.target?.configuration?.observability?.logs?.enabled],
+  ]) {
+    if (flag !== undefined) expect('application.' + path, flag, false);
+  }
 }
 
-async function checkExposure(api, name, environment) {
+async function checkExposure(api, name, environment, allowLegacy) {
   const base = '/workers/services/' + name + '/environments/' + environment;
   const subdomain = await api(base + '/subdomain');
   expect('subdomain.enabled', subdomain?.enabled, false);
@@ -152,9 +161,15 @@ async function checkExposure(api, name, environment) {
   expect('public exposure domains.length', list('domains', domains).length, 0);
   const settings = await api('/workers/scripts/' + name + '/settings');
   expect('settings.logpush', settings.logpush, false);
-  checkDisabled('settings.observability', settings.observability);
-  checkDisabled('settings.observability.logs', settings.observability?.logs);
-  checkDisabled('settings.observability.traces', settings.observability?.traces);
+  const telemetry = settings.observability;
+  // Only the inspection before replacement may see the previous logs-off upload.
+  const off = value => value === undefined || value?.enabled === false;
+  if (!(allowLegacy && off(telemetry) && off(telemetry?.logs) && off(telemetry?.traces))) {
+    requireState(telemetry?.enabled === true && telemetry.logs?.enabled === true,
+      'settings.observability.enabled and settings.observability.logs.enabled must be true. Redeploy the companion with the current script.');
+    expect('settings.observability.logs.invocation_logs', telemetry.logs.invocation_logs, false);
+    expect('settings.observability.traces.enabled', telemetry.traces?.enabled, false);
+  }
   expect('settings.tail_consumers.length', list('settings.tail_consumers', settings.tail_consumers).length, 0);
   if (settings.streaming_tail_consumers !== undefined) {
     expect('settings.streaming_tail_consumers.length', list('settings.streaming_tail_consumers', settings.streaming_tail_consumers).length, 0);
@@ -196,6 +211,10 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     expect('application.id', app.id, engine.namespace_id);
     expect('application.scheduling_policy', app.scheduling_policy, 'durable_object');
     expect('application.durable_objects.namespace_id', app.durable_objects?.namespace_id, engine.namespace_id);
+    const detail = await api('/containers/applications/' + app.id);
+    expect('application.id', detail?.id, app.id);
+    expect('application.name', detail.name, app.name);
+    checkContainer(detail);
   }
   binding(resources.bindings, transportKey, 'secret_text');
   const vars = {};
@@ -226,7 +245,7 @@ export async function inspect(api, name, repository, expected, { allowLegacy = f
     matches(field + ' digest', image.slice(repository.length), /^@sha256:[a-f0-9]{64}$/);
     report.image = image.replace(repository, name + '-app');
   }
-  await checkExposure(api, name, environment);
+  await checkExposure(api, name, environment, allowLegacy && !expected);
   onVersion?.(id, parked);
   return { ...report, publicRoute: false, vars, transportBinding: true, parked };
 }

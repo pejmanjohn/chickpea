@@ -47,7 +47,7 @@ async function codexModels(
     typeof m?.slug === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(m.slug))) return denied('failed');
   const body = JSON.stringify({ models });
   if (body.includes(credential.accessToken) || body.includes(credential.accountId)) return denied('failed');
-  return { decision: 'models', models: models.map(m => m.slug), response: json(200, body), seq };
+  return { decision: 'models', modelCount: models.length, response: json(200, body), seq };
 }
 
 export const responsesPolicy: OutboundPolicy = {

@@ -1,3 +1,4 @@
+import { companionFailure } from './engine-link-log.ts';
 import { envelopeDigest, validSource } from './engine-source-contract.ts';
 import { EngineTiming, type TimingRefs } from './engine-timing.ts';
 import { scopeInstallationEnv } from '../../config/installation-scope.ts';
@@ -35,6 +36,25 @@ class OutboundTiming extends EngineTiming {
   end() {
     if (this.refs) this.flush('outbound', this.refs);
   }
+}
+
+// A fetch handler can resolve before the upstream or usage scanner fails.
+// Keep a single reader, propagate cancellation and never read ahead.
+function responseStream(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) { controller.error(companionFailure(error)); }
+    },
+    async cancel() {
+      try { await reader.cancel(); }
+      catch (error) { throw companionFailure(error); }
+    },
+  }, { highWaterMark: 0 });
 }
 
 async function answer(
@@ -184,10 +204,10 @@ async function answer(
     void body.pipeTo(scanner.writable, policy.pipeOptions?.(request) ?? {}).then(() => end('ok'), async () => {
       try { await interrupted(); } catch { /* Stop also settles pending usage under the grant fence. */ }
       end('error');
-    });
+    }).catch(() => { /* A timing failure after response delivery cannot reject the invocation. */ });
   }
   return {
-    response: new Response(body ? scanner.readable : null, { status, headers: passed }),
+    response: new Response(body ? responseStream(scanner.readable) : null, { status, headers: passed }),
     decision: 'forwarded', ...sent,
   };
 }
@@ -224,9 +244,9 @@ export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = co
     console.log(JSON.stringify({
       component: 'engine_egress', event: 'request', decision: outcome.decision,
       ...('reason' in outcome && outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? { reason: outcome.reason } : {}),
-      ...(outcome.decision === 'models' ? { models: outcome.models } : {}),
+      ...(outcome.decision === 'models' ? { modelCount: outcome.modelCount } : {}),
       method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
-      status: outcome.response.status, seq: outcome.seq, requestId: outcome.requestId, ms: deps.now() - began,
+      status: outcome.response.status, seq: outcome.seq, ms: deps.now() - began,
       limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
       errorCode: outcome.errorCode, errorParam: outcome.errorParam,
     }));

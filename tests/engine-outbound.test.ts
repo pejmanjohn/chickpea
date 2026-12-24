@@ -269,11 +269,11 @@ test('the captured request goes upstream rebuilt: a constant URL, the CLI\'s own
   ]);
   assert.deepEqual(output.requests(), [{
     component: 'engine_egress', event: 'request', decision: 'forwarded', method: 'POST', path: '/v1/messages',
-    status: 200, seq: SEQ, requestId: 'req_011', ms: 5, limits: { status: 'allowed' },
+    status: 200, seq: SEQ, ms: 5, limits: { status: 'allowed' },
   }]);
 });
 
-test('the log line says how Anthropic counted the request, in its own short words and numbers', async (t) => {
+test('the log line classifies plan limits without copying numerical or free-form header values', async (t) => {
   const { send, output } = setup(t, {
     upstream: () => new Response(STREAM, { status: 200, headers: {
       'content-type': 'text/event-stream', 'request-id': 'req_012',
@@ -293,10 +293,22 @@ test('the log line says how Anthropic counted the request, in its own short word
 
   assert.deepEqual(output.requests()[0]!.limits, {
     status: 'allowed_warning', 'representative-claim': 'seven_day_oauth_apps', 'overage-status': 'rejected',
-    'overage-in-use': 'false', 'overage-disabled-reason': 'out_of_credits', '5h-utilization': '0.12',
-  }, 'a listed header whose value is one short word or number, and no other');
+    'overage-in-use': 'false', 'overage-disabled-reason': 'out_of_credits',
+  });
   assert.deepEqual(Object.fromEntries(response.headers), { 'content-type': 'text/event-stream', 'request-id': 'req_012' },
     'none of it reaches the CLI');
+});
+
+test('even short provider strings, header values and query text stay out of request logs', async t => {
+  const { send, output } = setup(t, {
+    upstream: () => Response.json({ error: { type: 'private_tool', message: 'private_answer' } }, {
+      status: 400, headers: { 'request-id': 'private_token', 'anthropic-ratelimit-unified-status': 'private_name',
+        'anthropic-ratelimit-unified-fallback': 'private_file.pdf', 'anthropic-ratelimit-unified-5h-utilization': '123456' },
+    }),
+  });
+  await send(h0Request());
+  assert.deepEqual(output.requests(), [{ component: 'engine_egress', event: 'request', decision: 'upstream_refused',
+    method: 'POST', path: '/v1/messages', status: 400, seq: SEQ, ms: 5, errorType: 'other' }]);
 });
 
 test('the upstream URL never comes from the request', async (t) => {
@@ -642,7 +654,7 @@ test('an upstream refusal reaches the CLI as its status and a fixed body, and a 
   assert.deepEqual(unauthorized.output.lines.map((line) => JSON.parse(line).event), ['engine_token_rejected', 'request']);
   assert.deepEqual(unauthorized.output.requests()[0], {
     component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
-    status: 401, seq: SEQ, requestId: 'req_err', ms: 5, errorType: 'authentication_error',
+    status: 401, seq: SEQ, ms: 5, errorType: 'authentication_error',
   });
   assert.deepEqual(unauthorized.calls.map(({ op }) => op), ['check', 'spend', 'report'], 'the permit is spent, so a retry is denied');
   const receipt = unauthorized.calls.at(-1)!;
@@ -676,7 +688,7 @@ test('a refusal of the plan token as not Claude Code\'s own use is logged by a f
     ['not Claude Code', 401, error('authentication_error', `This credential is only authorized for use with Claude Code and cannot be used for other API requests. ${TOKEN}`),
       { errorType: 'authentication_error', planRefusal: 'not_claude_code' }],
     ['another refusal', 429, error('rate_limit_error', 'This request would exceed your account\'s rate limit.'), { errorType: 'rate_limit_error' }],
-    ['a type that is not a word', 400, error('a sentence, not a type', 'x'), {}],
+    ['a type that is not a word', 400, error('a sentence, not a type', 'x'), { errorType: 'other' }],
     ['a body that is not an error', 502, '<html>Bad gateway</html>', {}],
     ['a body past the limit', 400, error('invalid_request_error', 'x'.repeat(17 * 1024)), {}],
   ];
@@ -687,7 +699,7 @@ test('a refusal of the plan token as not Claude Code\'s own use is logged by a f
     assert.equal(text, fixed, label);
     assert.deepEqual(output.requests()[0], {
       component: 'engine_egress', event: 'request', decision: 'upstream_refused', method: 'POST', path: '/v1/messages',
-      status, seq: SEQ, requestId: 'req_plan', ms: 5, limits: { status: 'rejected' }, ...expected,
+      status, seq: SEQ, ms: 5, limits: { status: 'rejected' }, ...expected,
     }, label);
   }
 });
@@ -1167,4 +1179,12 @@ test('hosted Codex reports a 401 as renew without a rejection proof', async () =
   assert.equal((await send(request(), env, { ...props, installationId: 'a' })).status, 401);
   assert.equal(sends, 1);
   assert.deepEqual(reports, [{ v: 1, kind: 'renew', id: source.bindingDigest }]);
+});
+
+test('a late provider failure cannot put provider text in a Worker response stream error', async t => {
+  const { handler, env } = setup(t, { upstream: () => new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error('private_provider_error')); },
+  })) });
+  const response = await handler(h0Request(), env, { containerId: OWNER });
+  await assert.rejects(response.text(), (error: Error) => error.message === 'Companion failed.' && !error.cause);
 });

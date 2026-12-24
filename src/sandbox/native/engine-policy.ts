@@ -23,7 +23,7 @@ export type UsageReport = Omit<EngineReport, 'seq'>;
 
 type Limits = Record<string, string>;
 type RefusalClass = { errorType?: string; planRefusal?: string; errorCode?: string; errorParam?: string };
-type Metadata = { requestId?: string; limits?: Limits };
+type Metadata = { limits?: Limits };
 
 export interface ReadContext {
   env: OutboundEnv;
@@ -83,7 +83,7 @@ const NOT_FOUND_BODY = '{"type":"error","error":{"type":"not_found_error","messa
 export const UPSTREAM_ERROR_BODY = '{"type":"error","error":{"type":"api_error","message":"The model request failed."}}';
 
 export type Outcome = { response: Response; seq?: number } & Metadata & RefusalClass & (
-  | { decision: 'models'; models: string[] }
+  | { decision: 'models'; modelCount: number }
   | { decision: 'forwarded' | 'upstream_refused' | 'local' }
   | { decision: 'denied_request' | 'denied_grant' | 'failed'; reason?: string }
   | { decision: 'denied_content'; reason: string }
@@ -150,7 +150,10 @@ export async function refusalClass(body: Response['body'], challenge: boolean,
     const error = isRecord(parsed) ? parsed.error : undefined;
     if (!isRecord(error)) return {};
     const { type } = error;
-    const kind = typeof type === 'string' && /^[a-z_]{1,40}$/.test(type) ? { errorType: type } : {};
+    const kind = typeof type === 'string' ? { errorType: [
+      'invalid_request_error', 'authentication_error', 'permission_error', 'not_found_error', 'request_too_large',
+      'rate_limit_error', 'api_error', 'overloaded_error', 'server_error', 'usage_limit_reached',
+    ].find(label => label === type) ?? 'other' } : {};
     return { ...kind, ...await fields(error) };
   } catch {
     return {};

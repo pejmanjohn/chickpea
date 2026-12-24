@@ -8,7 +8,7 @@ import type { EngineLinkCall, EngineRpc } from '../src/sandbox/native/engine-con
 import { jobFor, setup, startCommand, turn } from './fixtures/engine-container.ts';
 import { transport } from './fixtures/workspace-source.ts';
 import { scopedCall } from './fixtures/engine-container.ts';
-import { availableOwner } from './fixtures/engine-storage.ts';
+import { availableOwner, EngineMemory } from './fixtures/engine-storage.ts';
 import { reachable } from './helpers/import-graph.ts';
 
 const hooks = registerHooks({
@@ -19,7 +19,7 @@ const hooks = registerHooks({
     return { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(source) };
   },
 });
-const { NativeEngine, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
+const { NativeEngine, EngineOwner, EngineOutbound, default: worker } = await import('../src/sandbox/native/engine-worker.ts');
 hooks.deregister();
 
 test('the companion exposes only the engine, picture and spare RPCs and alarm, no public service or Sandbox SDK', () => {
@@ -278,4 +278,52 @@ test('standalone Codex cannot grant an old main a claim or a permit, or accept a
   const old = connectEngine(env, engineSandboxId(ref.turnJobId));
   assert.ok(!(await old.engineLink(scoped)).ok);
   assert.ok(!(await old.engineLink(scopedCall(permit))).ok);
+});
+
+test('companion boundaries discard raw exceptions, including storage, alarm and validation failures', async t => {
+  const raw = 'private_prompt private_answer private_arguments private_result private_tool private.pdf private_person private_key private_token private_header https://invalid.test/?private_query private_error';
+  const logs = (['log', 'info', 'warn', 'error'] as const).map(level => t.mock.method(console, level, () => {}));
+  const fail = () => { throw Object.assign(new Error(raw), { name: raw, cause: raw }); };
+  const safe = (error: Error) => error.message === 'Companion failed.' && !error.cause && !String(error.stack).includes('private_');
+  const ctx = { id: { name: 'picture/v1/test' }, storage: { get: fail }, blockConcurrencyWhile: (work: () => unknown) => work() };
+  const env = { CHICKPEA_TENANCY: 'standalone' };
+  const owner = new EngineOwner(ctx as never, env);
+  assert.throws(() => owner.pop(raw, raw, 'codex', 1), safe);
+  assert.throws(() => owner.inspectSlot(raw as never), safe);
+  assert.throws(() => owner.release(raw, raw), safe);
+  await assert.rejects(owner.claim(raw, 1, 1, raw), safe);
+  await assert.rejects(owner.alarm(), safe);
+  assert.throws(() => new EngineOwner({ get storage() { return fail(); } } as never, env), safe);
+  assert.throws(() => new NativeEngine({ id: { toString: fail } } as never, env as never), safe);
+  const engine = new NativeEngine(ctx as never, env as never);
+  await assert.rejects(engine.alarm(), safe);
+  const rpc = new NativeEngine({ id: raw, storage: ctx.storage } as never, env as never);
+  await assert.rejects(rpc.spare({ get op() { return fail(); } } as never), safe);
+  await assert.rejects(rpc.engineEgress({ get installationId() { return fail(); } } as never), safe);
+  const outbound = Reflect.construct(EngineOutbound, [{ get props() { return fail(); } }, env]);
+  await assert.rejects(async () => outbound.fetch(new Request('https://invalid.test/?private_query')), safe);
+  assert.doesNotMatch(JSON.stringify(logs.flatMap(log => log.mock.calls.map(call => call.arguments))), /private_/);
+});
+
+test('restore rejects with a fixed error and a failed background vacancy probe leaves the retry armed', async () => {
+  const fail = async () => { throw new Error('private_runtime_error'); };
+  const storage = new EngineMemory();
+  const tasks: Promise<unknown>[] = [];
+  const ctx = {
+    id: 'test', storage, container: { running: true, setInactivityTimeout: fail },
+    blockConcurrencyWhile(run: () => Promise<void>) {
+      const task = run();
+      tasks.push(task);
+      return task;
+    },
+    waitUntil(task: Promise<unknown>) { tasks.push(task); },
+  };
+  new NativeEngine(ctx as never, { CHICKPEA_NATIVE_ENGINES: '[]' } as never);
+  await assert.rejects(tasks.shift()!, /^Error: Companion failed\.$/);
+  storage.value = new Map([[engineSandboxId('test'), { epoch: crypto.randomUUID(), expiresAt: 1 }]]);
+  const owner = new EngineOwner(ctx as never, { ENGINE: { getByName: () => ({ spare: fail }) } });
+  await owner.alarm();
+  assert.equal(tasks.length, 2);
+  await Promise.all(tasks);
+  assert.ok(storage.alarm);
 });

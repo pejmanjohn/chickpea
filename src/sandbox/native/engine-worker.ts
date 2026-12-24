@@ -1,4 +1,4 @@
-import { linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
+import { companionCall, companionFailure, linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';
 import type { PictureCall, PictureReply, PictureRpc } from './picture-contract.ts';
 import { verifyRejection, verifySource } from '../../config/engine-transport-keys.ts';
@@ -54,50 +54,57 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
 
   constructor(ctx: EngineContext, env: CompanionEnv) {
     super(ctx, env);
-    const containerId = ctx.id.toString();
-    this.#turnRef = linkReference(containerId);
-    const installationId = this.#installationId = env.CHICKPEA_TENANCY === 'installation'
-      ? companionInstallation(ctx, env.ENGINE) : undefined;
-    const routes = env.CHICKPEA_TENANCY === 'standalone' || installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
-    const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
-    if (!installationId && installationScopeOfObjectName(ctx.id.name)) throw new Error('Wrong engine address.');
-    if (!ctx.id.name && env.CHICKPEA_TENANCY === 'standalone') this.#unnamedStorage = ctx.storage;
-    if (ctx.id.name?.startsWith('picture/v1/')) {
-      this.#pictures = { storage: ctx.storage, here };
-      return;
-    }
-    const configured = ({ engine, provider }: { engine: EngineId; provider?: string; owner: string }) => {
-      return provider === specs[engine].provider && routes.some(route => route.engine === engine);
-    };
-    const eligible = (turn: EngineTurnRef) => !!turn.installation && (!installationId || turn.installation === installationId) &&
-      routes.some(({ engine }) => engine === decodeEngine(turn) &&
-        specs[engine].pattern.test(specs[engine].provider + turn.apiModel));
-    const deps: EngineDeps = {
-      instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
-        (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
-      owner: name => env.ENGINE_OWNER.getByName(name),
-      cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
-      store: new EngineStore(ctx.storage, installationId), container: ctx.container,
-      containerId,
-      outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine, ...(installationId ? { installationId } : {}) } }),
-      until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
-      defer: task => ctx.waitUntil(task()),
-      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
-      allowed: turn => eligible(turn) && (here(engineSandboxId(turn.turnJobId, installationId)) || !!this.#router?.allows(turn)),
-      spareAddress: () => this.#router?.spareAddress(),
-      fullSeat: epoch => !!this.#router?.fullSeat(epoch),
-    };
-    this.#state = new EngineState(deps);
-    if (!installationId && env.ENGINE?.getByName) this.#router = new SpareRouter({
-      storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),
-      owner: name => env.ENGINE_OWNER.getByName(name),
-    }, deps, this.#state);
-    if (ctx.container?.running) ctx.blockConcurrencyWhile(() => this.#router?.restore() ?? this.#state!.restoreInactivity());
+    try {
+      const containerId = ctx.id.toString();
+      this.#turnRef = linkReference(containerId);
+      const installationId = this.#installationId = env.CHICKPEA_TENANCY === 'installation'
+        ? companionInstallation(ctx, env.ENGINE) : undefined;
+      const routes = env.CHICKPEA_TENANCY === 'standalone' || installationId ? companionRoutes(env.CHICKPEA_NATIVE_ENGINES) : [];
+      const here = (name: string) => env.ENGINE.idFromName(name).toString() === containerId;
+      if (!installationId && installationScopeOfObjectName(ctx.id.name)) throw new Error('Wrong engine address.');
+      if (!ctx.id.name && env.CHICKPEA_TENANCY === 'standalone') this.#unnamedStorage = ctx.storage;
+      if (ctx.id.name?.startsWith('picture/v1/')) {
+        this.#pictures = { storage: ctx.storage, here };
+        return;
+      }
+      const configured = ({ engine, provider }: { engine: EngineId; provider?: string; owner: string }) => {
+        return provider === specs[engine].provider && routes.some(route => route.engine === engine);
+      };
+      const eligible = (turn: EngineTurnRef) => !!turn.installation && (!installationId || turn.installation === installationId) &&
+        routes.some(({ engine }) => engine === decodeEngine(turn) &&
+          specs[engine].pattern.test(specs[engine].provider + turn.apiModel));
+      const deps: EngineDeps = {
+        instance: engineInstance(env.CHICKPEA_ENGINE_INSTANCE ??
+          (typeof CHICKPEA_ENGINE_INSTANCE === 'undefined' ? undefined : CHICKPEA_ENGINE_INSTANCE)),
+        owner: name => env.ENGINE_OWNER.getByName(name),
+        cap: () => engineOwnerCap(env.CHICKPEA_ENGINE_OWNER_CAP),
+        store: new EngineStore(ctx.storage, installationId), container: ctx.container,
+        containerId,
+        outbound: engine => ctx.exports.EngineOutbound({ props: { containerId, engine, ...(installationId ? { installationId } : {}) } }),
+        until: engineUntil(env.CHICKPEA_ENGINE_UNTIL), now: Date.now,
+        defer: task => ctx.waitUntil(companionCall(task)),
+        wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+        allowed: turn => eligible(turn) && (here(engineSandboxId(turn.turnJobId, installationId)) || !!this.#router?.allows(turn)),
+        spareAddress: () => this.#router?.spareAddress(),
+        fullSeat: epoch => !!this.#router?.fullSeat(epoch),
+      };
+      this.#state = new EngineState(deps);
+      if (!installationId && env.ENGINE?.getByName) this.#router = new SpareRouter({
+        storage: ctx.storage, here, configured, eligible, engine: name => env.ENGINE.getByName(name),
+        owner: name => env.ENGINE_OWNER.getByName(name),
+      }, deps, this.#state);
+      if (ctx.container?.running) {
+        // The gate must still fail and reset the object on a failed restore.
+        const restore = ctx.blockConcurrencyWhile(() => companionCall(() => this.#router?.restore() ?? this.#state!.restoreInactivity()));
+        void Promise.resolve(restore).catch(() => { /* The gate already rejected. */ });
+      }
+    } catch (error) { throw companionFailure(error); }
   }
 
   async picture(call: PictureCall): Promise<PictureReply> {
     if (arguments.length !== 1 || !this.#pictures) return deniedPicture;
-    return sendPicture(this.env, this.#pictures.storage, this.#pictures.here, call);
+    const { storage, here } = this.#pictures;
+    return companionCall(() => sendPicture(this.env, storage, here, call));
   }
 
   #transport(installationId: string) {
@@ -124,7 +131,8 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
   }
 
   engineLink(input: EngineLinkCall, maxThinkingTokens?: number) {
-    return traceCompanionLink(this.#turnRef, input, () => this.#link(input, maxThinkingTokens, arguments.length));
+    return companionCall(() => traceCompanionLink(this.#turnRef, input,
+      () => this.#link(input, maxThinkingTokens, arguments.length)));
   }
 
   #link(input: EngineLinkCall, maxThinkingTokens: number | undefined, arity: number) {
@@ -148,39 +156,45 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return { ok: false, reason: 'unavailable' } as const;
     });
   }
-  async spare(action: PoolAction | Forward | Vacancy) {
-    if (this.#installationId) {
-      if (action.op === 'forward' && action.call?.op === 'render') pageRefused('relay');
-      return { ok: false, reason: 'no_grant' } as const;
-    }
-    if (action.op === 'forward' && ('member' in action || 'deploymentId' in action ||
-        'source' in action.call && (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, action.call.source)))) {
-      return { ok: false, reason: 'no_grant' } as const;
-    }
-    return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;
+  spare(action: PoolAction | Forward | Vacancy) {
+    return companionCall(async () => {
+      if (this.#installationId) {
+        if (action.op === 'forward' && action.call?.op === 'render') pageRefused('relay');
+        return { ok: false, reason: 'no_grant' } as const;
+      }
+      if (action.op === 'forward' && ('member' in action || 'deploymentId' in action ||
+          'source' in action.call && (this.env.CHICKPEA_TENANCY !== 'standalone' || !verifySource(this.env, action.call.source)))) {
+        return { ok: false, reason: 'no_grant' } as const;
+      }
+      return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;
+    });
   }
-  async engineEgress(call: EngineEgressCall, local = false) {
-    const installationId = this.#installationId;
-    if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
-    if (installationId && call.op === 'report' && call.report?.refusal?.kind === 'rejected') {
-      const { id, proof } = call.report.refusal;
-      if (!verifyRejection(this.#transport(installationId), id, proof)) return { allow: false } as const;
-    }
-    if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
-    // Outbound runs in a different invocation. Return only opaque correlation
-    // with an allowed check or spend, without another RPC or storage read.
-    const timing = this.#state.timingRefs;
-    const result = await this.#state.egress(call, local);
-    return result.allow && timing && this.#state.timingRefs === timing && call.op !== 'report' ? { ...result, timing } : result;
+  engineEgress(call: EngineEgressCall, local = false) {
+    return companionCall(async () => {
+      const installationId = this.#installationId;
+      if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
+      if (installationId && call.op === 'report' && call.report?.refusal?.kind === 'rejected') {
+        const { id, proof } = call.report.refusal;
+        if (!verifyRejection(this.#transport(installationId), id, proof)) return { allow: false } as const;
+      }
+      if (local && this.#router?.startup(call)) return { allow: true, seq: 0, ...(installationId ? { installationId } : {}) } as const;
+      // Outbound runs in a different invocation. Return only opaque correlation
+      // with an allowed check or spend, without another RPC or storage read.
+      const timing = this.#state.timingRefs;
+      const result = await this.#state.egress(call, local);
+      return result.allow && timing && this.#state.timingRefs === timing && call.op !== 'report' ? { ...result, timing } : result;
+    });
   }
-  async alarm() {
-    if (this.#pictures) {
-      await collectPicture(this.#pictures.storage);
-      return;
-    }
-    // A wake by ID can lose the name. Only a spent picture has this marker.
-    if (this.#unnamedStorage && await collectPicture(this.#unnamedStorage)) return;
-    return this.#router?.alarm() ?? this.#state!.alarm();
+  alarm() {
+    return companionCall(async () => {
+      if (this.#pictures) {
+        await collectPicture(this.#pictures.storage);
+        return;
+      }
+      // A wake by ID can lose the name. Only a spent picture has this marker.
+      if (this.#unnamedStorage && await collectPicture(this.#unnamedStorage)) return;
+      return this.#router?.alarm() ?? this.#state!.alarm();
+    });
   }
 }
 
@@ -188,7 +202,7 @@ export class EngineOutbound extends WorkerEntrypoint<CompanionEnv> {
   declare protected readonly ctx: { props: unknown };
 
   fetch(request: Request) {
-    return engineModelOutbound(request, this.env, this.ctx.props);
+    return companionCall(() => engineModelOutbound(request, this.env, this.ctx.props));
   }
 }
 

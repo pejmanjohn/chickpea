@@ -16,7 +16,7 @@ import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEn
 import { assertLiveEnvironmentClaim, assertSafeEvidenceRoot, readEnvironmentTargetLockStatus } from './lib/environment-registry.mjs';
 import { laneHoldUntil, openLaneDeployWindow, requireLaneLease } from './lib/lane-deploy-window.mjs';
 import { assertEngineInputs, companionName, engineRoutes } from './lib/native-engine-profile.mjs';
-import { application, checkLane, cloudflare, CompanionError, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
+import { application, checkLane, cloudflare, CompanionError, companionObservability, currentVersion, inspect, requireState, secret } from './lib/native-engine-readback.mjs';
 import { engineTransport, OPERATOR_SECRETS_ENV, retiredEngineInputs, ringPrefix } from './lib/deploy-operator-secrets.mjs';
 import { inheritedHostChecks } from './lib/verification-host.mjs';
 import { admitQaCandidate, recheckQaCandidate } from './lib/qa-candidate.mjs';
@@ -58,7 +58,7 @@ function configFor(name, account_id, vars, image, instance) {
     name, account_id, main: join(root, 'src/sandbox/native/engine-worker.ts'),
     compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
     workers_dev: false, preview_urls: false, routes: [],
-    observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
+    observability: companionObservability,
     logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
     ...(instance === undefined ? {} : { define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(instance) } }),
     vars, durable_objects: { bindings: [

@@ -178,7 +178,7 @@ test('refusal labels are checked on the exact value logged, even on a malformed 
   check([{ ...main, operation: 'unknown', outcome: 'refused', reason: 'busy' }]);
 });
 
-test('a companion verification exception is recorded without changing its synchronous throw', t => {
+test('a companion verification exception is recorded and its synchronous throw carries only the class', t => {
   const check = capture(t);
   const { storage, container } = setup(t);
   const failure = Object.assign(new Error(message), { overloaded: true });
@@ -186,6 +186,7 @@ test('a companion verification exception is recorded without changing its synchr
   const worker = new NativeEngine({ id: address, storage, container: container.api } as never, env as never);
   const call = scopedCall({ op: 'claim', turn, request: { job: jobFor(), command: startCommand } });
   Object.defineProperty(call, 'source', { get() { throw failure; } });
-  assert.throws(() => worker.engineLink(call), error => error === failure);
+  assert.throws(() => worker.engineLink(call), (error: Error & { overloaded?: boolean }) =>
+    error.message === 'Companion overloaded.' && error.overloaded === true && !error.cause);
   check([{ ...entry, operation: 'claim' }, { ...exit, operation: 'claim', stage: 'verify', outcome: 'threw', errorClass: 'overloaded' }]);
 });

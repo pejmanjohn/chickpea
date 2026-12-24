@@ -42,6 +42,7 @@ const vars = {
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const auth = ['auth', 'token', '--json'];
 const list = ['containers', 'images', 'list', '--json', '--filter', '^(' + account + '/)?' + app + '$'];
+const logging = { enabled: true, logs: { enabled: true, invocation_logs: false }, traces: { enabled: false } };
 const application = { name: app, scheduling_policy: 'durable_object' };
 
 function harness(t: TestContext) {
@@ -76,7 +77,8 @@ function harness(t: TestContext) {
     sharedEnd: Infinity, buildMs: 0, lateUpload: false, ignoreSignal: false, lost: false, signalStep: 'deploy',
     onlyListed: false, dropped: false, lag: false, missing: false, signal: '', stderr: token, badImage: '', failPark: false, failedKey: '', failSettings: false, failDelete: false, duplicate: false,
     otherBinding: false, wrongService: false, routes: vars.CHICKPEA_NATIVE_ENGINES, rotateAfterListing: false,
-    settings: { annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
+    appDetail: {} as Record<string, unknown>,
+    settings: { observability: structuredClone(logging), annotations: {}, compatibility_date: runtime.compatibility_date, compatibility_flags: runtime.compatibility_flags,
       logpush: false, placement: {}, tags: [], tail_consumers: [], usage_model: runtime.usage_model } as Record<string, unknown>,
     containers: containers() as ReturnType<typeof containers> | undefined,
     exists: true, app: true, wrongId: false, keepApp: false, name, appName: app, policy: 'durable_object', namespace: id,
@@ -225,7 +227,7 @@ function harness(t: TestContext) {
           name, account_id: account, main: resolve('src/sandbox/native/engine-worker.ts'),
           compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
           workers_dev: false, preview_urls: false, routes: [],
-          observability: { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } },
+          observability: logging,
           logpush: false, tail_consumers: [], streaming_tail_consumers: [], upload_source_maps: false,
           ...(env.CHICKPEA_ENGINE_INSTANCE === undefined ? {} : {
             define: { CHICKPEA_ENGINE_INSTANCE: JSON.stringify(env.CHICKPEA_ENGINE_INSTANCE) },
@@ -355,7 +357,7 @@ function harness(t: TestContext) {
         ...Object.entries(state.vars).map(([key, text]) => ({ type: 'plain_text', name: key, text })),
       ];
       if (path === '/workers/scripts/' + name + '/settings') return ok({ ...state.settings, bindings: companionBindings });
-      if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app });
+      if (path === '/containers/applications/' + id) return ok({ id, name: state.wrongId ? 'other' : app, ...state.appDetail });
       if (path === '/containers/applications?name=' + app) return ok(state.app ? Array(state.duplicate ? 2 : 1).fill({
         id, name: state.appName, scheduling_policy: state.policy, durable_objects: { namespace_id: state.namespace },
       }) : []);
@@ -428,26 +430,34 @@ test('deploy keeps credentials out of children, config, output and image while p
   assert.equal(h.events.at(-1), 'close');
 });
 
-test('post-deploy readback does not park when disabled observability or its enabled flag is omitted', async t => {
-  for (const settings of [{}, { observability: { logs: {}, traces: { enabled: false } } }]) {
+test('only a deploy preflight can replace a legacy logs-off companion', async t => {
+  const h = harness(t);
+  h.state.settings.observability = { enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false } };
+  await assert.rejects(h.run('verify'), /redeploy the companion/i);
+  // Keeping the old settings after upload must still fail.
+  await assert.rejects(h.run('deploy'), /observability.*Automatic park succeeded/s);
+  assert.ok(h.state.upload);
+});
+
+test('post-deploy readback requires Worker lines alone and automatically parks on drift', async t => {
+  for (const observability of [undefined, {}, { ...logging, enabled: false }, { ...logging, logs: { enabled: true } },
+    { ...logging, logs: { enabled: false, invocation_logs: false } }, { ...logging, logs: { enabled: true, invocation_logs: true } },
+    { ...logging, traces: {} }, { ...logging, traces: { enabled: true } }]) {
     const h = harness(t);
     h.state.exists = h.state.app = false;
-    Object.assign(h.state.settings, settings);
-    await h.run('deploy');
-    assert.deepEqual(h.output.at(-1), { name, exists: true, application, publicRoute: false, vars, image: shownImage, transportBinding: true, parked: false });
-    assert.deepEqual(h.mutations, []);
+    h.state.settings.observability = observability;
+    await assert.rejects(h.run('deploy'), /settings.observability.*Automatic park succeeded/s);
+    assert.deepEqual(h.state.vars, inert);
   }
 });
 
-test('post-deploy readback names enabled observability, logs or traces and automatically parks', async t => {
-  for (const key of ['', 'logs', 'traces']) {
+test('container console output stays off across application API shapes', async t => {
+  const on = { logs: { enabled: true } };
+  for (const detail of [{ observability: { logs_enabled: true } }, { observability: on },
+    { configuration: { observability: on } }, { scheduling_hint: { target: { configuration: { observability: on } } } }]) {
     const h = harness(t);
-    h.state.exists = h.state.app = false;
-    h.state.settings.observability = key ? { [key]: { enabled: true } } : { enabled: true };
-    const field = 'settings.observability' + (key ? '.' + key : '') + '.enabled';
-    await assert.rejects(h.run('deploy'), (error: Error) =>
-      error.message.includes(field + ' expected false, saw true.') && error.message.includes('Automatic park succeeded.'));
-    assert.deepEqual(h.state.vars, inert);
+    h.state.appDetail = detail;
+    await assert.rejects(h.run('verify'), /application.*observability/);
   }
 });
 

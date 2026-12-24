@@ -111,7 +111,7 @@ const codex: Case[] = [
   { name: 'parked catalog', get: list, path: 'models', gate: 'parked', decision: 'local' },
   { name: 'reserved catalog', get: list, path: 'models', gate: 'list', decision: 'local' },
   { name: 'catalog', get: list, path: 'models', decision: 'models', sent: 'models',
-    upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { models: ['gpt-5.5'] } },
+    upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { modelCount: 1 } },
   { name: 'payer mismatch', gate: 'payer', decision: 'denied_grant', reports: [empty] },
   { name: 'missing credential', gate: 'credential', decision: 'failed', reports: [empty] },
   { name: 'stream', decision: 'forwarded', sent: 'responses', reports: [{ ...final, ending: { stop: 'end_turn', blocks: [] } }],
@@ -188,6 +188,6 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual(logs, [{ component: 'engine_egress', event: 'request', decision: c.decision, method,
       path: c.path ?? (responses ? 'responses' : '/v1/messages'), status, ms: 0,
       ...c.reason ? { reason: c.reason } : {}, ...status !== 520 ? { seq } : {},
-      ...c.sent && !responses ? { requestId: 'req' } : {}, ...c.log }]);
+      ...c.log }]);
   });
 }

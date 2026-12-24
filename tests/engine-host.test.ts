@@ -428,3 +428,17 @@ test('a monthly refusal on reconnect cannot prove the first attempt went unspent
   assert.ok(await host.release());
   assert.deepEqual(ops(calls), ['claim', 'claim', 'release']);
 });
+
+test('a malformed companion refusal cannot supply a main Worker log label', async () => {
+  const { host } = stand(() => ({ ok: false, reason: 'private_tool' as never }));
+  const link = host.open(turn);
+  const { warned } = await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } })));
+  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'unavailable' }]]);
+});
+
+test('a malformed command kind cannot supply a log label', async () => {
+  const { host } = stand(() => ({ ok: false, reason: 'busy' }));
+  const link = host.open(turn);
+  const { warned } = await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'private_tool' } as never })));
+  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.link_refused', command: 'unknown', reason: 'busy' }]]);
+});
