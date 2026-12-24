@@ -10,9 +10,10 @@ import { subscriptionFundingCurrent, subscriptionRunFunded } from './platform-fu
 import type { PlatformEnv } from './state-backend.ts';
 
 export function hostedSlackTurn(turn: NormalizedSlackTurn) {
-  return !!turn.userId && (!isWebConversationId(turn.channelId) || turn.channelType === 'im') &&
-    !turn.agentAsk && !turn.setupWake &&
-    turn.frontDesk?.via !== 'handoff' && !turn.eventId.startsWith('oauthresume:');
+  if (!turn.userId) return false;
+  if (!isWebConversationId(turn.channelId)) return true;
+  // A web conversation belongs to one Agent, even when a setup or sign-in resumes it.
+  return turn.channelType === 'im' && !turn.agentAsk && turn.frontDesk?.via !== 'handoff';
 }
 
 /** Only after the selected provider is known. Each isolate owns both decisions. */

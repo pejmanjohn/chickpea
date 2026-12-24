@@ -67,7 +67,7 @@ export async function releaseStoredAdmission(
     const { runtimePlan: plan, dispatchEnvelope, dispatchStartedAt, agentInstanceId } = job;
     const { requireInstallationScope, installationScopeOfObjectName } = await import('../config/installation-scope.ts');
     const installation = requireInstallationScope(env)?.installationId;
-    if (!stop || id.startsWith('oauthresume:') || !installation || !dispatchStartedAt || !agentInstanceId || job.earlyEngine ||
+    if (!stop || !installation || !dispatchStartedAt || !agentInstanceId || job.earlyEngine ||
         plan.installation?.installationId !== installation || plan.modelRoute?.connection?.installationId !== installation ||
         installationScopeOfObjectName(agentInstanceId)?.installationId !== installation ||
         plan.modelRoute.harness === 'standard' || dispatchEnvelope?.instanceId !== agentInstanceId ||
