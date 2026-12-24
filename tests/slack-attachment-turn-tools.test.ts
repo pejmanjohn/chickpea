@@ -379,7 +379,7 @@ async function dispatchUploads(ids: string[], read: GatewayAttachmentClient['rea
   options: Parameters<typeof uploadMessages>[3] = {}, signal = new AbortController().signal) {
   let message = '';
   const turn = new SlackHarnessTurn({
-    turnJobId: uploadJob, tools: 'mounted', singleLaunch: !!options.installationId, authorize: async () => true,
+    turnJobId: uploadJob, tools: 'mounted', hostedChat: !!options.installationId, authorize: async () => true,
     open: () => ({
       firstPermit: true,
       job: { hostId: 'host', harness: options.engine ?? 'codex', instanceId: 'thread', submissionId: randomUUID(),
