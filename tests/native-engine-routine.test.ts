@@ -180,7 +180,7 @@ for (const scenario of cases) {
           }
           if (call.op === 'claim') {
             if (scenario.startsWith('long ')) assert.equal(call.request.command.turn.effort, 'high');
-            if (files) catalogs.push(call.request.command.turn);
+            if (files || mode === 'look') catalogs.push(call.request.command.turn);
             assert.equal(call.attachBy, undefined);
             assert.equal(call.request.job.expiresAt, state.routines.getRun(occurrenceId)!.deadlineAt);
           }
@@ -624,6 +624,8 @@ for (const scenario of cases) {
           assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
           assert.ok(!seen.catalogs.flat().some(name => name.startsWith('workspace_') || name === 'generate_image'));
           if (looking) {
+            assert.match(catalogs[0]!.instructions, /image generation, and a second launch to repair files are unavailable on this turn\. Say so if requested\./);
+            assert.doesNotMatch(catalogs[0]!.instructions, /Read text files with read_slack_file|image generation and inspection|PDF page rendering/);
             assert.ok(!seen.catalogs.flat().includes('read_slack_file'));
             assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
           }

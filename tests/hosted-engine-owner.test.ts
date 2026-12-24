@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
 import { is } from 'valibot';
 import { JpegEncoder } from 'image-in-browser/lib/src/formats/jpeg-encoder.js';
@@ -68,9 +69,10 @@ function ports(t: TestContext) {
   return state;
 }
 
-type SlackCase = 'web' | 'app_mention' | 'dm_message' | 'implicit_thread_reply';
-async function staged(t: TestContext, installationId = 'fixture_a', linked = true, source?: SlackCase,
+type SlackCase = 'web' | { webUpload: { name: string; chunks: string[] } } | 'app_mention' | 'dm_message' | 'implicit_thread_reply';
+async function staged(t: TestContext, installationId = 'fixture_a', linked = true, origin?: SlackCase,
   stored?: Partial<ReturnType<typeof turnJob>['turn']>, reuse?: Awaited<ReturnType<typeof hostedOwner>> & { step: number }, model = 'anthropic/claude-sonnet-4-6') {
+  const source = typeof origin === 'object' ? 'web' : origin;
   const job = turnJob(reuse ? 'turn_' + reuse.step : 'same_job');
   if (stored) {
     Object.assign(job.turn, stored);
@@ -132,7 +134,8 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
       turn.messageTs = `${Math.floor(Date.now() / 1000) + 1}.000001`;
       const file = web.execute({ op: 'upload', workspaceId: turn.workspaceId, channelId: conversation.channelId,
         authority: web.authority(conversation), viewerSlackUserId: turn.userId, uploadId: '1'.repeat(32),
-        name: 'order.txt', chunks: [Buffer.from('Order details').toString('base64')] });
+        ...(typeof origin === 'object' ? origin.webUpload :
+          { name: 'order.txt', chunks: [Buffer.from('Order details').toString('base64')] }) });
       assert.ok(file.ok && file.file);
       turn.attachments = [{ fileId: file.file.id }];
       turn.attachmentIntake = { status: 'ok', count: 1 };
@@ -189,6 +192,25 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
     assert.ok(typeof result === 'string' && result !== 'allowed');
   };
   return { env, plan, stores, request, job, slack, issue, permit, denied, db: config.db, app, decision, dispatch, fromSlack: !!source };
+}
+
+for (const earlierPicture of [false, true]) {
+  test('hosted thread listing ' + (earlierPicture ? 'gives a prior upload a handle' : 'skips the import without files'), t =>
+    withCloudflareUserAgent(async () => {
+      linkedPorts(t);
+      const f = await staged(t, 'fixture_a', true, 'implicit_thread_reply');
+      let imports = 0;
+      const hooks = registerHooks({ resolve(specifier, context, next) {
+        if (specifier === './upload-listing.ts' && context.parentURL?.endsWith('/slack/run-turn.ts')) imports++;
+        return next(specifier, context);
+      } });
+      t.after(() => hooks.deregister());
+      const { dispatched } = await slackReply(t, { ...f, earlierPicture });
+      assert.ok(dispatched);
+      assert.equal(imports, Number(earlierPicture));
+      assert.deepEqual(dispatched.ids, earlierPicture ? ['F0EARLIER01'] : undefined);
+      if (earlierPicture) assert.match(dispatched.message, /handle=file:1 \| filename=earlier\.png \| kind=image\/png/);
+    }));
 }
 
 for (const provider of ['Claude', 'ChatGPT'] as const) {
@@ -1481,6 +1503,7 @@ test('a hosted subscription follow-up is never folded into a key or subscription
 
 async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> & {
   view?: NonNullable<Parameters<typeof linkedRunner>[1]['view']>;
+  earlierPicture?: boolean;
   failure?: () => Promise<Response>; arrange?: (runner: ReturnType<typeof linkedRunner>) => void;
 }, tool = async () => {}, prior = '', limits?: string) {
   const r = linkedRunner(t, f, limits);
@@ -1493,7 +1516,11 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
     return ok();
   };
   const client = { apiCall: ok, assistant: { threads: { setStatus: ok } }, reactions: { add: ok, remove: ok },
-    conversations: { replies: ok, history: ok, info: async () => ({ ok: true, channel: { id: turn.channelId, is_member: true } }),
+    conversations: { replies: f.earlierPicture ? async () => ({ ok: true, messages: [
+      { ts: turn.threadTs, user: turn.userId, text: 'See attached.', files: [
+        { id: 'F0EARLIER01', name: 'earlier.png', mimetype: 'image/png', size: 512 },
+      ] },
+    ] }) : ok, history: ok, info: async () => ({ ok: true, channel: { id: turn.channelId, is_member: true } }),
       members: async () => ({ ok: true, members: [turn.userId, 'UBOT'] }) },
     users: { info: async () => ({ ok: true, user: { id: turn.userId, team_id: turn.workspaceId } }) },
     chat: { postMessage: post, startStream: post, appendStream: post, stopStream: post, update: post, delete: ok } };
@@ -1508,12 +1535,14 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
   const installationContext = await bindWebConversation({ workspaceId: turn.workspaceId, transportMode: 'direct' as const,
     botUserId: 'UBOT', botToken: 'synthetic', sharedAppReads: false, client: client as never },
     turn.workspaceId, f.plan.conversation.channelId, () => f.app.webChat!);
+  let dispatched: { message: string; ids: readonly string[] | undefined } | undefined;
   await runTurn(turn, assignment, env, {
     installationContext, turnId: f.job.id, appStores: f.app, settingsStore: f.app.settings,
     locallyStopped: () => f.stores.turnJobs.runnerView(f.job.id).job?.stop?.role === 'stopped',
     stopEnding: { finish: async () => ({ stopperUserId: turn.userId, unread: 0, pullRequests: [], windingDown: false }) },
     runtimePlanDecision: f.decision, usageRecordingEnabled: false, publicUrl: 'https://example.invalid',
     async agentPrompt(input) {
+      dispatched = { message: input.message, ids: input.threadFileIds };
       assert.equal(input.runtimePlan?.harnessRevision, f.plan.harnessRevision);
       await stageTurnInputForDispatch({ ...input, stageTurnInput: r.stageInput }, f.dispatch, f.plan,
         r.observation, undefined, Date.now(), true);
@@ -1541,7 +1570,7 @@ async function slackReply(t: TestContext, f: Awaited<ReturnType<typeof staged>> 
       return { text, requestedModel: f.plan.model, returnedModel: null, reportedUsage: null, usageCompleteness: 'not_reported' };
     },
   });
-  return { r, posts: posts.join('') };
+  return { r, posts: posts.join(''), dispatched };
 }
 
 test('a hosted refusal matches its link log and leaves the Slack failure and Owner status unchanged', t =>
@@ -1996,17 +2025,34 @@ test('monthly hours use the companion setting even when it resembles a retryable
   assert.deepEqual(r.records, []);
 }));
 
+test('hosted companion refuses a follow-up on an otherwise authorized permit', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t);
+  const r = linkedRunner(t, f);
+  const send = r.links.engineLink.bind(r.links);
+  let refused = false;
+  r.links.engineLink = async (call, max) => {
+    if (call.op === 'exchange' && call.request.command.kind === 'permit' && call.request.command.seq > 1) {
+      const command = { ...call.request.command, followUp: 'another request' };
+      const result = await r.engine.engineLink({ ...call, request: { ...call.request, command } }, max);
+      refused = !result.ok && result.reason === 'no_grant';
+    }
+    return send(call, max);
+  };
+  assert.equal(await r.run(), 'Order 43: shipped');
+  assert.ok(refused);
+}));
+
 function pageImage() {
   return new JpegEncoder(80).encode({ image: new MemoryImage({ width: 8, height: 8, numChannels: 3 }) });
 }
 
 for (const provider of ['Claude', 'ChatGPT'] as const) {
-  for (const scenario of ['picture', 'page', 'viewport', 'byte limit', 'pixel limit', 'read limit', 'denied', 'old companion', 'old main'] as const) {
+  for (const scenario of ['picture', 'page', 'web picture', 'web page', 'viewport', 'byte limit', 'pixel limit', 'read limit', 'denied', 'old companion', 'old main'] as const) {
     test('hosted visual read ' + provider + ' ' + scenario, t => withCloudflareUserAgent(async () => {
       const { enableHostedBrowser, look, openPicturePage } = await import('./helpers/engine-picture.ts');
       if (scenario === 'viewport') enableHostedBrowser(t);
       if (provider === 'Claude') linkedPorts(t);
-      const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, 'app_mention') : await chatgpt(t, undefined, 'app_mention');
       const { canViewSlackPictures, fileHandleIds } = await import('../src/slack/thread-files.ts');
       const { createReadSlackFileTool, MAX_FILE_READS_PER_TURN } = await import('../src/slack/slack-file-tool.ts');
       const { MAX_ENGINE_IMAGE_BYTES } = await import('../src/sandbox/native/practice-worker.ts');
@@ -2014,7 +2060,18 @@ for (const provider of ['Claude', 'ChatGPT'] as const) {
       const pdf = makeTextPdf(['private-page-text', '']);
       const jpeg = Buffer.from(pageImage());
       if (scenario === 'pixel limit') jpeg.writeUInt16BE(1569, jpeg.indexOf(Buffer.from([255, 192])) + 5);
-      const page = scenario === 'page' || scenario === 'pixel limit';
+      const page = scenario === 'page' || scenario === 'web page' || scenario === 'pixel limit';
+      const web = scenario.startsWith('web ');
+      const source: SlackCase = web ? { webUpload: page
+        ? { name: 'private.pdf', chunks: [Buffer.from(pdf).toString('base64')] }
+        : { name: 'private.png', chunks: [photo.bytes] } } : 'app_mention';
+      const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, source) : await chatgpt(t, undefined, source);
+      const { runAttachmentClient } = await import('../src/slack/agent-apps/files.ts');
+      const chat = f.app.webChat!;
+      const webClient = web && runAttachmentClient({ ...f.env, TAG_STATE: { getByName: () => ({
+        webChatExecute: async (request: Parameters<typeof chat.execute>[0]) => ({ ok: true, value: await chat.execute(request) }),
+        webChatPanel: async (request: Parameters<NonNullable<typeof chat.panel>>[0]) => ({ ok: true, value: await chat.panel!(request) }),
+      }) } }, f.plan, undefined);
       const viewport = scenario === 'viewport';
       const log = { info() {}, warn() {}, error() {} };
       const logs: string[] = [];
@@ -2025,10 +2082,11 @@ for (const provider of ['Claude', 'ChatGPT'] as const) {
       const reader = createReadSlackFileTool({
         instanceId: f.request.instanceId, turnKey: f.request.turnJobId + provider + scenario,
         pictures: scenario !== 'old main' && canViewSlackPictures(f.plan),
-        fileIds: fileHandleIds(['F0PICTURE'], []),
+        fileIds: fileHandleIds([], web ? f.job.turn.attachments!.map(file => file.fileId) : ['F0PICTURE']),
         client: async () => ({
-          async readAttachment(fileId, maxBytes) {
+          async readAttachment(fileId, maxBytes, signal, accept) {
             downloads++;
+            if (webClient) return webClient.readAttachment(fileId, maxBytes, signal, accept);
             if (scenario === 'denied') throw new Error('https://private.invalid/photo.png');
             if (scenario === 'byte limit') throw Object.assign(new Error(), { code: 'attachment_too_large' });
             assert.equal(maxBytes, MAX_ENGINE_IMAGE_BYTES);
@@ -2084,15 +2142,15 @@ for (const provider of ['Claude', 'ChatGPT'] as const) {
           return reply;
         };
       } });
-      assert.match(posts, /Checked\./);
+      assert.match(web ? String(firstWebReply(f)) : posts, /Checked\./);
       assert.deepEqual(r.sends, [true, true]);
       assert.equal(r.viewed.length, 1);
       const [result] = r.viewed;
       assert.equal(downloads, viewport || scenario === 'old companion' || scenario === 'read limit' ? 0 : scenario === 'byte limit' ? 2 : 1);
       assert.equal(renders, Number(page));
-      if (scenario === 'picture' || scenario === 'page' || viewport) {
+      if (web || scenario === 'picture' || scenario === 'page' || viewport) {
         assert.match(result!.output, /attached to this result/);
-        assert.deepEqual(result!.images, scenario === 'picture' ? photo.images : [{ mediaType: 'image/jpeg', bytes: jpeg.toString('base64') }]);
+        assert.deepEqual(result!.images, scenario.endsWith('picture') ? photo.images : [{ mediaType: 'image/jpeg', bytes: jpeg.toString('base64') }]);
       } else {
         const reason = scenario === 'byte limit' ? /too large.*smaller/ : scenario === 'read limit' ? /used its 20 file reads/ :
           scenario === 'old main' ? /cannot read images/ : /can’t view pictures/;
