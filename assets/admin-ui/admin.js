@@ -15847,6 +15847,9 @@
           (connected ? 'This workspace shares one connected ' + name + ' account for ' : 'Connect a ' + name + ' account to use its subscription for ') + models + '.</p>' +
           '<p class="provider-card-muted">Usage shares the connected ' + name + ' account’s subscription limits.</p></div>';
       }
+      if (!SELF_HOSTED && connected && selected) {
+        body += "<div class=\"provider-card-copy\"><p>On a subscription, Agents can't yet code, make images or run practice runs. An API key covers all of it.</p></div>";
+      }
       var start = connected || rejected
         ? (id === "openai" ? "Reauthenticate" : rejected ? "Paste a new token" : "Replace token")
         : "Connect subscription";

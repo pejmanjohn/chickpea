@@ -1370,6 +1370,11 @@ async function runTurnAttempt(
     });
     memoryEpoch?.catch(() => undefined);
     const held = options.runtimePlanDecision?.runtimePlan;
+    // A held Slack plan cannot move into a web chat, or a web plan out of its owner's chat.
+    const wrongChat = held?.installation && held.modelRoute?.payer === 'workspace-subscription' &&
+      (isWebConversationId(turn.channelId) || isWebConversationId(held.conversation.channelId)) &&
+      (held.conversation.channelId !== turn.channelId || held.conversation.workspaceId !== turn.workspaceId ||
+        !held.actorMembershipId || held.actorMembershipId !== turn.actorMembershipId || held.agentId !== assignment.agentId);
     const [preparedMemory, frozen] = await Promise.all([
       memory,
       !options.runtimePlanDecision && memoryEpoch && resolvedModel
@@ -1404,7 +1409,7 @@ async function runTurnAttempt(
             }
             return { modelRepairText };
           })
-        : held && (retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
+        : held && (wrongChat || retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
             !skipMemory && !options.flueDispatch?.flueSettlement
           ? { modelRepairText: agentFailureTextIn(turn.channelId) }
         : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement

@@ -730,7 +730,7 @@ export class WebChatStoreLogic {
     return this.live(person.workspaceId, channelId)!;
   }
 
-  private live(workspaceId: string, channelId: string): WebChatConversation | undefined {
+  live(workspaceId: string, channelId: string): WebChatConversation | undefined {
     const row = this.db.get(
       `SELECT * FROM web_chat_conversations WHERE ${HERE} AND retired_at IS NULL`,
       workspaceId,

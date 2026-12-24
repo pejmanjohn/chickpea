@@ -64,6 +64,7 @@ type ToolResult = {
 };
 
 interface Options {
+  env?: WorkspaceManagementServiceInput['env'];
   /** No test runs: Node, or a standalone Cloudflare deployment. */
   unserved?: true;
   unready?: readonly string[];
@@ -98,6 +99,7 @@ async function harness(t: TestContext, suffix: string, options: Options = {}) {
   const slack: SlackSays = { team: '' };
   const f = await createManagementAdapterFixture(suffix, ({ settings }): Partial<WorkspaceManagementServiceInput> => ({
     settings,
+    ...(options.env && { env: options.env }),
     modelReadiness: async () => async (model) =>
       options.unready?.includes(model) ? { unavailable: 'credential_missing' } : undefined,
     ...(options.noSlackLookup ? {} : {
@@ -2024,3 +2026,17 @@ for (const [engine, model] of [['claude-code', 'anthropic/claude-sonnet-4-6'], [
     assert.equal(instances.dispatched.length, 0);
   });
 }
+
+test('practice explains the API key requirement even when hosted subscription readiness fails first', async t => {
+  const { hostedClaude, transportEnv } = await import('./fixtures/hosted-claude.ts');
+  const env = transportEnv('fixture_practice');
+  const model = 'anthropic/claude-sonnet-4-6';
+  const { f, teamId, call, instances } = await harness(t, 'hosted_subscription', { env, unready: [model] });
+  const { current } = await hostedClaude(t, env, teamId);
+  t.mock.method(f.config, 'getModelConnection', async () => current);
+  await seedAgent(f, { model });
+  const error = errorOf(await call('practice_agent', { agentId: 'agent_tested' }));
+  assert.equal(error.code, 'model_unavailable');
+  assert.equal(error.message, 'Practice runs need an API key for now.');
+  assert.equal(instances.dispatched.length, 0);
+});

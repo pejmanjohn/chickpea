@@ -891,24 +891,27 @@ test('an interrupted bounded observation retains the receipt and reconnects with
   assert.equal(settlements, 1);
 });
 
+const hoursText = 'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st at 00:00 UTC. An Agent on an API key works now.';
 const HOURS_FAILURE = 'Agent turn failed: Slack worker failed (monthly_hours=1_5_0).';
 const PLAN_LIMIT_FAILURE = 'Agent turn failed: Slack worker failed (plan_limit).';
 const planLimitText = (name: string) =>
   `This workspace's ${name} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
 for (const [name, payer, harness, channelId, message, text, failureKind = 'agent'] of [
-  ['monthly hours', 'workspace-subscription', 'codex', 'C1', HOURS_FAILURE,
-    'This workspace has used its 150 hours of subscription time this month. Subscription Agents answer again on the 1st at 00:00 UTC. An Agent on an API key works now.'],
+  ['monthly hours', 'workspace-subscription', 'codex', 'C1', HOURS_FAILURE, hoursText],
   ['monthly hours on a key', 'workspace-key', 'codex', 'C1', HOURS_FAILURE, AGENT_FAILURE_TEXT],
-  ['monthly hours on web', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), HOURS_FAILURE, AGENT_FAILURE_TEXT],
+  ['monthly hours on web', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), HOURS_FAILURE, hoursText],
   ['monthly hours with a suffix', 'workspace-subscription', 'codex', 'C1', HOURS_FAILURE + ' extra', AGENT_FAILURE_TEXT],
   ['ChatGPT', 'workspace-subscription', 'codex', 'C1', PLAN_LIMIT_FAILURE, planLimitText('ChatGPT')],
   ['Claude', 'workspace-subscription', 'claude-code', 'C1', PLAN_LIMIT_FAILURE, planLimitText('Claude')],
   ['an API key', 'workspace-key', 'codex', 'C1', PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
   ['models the operator pays for', 'platform-credit', 'codex', 'C1', PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
-  ['a web chat', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
+  ['ChatGPT on web', 'workspace-subscription', 'codex', 'Dweb_' + 'a'.repeat(16), PLAN_LIMIT_FAILURE, planLimitText('ChatGPT')],
+  ['Claude on web', 'workspace-subscription', 'claude-code', 'Dweb_' + 'a'.repeat(16), PLAN_LIMIT_FAILURE, planLimitText('Claude')],
+  ['a key on web', 'workspace-key', 'standard', 'Dweb_' + 'a'.repeat(16), PLAN_LIMIT_FAILURE, AGENT_FAILURE_TEXT],
+  ['operator models on web', 'platform-credit', 'standard', 'Dweb_' + 'a'.repeat(16), HOURS_FAILURE, AGENT_FAILURE_TEXT],
   ['a provider failure', 'workspace-subscription', 'codex', 'C1', 'The model provider failed: Slack worker failed (plan_limit).', PROVIDER_FAILURE_TEXT, 'provider'],
 ] as const) {
-  test('a plan limit marker only changes subscription replies in Slack, never the settlement: ' + name, async () => {
+  test('a plan limit marker only changes subscription replies, never the settlement: ' + name, async () => {
     const dispatch = state({ dispatchEnvelope: ENVELOPE, dispatchReceipt: RECEIPT });
     await assert.rejects(promptSlackThreadAgent({
       ...promptInput(dispatch, handle({ async read() {
