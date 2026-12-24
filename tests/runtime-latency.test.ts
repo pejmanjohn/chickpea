@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import { opaqueId } from '../src/work/admission.ts';
 import { IMAGE_DATA_OMITTED, type FlueObservation } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 import ts from 'typescript';
@@ -1163,6 +1164,7 @@ test('model_step logs each model request\'s first token, first text, duration, t
   assert.deepEqual(records, [{
     component: 'runtime',
     event: 'model_step',
+    flueSubmissionRef: opaqueId('fluesubmission', 'sub_x'),
     turnRef: opaqueTurnRef('evt:T_LATENCY:1785509000.000100'),
     modelToken: modelToken('openrouter/synthetic/model-2.5'),
     purpose: 'agent',
@@ -1178,6 +1180,7 @@ test('model_step logs each model request\'s first token, first text, duration, t
   }, {
     component: 'runtime',
     event: 'model_step',
+    flueSubmissionRef: opaqueId('fluesubmission', 'sub_x'),
     modelToken: 'unknown',
     purpose: 'compaction',
     outcome: 'error',
@@ -1402,6 +1405,7 @@ test('compaction logs one record per compaction: its trigger, tokens before, sum
   assert.deepEqual(records, [{
     component: 'runtime',
     event: 'compaction',
+    flueSubmissionRef: opaqueId('fluesubmission', 'sub_x'),
     turnRef: opaqueTurnRef('evt:T_LATENCY:1785509000.000100'),
     trigger: 'threshold',
     outcome: 'ok',
@@ -1413,6 +1417,7 @@ test('compaction logs one record per compaction: its trigger, tokens before, sum
   }, {
     component: 'runtime',
     event: 'compaction',
+    flueSubmissionRef: opaqueId('fluesubmission', 'sub_x'),
     trigger: 'overflow',
     outcome: 'error',
     durationMs: 1_200,
@@ -1422,6 +1427,7 @@ test('compaction logs one record per compaction: its trigger, tokens before, sum
   }, {
     component: 'runtime',
     event: 'compaction',
+    flueSubmissionRef: opaqueId('fluesubmission', 'sub_x'),
     outcome: 'error',
     durationMs: 900,
     messagesBefore: 9,

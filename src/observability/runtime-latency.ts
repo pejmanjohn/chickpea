@@ -1,3 +1,4 @@
+import { opaqueId } from '../work/opaque-id.ts';
 import { classifyPromptFailure } from './prompt.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -115,6 +116,11 @@ const STRING_FIELDS: Readonly<Record<string, RegExp>> = {
   toolResultTopBytes: /^\d{1,15}(?:,\d{1,15}){0,9}$/,
   thinkingDropReasons: /^[a-z][a-z0-9_]{0,63}(?:,[a-z][a-z0-9_]{0,63}){0,7}$/,
   trigger: TOKEN,
+  flueSubmissionRef: /^fluesubmission_[0-9a-f]{40}$/,
+  providerFailureKind: TOKEN,
+  providerErrorType: TOKEN,
+  providerErrorCode: TOKEN,
+  errorCode: TOKEN,
   sharedPrefix: /^(?:none|[a-z]+\/[a-z_]{1,63})$/,
   systemPromptHash: SHORT_HASH,
   toolsHash: SHORT_HASH,
@@ -1184,7 +1190,7 @@ function partDigest(text: string | undefined): { hash: string; bytes: number } |
 }
 
 /** Sizes and short hashes only: the input is measured, never kept. */
-function modelRequestSize(input: ModelRequestInput): ModelRequestSize {
+function modelRequestSize(input: ModelRequestInput, routine: boolean): ModelRequestSize {
   const systemPrompt = partDigest(input.systemPrompt);
   const tools = partDigest(input.tools && JSON.stringify(input.tools));
   const sizes: number[] = [];
@@ -1202,7 +1208,8 @@ function modelRequestSize(input: ModelRequestInput): ModelRequestSize {
     ...(largest ? {
       toolResultTopBytes: sizes.sort((a, b) => b - a).slice(0, TOOL_RESULT_TOP_LIMIT).join(','),
       largestToolResultBytes: largest.bytes,
-      largestToolResultTool: largest.tool,
+      // A model can invent a tool name. Keep only names the routine actually offered it.
+      ...(!routine || input.tools?.some(tool => tool.name === largest!.tool) ? { largestToolResultTool: largest.tool } : {}),
     } : {}),
     ...(systemPrompt ? { systemPromptHash: systemPrompt.hash, systemPromptBytes: systemPrompt.bytes } : {}),
     ...(tools ? { toolsHash: tools.hash, toolsBytes: tools.bytes } : {}),
@@ -1338,8 +1345,14 @@ export class ModelStepMarks {
     }, next);
   }
 
-  /** `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends. */
-  observe(event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined): void {
+  /**
+   * `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends.
+   * `routineFacts`: given for a routine's request, what its step line says of a failed or blank response.
+   */
+  observe(
+    event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined,
+    routineFacts?: (event: Extract<FlueObservation, { type: 'turn' }>) => Record<string, unknown>,
+  ): void {
     try {
       if (event.type === 'compaction_start') {
         const key = event.instanceId ?? '';
@@ -1353,6 +1366,7 @@ export class ModelStepMarks {
         const started = this.compacting.get(key);
         this.compacting.delete(key);
         emitRuntimeLatency('compaction', {
+          flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
           turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
           trigger: started?.trigger,
           outcome: event.isError ? 'error' : 'ok',
@@ -1371,7 +1385,7 @@ export class ModelStepMarks {
         const startedAt = this.now();
         let size: ModelRequestSize | undefined;
         try {
-          size = modelRequestSize(event.request.input);
+          size = modelRequestSize(event.request.input, routineFacts !== undefined);
         } catch {
           // A request that cannot be measured is still timed.
         }
@@ -1398,6 +1412,8 @@ export class ModelStepMarks {
       const { usage, output, finishReason } = event.response;
       const { request } = event;
       const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
+        flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
+        ...(!stopped && routineFacts ? routineFacts(event) : {}),
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
@@ -1420,7 +1436,7 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
-      if (event.isError) classifyPromptFailure(write);
+      if (event.isError && !routineFacts) classifyPromptFailure(write);
       else write(false);
     } catch {
       // Observability is best effort and never changes the model request.

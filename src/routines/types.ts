@@ -638,6 +638,8 @@ export interface RecordRoutineAgentSettlementInput {
 }
 
 export interface TransitionRoutineRunInput {
+  /** Transient diagnostic for the winning transition only. Never part of the stored settlement. */
+  diagnostic?: import('../observability/run-failure.ts').RunFailure;
   occurrenceId: string;
   from: readonly RoutineRunStatus[];
   to: RoutineRunStatus;

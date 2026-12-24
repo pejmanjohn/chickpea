@@ -1,7 +1,7 @@
 import { classifyPromptFailure, prompt } from '../observability/prompt.ts';
 import type { FlueEventContext, FlueExecutionInterceptor, FlueObservation } from '@flue/runtime';
 
-import { CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
+import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { takeProviderStreamErrorCode } from '../model-compat/provider-stream-errors.ts';
 import { opaqueId } from '../work/admission.ts';
 
@@ -52,7 +52,11 @@ const PRESENTATION_FAILURES: Record<string, string> = {
 };
 
 /** The durable read carries a serialized cause, even if live observations were lost. */
-export function settlementFailureFacts(error: unknown): Record<string, unknown>[] {
+export function settlementFailureFacts(
+  error: unknown,
+  model = false,
+  inspect?: (value: Record<string, unknown>, reason: unknown) => void,
+): Record<string, unknown>[] {
   const facts: Record<string, unknown>[] = [];
   const seen = new Set<unknown>();
   for (let current = error; current && typeof current === 'object' &&
@@ -62,14 +66,16 @@ export function settlementFailureFacts(error: unknown): Record<string, unknown>[
     const type = typeof value.type === 'string' ? value.type : value.name;
     const meta = value.meta && typeof value.meta === 'object'
       ? value.meta as Record<string, unknown> : undefined;
+    inspect?.(value, meta?.reason);
     facts.push({
-      kind: typeof type === 'string' && (SETTLEMENT_ERROR_TYPES.has(type) || ERROR_KINDS.has(type))
-        ? type : 'unknown',
+      kind: knownErrorKind(type) ? type : 'unknown',
+      ...(model ? modelErrorFacts(value, meta) : {}),
       ...serializedProviderFailure(value.message),
       ...serializedProviderFailure(meta?.reason),
       ...(typeof value.message === 'string' && Object.hasOwn(PRESENTATION_FAILURES, value.message)
         ? { presentationFailureKind: PRESENTATION_FAILURES[value.message] } : {}),
       ...platformResetFacts(value.message),
+      ...platformResetFacts(meta?.reason),
       // A fixed-vocabulary code such as work_execution_conflict, never prose.
       ...(value.name === 'WorkStateError' && typeof value.code === 'string' &&
           WORK_STATE_CODE.test(value.code)
@@ -230,6 +236,75 @@ function providerErrorBodyFacts(remainder: string): Record<string, string | numb
   };
 }
 
+export function knownErrorKind(kind: unknown): kind is string {
+  return typeof kind === 'string' && (SETTLEMENT_ERROR_TYPES.has(kind) || ERROR_KINDS.has(kind));
+}
+
+export function knownPlatformReset(value: unknown): value is string {
+  return PLATFORM_RESETS.some(([, reset]) => reset === value);
+}
+
+/** Structured SDK errors retained by Flue. */
+function modelErrorFacts(value: Record<string, unknown>, meta?: Record<string, unknown>) {
+  const status = meta?.status ?? value.status;
+  const code = value.code ?? value.name;
+  const reason = meta?.reason ?? value.message;
+  const context = code === 'context_length_exceeded' || reason === '(request_too_large)';
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
+    return { providerFailureKind: 'http', providerHttpStatus: status,
+      ...(context ? { providerErrorCode: 'context_length_exceeded' } : {}) };
+  }
+  if (context) return { providerErrorCode: 'context_length_exceeded' };
+  if (code === 'TimeoutError' || code === 'ETIMEDOUT' || code === 'UND_ERR_CONNECT_TIMEOUT') {
+    return { providerFailureKind: 'request_timeout' };
+  }
+  if (code === 'ECONNRESET') return { providerFailureKind: 'stream_terminated' };
+  return {};
+}
+
+const PROVIDER_KINDS = new Set([
+  'http', 'provider_stream_error', 'network_connection_lost', 'fetch_failed', 'connection_error',
+  'request_timeout', 'request_aborted', 'stream_terminated', 'stream_incomplete',
+]);
+
+// A provider can put arbitrary strings even in a field called "code".
+const PROVIDER_WORDS = new Set([
+  'api_error', 'authentication_error', 'billing_error', 'invalid_request_error', 'not_found_error',
+  'overloaded_error', 'permission_error', 'rate_limit_error', 'server_error', 'tokens',
+  'context_length_exceeded', 'invalid_api_key', 'invalid_prompt', 'insufficient_quota', 'model_not_found',
+  'rate_limit_exceeded', 'request_too_large', 'service_unavailable', 'timeout',
+]);
+
+export function closedProviderFacts(facts: Record<string, unknown>) {
+  const word = (value: unknown) => typeof value === 'string' && PROVIDER_WORDS.has(value) ? value : undefined;
+  const type = word(facts.providerErrorType);
+  const code = word(facts.providerErrorCode);
+  return {
+    ...(typeof facts.providerFailureKind === 'string' && PROVIDER_KINDS.has(facts.providerFailureKind) ? { providerFailureKind: facts.providerFailureKind } : {}),
+    ...(typeof facts.providerHttpStatus === 'number' && Number.isInteger(facts.providerHttpStatus) &&
+      facts.providerHttpStatus >= 100 && facts.providerHttpStatus <= 599 ? { providerHttpStatus: facts.providerHttpStatus } : {}),
+    ...(type ? { providerErrorType: type } : {}),
+    ...(code ? { providerErrorCode: code } : {}),
+  };
+}
+
+/** Keep a routine's diagnostics on the step itself, including steps Flue later retries. */
+export function routineModelStepFacts(event: Extract<FlueObservation, { type: 'turn' }>) {
+  const { error, finishReason, output } = event.response;
+  if (!event.isError && finishReason !== 'error' && finishReason !== 'aborted') {
+    return event.purpose === 'agent' && !output?.content.some(part =>
+      (part.type === 'text' && part.text.length) || part.type === 'toolCall') ? { blank: true } : {};
+  }
+  const code = error?.code ?? error?.type;
+  const stream = takeProviderStreamErrorCode(event.turnId);
+  const facts = error ? settlementFailureFacts(error, true)[0] ?? {} : {};
+  return {
+    ...(code && MODEL_ERROR_CODES.has(code) ? { errorCode: code } : {}),
+    ...closedProviderFacts(!facts.providerFailureKind && stream
+      ? { providerFailureKind: 'provider_stream_error', providerErrorCode: stream } : facts),
+  };
+}
+
 /** Retain failed/empty model-turn facts, including attempts later recovered by Flue. */
 export function observeAgentResultDiagnostics(
   event: FlueObservation,
@@ -286,12 +361,13 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
   context,
   next,
 ) => {
-  if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME ||
+  const routine = context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME;
+  if ((!routine && context.agentName !== CHICKPEA_SLACK_AGENT_NAME) ||
       operation.type !== 'agent' || operation.operationKind !== 'prompt') return next();
   let checking: Promise<boolean> | undefined;
   const current = prompt.getStore() ?? {
     stopped: false, pending: [],
-    check: () => checking ??= import('./prompt-failure.ts')
+    check: () => routine ? Promise.resolve(false) : checking ??= import('./prompt-failure.ts')
       .then(m => m.stoppedSubmission(context.instanceId, context.submissionId)).catch(() => false)
       .finally(() => { checking = undefined; }),
   };
@@ -300,10 +376,10 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
   } catch (error) {
     if (current.stopped || await current.check()) throw error;
     try {
-      console.error('[chickpea] agent execution failed:', {
-        submissionRef: context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null,
-        causes: (await import('./prompt-failure.ts')).failureDiagnostics(error, ERROR_KINDS),
-      });
+      const submissionRef = context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null;
+      const causes = (await import('./prompt-failure.ts')).failureDiagnostics(error, ERROR_KINDS);
+      if (routine) console.error({ component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: submissionRef, causes });
+      else console.error('[chickpea] agent execution failed:', { submissionRef, causes });
     } catch {
       // Diagnostics must never replace the execution failure or affect retries.
     }

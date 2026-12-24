@@ -1,3 +1,4 @@
+import { knownSlackCode } from '../observability/run-failure.ts';
 import { ErrorCode, type WebClient, type ChatPostMessageResponse } from '@slack/web-api';
 
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -557,7 +558,9 @@ async function postClaimedRoutineMessage(
       throw new (await import('./day-post.ts')).RoutineDeliverySupersededError();
     }
   };
-  const rejectDelivery = async (failureClass: RoutineDeliveryFailureClass): Promise<never> => {
+  const rejectDelivery = async (error: unknown): Promise<never> => {
+    const code = slackPlatformErrorCode(error);
+    const failureClass = classifyRoutineSlackRejection(error, code, input.routine.destination.kind);
     const outcome = failureClass === 'delivery_unknown' ? 'unknown' : 'failed';
     if (failureClass === 'slack_rate_limited' && input.retryRateLimited && !input.notice) {
       await releaseUnposted(failureClass);
@@ -570,7 +573,9 @@ async function postClaimedRoutineMessage(
       ...(outcome === 'failed' ? { terminalDisposition: 'failed' as const } : {}),
       safeFailureCode: failureClass,
     });
-    throw routineDeliveryFailure(failureClass);
+    const failure = routineDeliveryFailure(failureClass);
+    if (knownSlackCode(code)) Object.assign(failure, { slackErrorCode: code });
+    throw failure;
   };
 
   let poster = client;
@@ -640,12 +645,12 @@ async function postClaimedRoutineMessage(
           await (input.sleep ?? sleep)(retryAfterMs);
           continue;
         }
-        return rejectDelivery(classifyRoutineSlackRejection(error, input.routine.destination.kind));
+        return rejectDelivery(error);
       }
     }
     const channelId = typeof response.channel === 'string' ? response.channel : undefined;
     const messageTs = typeof response.ts === 'string' ? response.ts : undefined;
-    if (!response.ok) return rejectDelivery(classifyRoutineSlackRejection(response, input.routine.destination.kind));
+    if (!response.ok) return rejectDelivery(response);
     if (!response.ok || channelId !== input.routine.channelId || !messageTs) {
       await lifecycle?.afterDelivery({
         attemptId: workAttemptId,
@@ -1121,9 +1126,9 @@ function sleep(delayMs: number): Promise<void> {
 
 function classifyRoutineSlackRejection(
   error: unknown,
+  code: string | undefined,
   destination: RoutineDefinition['destination']['kind'],
 ): RoutineDeliveryFailureClass {
-  const code = slackPlatformErrorCode(error);
   if (slackErrorCode(error) === ErrorCode.RateLimitedError || code === 'ratelimited') return 'slack_rate_limited';
   if (code === 'web_conversation_reference') return 'result_invalid';
   if (code && (UNAVAILABLE_DESTINATION_ERRORS.has(code) ||

@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 
+import { opaqueId } from './opaque-id.ts';
+
 import { resolveAgentModel } from '../config/model-policy.ts';
 import type { AgentSnapshot, ResolvedAssignment } from '../config/types.ts';
 import type {
@@ -61,9 +63,7 @@ export function safeConfigForAssignment(
   };
 }
 
-export function opaqueId(prefix: string, value: string): string {
-  return `${prefix}_${digest(value).slice(0, 40)}`;
-}
+export { opaqueId };
 
 function isSnapshot(assignment: ResolvedAssignment): assignment is AgentSnapshot {
   return typeof (assignment as Partial<AgentSnapshot>).snapshotHash === 'string';

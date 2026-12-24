@@ -12,6 +12,7 @@ import {
 } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
+import { opaqueId } from '../src/work/admission.ts';
 import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
 import {
@@ -350,6 +351,14 @@ function failure(fragment: string) {
   assert.equal(matches.size, 1, fragment);
   return new Error([...matches][0]);
 }
+
+test('a scheduled engine failure carries the same opaque submission reference as its step', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { turn } = engineTurn(async () => { throw new Error('untrusted'); });
+  const scheduled = { ...turn, failureJobId: () => 'job', submissionId: 'private-submission' };
+  await request('reply', scheduled);
+  assert.equal(warn.mock.calls[0]?.arguments[0].flueSubmissionRef, opaqueId('fluesubmission', scheduled.submissionId));
+});
 
 test('a failed engine step reports one closed reason and only the opaque turn reference', async t => {
   const warn = t.mock.method(console, 'warn', () => {});

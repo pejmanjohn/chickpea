@@ -76,8 +76,10 @@ for (const marker of ['{"v":1,"agentId":"agent_orders"}', '{}', '{', 'null']) {
         return 'completed';
       },
     });
+    const warnings = t.mock.method(console, 'warn', () => {});
     const now = old.queuedAt + 1;
     await f.routines.claimDueSchedules({ now, owner: 'timer', limit: 25 });
+    assert.deepEqual(warnings.mock.calls.map(({ arguments: [line] }) => [line.event, line.cause]), [['run.failed', 'cancelled']]);
     await admissions.process(now, 'timer');
     assert.deepEqual(dispatched, []);
     assert.deepEqual(await f.routines.listAdmissions(old.id), []);
