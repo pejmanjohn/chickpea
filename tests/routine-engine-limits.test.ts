@@ -508,7 +508,10 @@ for (const reason of [...hostedKinds, 'plan_limit'] as const) {
       assert.equal(run.failureClass, 'capacity_limited');
       assert.deepEqual(h.stops, []);
       assert.deepEqual(await h.routines.listUnreportedOperatorIncidents(), []);
-      assert.match(h.posts[0]!, /Both subscription sessions were busy, so this run was skipped\. The next run/);
+      assert.match(h.posts[0]!, /The workspace's subscription was busy, so this run was skipped\. The next run/);
+      const previous = 'Both subscription sessions were busy, so this run was skipped.';
+      h.db.run('UPDATE routine_runs SET public_error = ? WHERE id = ?', previous, run.id);
+      assert.equal(h.stores.routines.getRun(run.id)?.publicError, previous);
     } else {
       assert.equal(h.stops.length, 1);
       assert.ok(h.stops[0]?.op === 'release' && h.stops[0].stop);

@@ -8,6 +8,7 @@ import { MemoryImage } from 'image-in-browser/lib/src/image/image.js';
 import { makeTextPdf } from './helpers/pdf.ts';
 import { privatePreview } from './fixtures/engine-media.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { CHICKPEA_SUBMISSION_DURABILITY } from '../src/agents/submission-durability.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineAuthorityRequest, prepareHostedFreeze } from '../src/config/engine-authority.ts';
@@ -1552,11 +1553,10 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     const { modelAccess, context } = await runKeyTurn(b);
     assert.equal(state.enrollment, before);
     assert.deepEqual(attempts, ['fixture_a/chat', 'fixture_a/task', 'fixture_b/chat', 'fixture_b/task']);
-    // Each attempt repeats chat once under the same fee identity. Only the
-    // original reaches a qualifying tool. The host deduplicates the retry.
+    // The retired engine refuses the replay before it can post a chat fee.
     assert.equal(await r.run(), 'error');
     await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'retry' }, context, async () => {});
-    assert.deepEqual(attempts.slice(4), ['fixture_a/chat', 'fixture_b/chat']);
+    assert.deepEqual(attempts.slice(4), ['fixture_b/chat']);
     assert.deepEqual(ledger.prepare('SELECT * FROM fees ORDER BY installation, tier').all().map(r => ({ ...r })),
       [a, b].flatMap(f => ['chat', 'task'].map(tier => ({ installation: f.plan.installation!.installationId,
         run: f.request.submissionId, tier, agent: f.plan.agentId }))));
@@ -2141,14 +2141,118 @@ for (const provider of ['Claude', 'ChatGPT'] as const) for (const source of ['ap
   }));
 }
 
-for (const reason of ['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const) {
+function occupied(r: ReturnType<typeof linkedRunner>, until: number) {
+  r.seats.value = new Map([
+    [engineSandboxId('first', 'fixture_a'), until],
+    [engineSandboxId('second', 'fixture_a'), Date.now() + 120_000],
+  ]);
+}
+
+for (const provider of ['Claude', 'ChatGPT'] as const) for (const outcome of ['free', 'timeout', 'web'] as const) {
+  test(provider + ' third subscription request waits for a session: ' + outcome, t => withCloudflareUserAgent(async () => {
+    const source = outcome === 'web' ? 'web' : 'app_mention';
+    if (provider === 'Claude') linkedPorts(t);
+    const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, source) : await chatgpt(t, undefined, source);
+    const fees: string[] = [];
+    configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(), charge: async () => assert.fail(),
+      postFee: async ({ tier }) => { fees.push(tier); return { kind: 'posted' }; } });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const claims: { job: string; proof: string; at: number }[] = [];
+    const { posts, r } = await slackReply(t, { ...f, arrange(runner) {
+      occupied(runner, Date.now() + (outcome === 'free' ? 15_000 : 120_000));
+      const send = runner.links.engineLink.bind(runner.links);
+      runner.links.engineLink = async (call, max) => {
+        if (call.op === 'claim') {
+          claims.push({ job: call.request.job.submissionId, proof: call.source!.proof, at: call.source!.authorizedAt });
+          assert.deepEqual(fees, []);
+        }
+        const result = await send(call, max);
+        if (!result.ok && result.reason === 'capacity') {
+          setImmediate(() => t.mock.timers.tick(claims.length === 1 ? 16_000 : 74_000));
+        }
+        return result;
+      };
+    } });
+    assert.equal(claims.length, 2);
+    assert.equal(claims[0]!.job, claims[1]!.job);
+    assert.notEqual(claims[0]!.proof, claims[1]!.proof);
+    assert.ok(claims[1]!.at - claims[0]!.at >= 16_000);
+    if (outcome === 'free') {
+      assert.match(posts, /Order 43: shipped/);
+      assert.deepEqual(fees, ['chat', 'task']);
+      assert.equal(r.container.calls.started.length, 1);
+    } else {
+      assert.equal(source === 'web' ? firstWebReply(f) : posts,
+        "This workspace's subscription is busy with other requests, so I couldn't start on this one. Send it again in a minute.");
+      assert.deepEqual([fees, r.records, r.sends, r.container.calls.started], [[], [], [], []]);
+      assert.deepEqual(r.commands, ['claim', 'claim']);
+    }
+  }));
+}
+
+for (const end of ['abort', 'Stop', 'member', 'route', 'settled', 'deadline'] as const) {
+  test('subscription wait ends before another claim on ' + end, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    if (end === 'deadline') f.db.run('UPDATE turn_jobs SET dispatch_started_at = ? WHERE id = ?',
+      Date.now() - CHICKPEA_SUBMISSION_DURABILITY.timeoutMs + 17_000, f.job.id);
+    const r = linkedRunner(t, f);
+    occupied(r, Date.now() + 60_000);
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const send = r.links.engineLink.bind(r.links);
+    r.links.engineLink = async (call, max) => {
+      const result = await send(call, max);
+      if (!result.ok && result.reason === 'capacity') setImmediate(waiting.resolve);
+      return result;
+    };
+    const pending = end === 'abort' ? r.run(undefined, '', stop.signal) : r.run();
+    await waiting.promise;
+    r.seats.value = undefined;
+    const late = Promise.withResolvers<void>();
+    if (end === 'abort') stop.abort();
+    else if (end === 'deadline') {
+      const check = r.rpc.engineAuthority.bind(r.rpc);
+      r.rpc.engineAuthority = async (request, scoped) => {
+        const reply = await check(request, scoped);
+        if (request.hosted?.phase === 'permit') {
+          setImmediate(() => t.mock.timers.tick(1_000));
+          await late.promise;
+        }
+        return reply;
+      };
+      t.mock.timers.tick(1_000);
+    } else {
+      if (end === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      if (end === 'route') f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+      if (end === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+      if (end === 'settled') {
+        f.stores.turnJobs.recordFlueReceipt(f.job.id, { submissionId: f.request.submissionId, acceptedAt: new Date().toISOString(), uid: 'inst_' + 'A'.repeat(26) });
+        f.stores.turnJobs.recordFlueSettlement(f.job.id, { outcome: 'failed', failureKind: 'agent', settledAt: Date.now() });
+      }
+      t.mock.timers.tick(5_000);
+    }
+    assert.equal(await pending, end === 'abort' || end === 'Stop' ? 'aborted' : 'error');
+    if (end === 'deadline') assert.match(r.errorMessage!, /subscription_busy/);
+    late.resolve();
+    t.mock.timers.tick(100_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(r.commands, ['claim']);
+    assert.deepEqual([r.records, r.sends, r.container.calls.started], [[], [], []]);
+  }));
+}
+
+for (const reason of ['busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const) {
   test('monthly hours leave the Slack reply unchanged for ' + reason, t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const f = await staged(t, 'fixture_a', true, 'app_mention');
     const { posts } = await slackReply(t, { ...f, arrange(runner) {
       const link = runner.links.engineLink.bind(runner.links);
       runner.links.engineLink = async (call, max) => call.op === 'claim'
-        ? { ok: false, reason, ...(reason === 'capacity' ? {} : { monthlyHours: 150 }) } : link(call, max);
+        ? { ok: false, reason, monthlyHours: 150 } : link(call, max);
     } });
     const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
     assert.equal(posts, AGENT_FAILURE_TEXT);

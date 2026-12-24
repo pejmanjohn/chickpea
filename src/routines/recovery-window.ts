@@ -17,7 +17,7 @@ export function deliveryRecoveryDeadlineAt(run: { deadlineAt: number; flueAgentS
 }
 
 export const SUBSCRIPTION_BUSY = {
-  failureClass: 'capacity_limited', publicError: 'Both subscription sessions were busy, so this run was skipped.',
+  failureClass: 'capacity_limited', publicError: "The workspace's subscription was busy, so this run was skipped.",
 } as const;
 
 /**
