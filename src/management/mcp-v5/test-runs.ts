@@ -26,7 +26,7 @@ import { compileTestRunPlan, untestableConnections } from '../../agents/test-run
 import type { TestTurnInitialData } from '../../agents/test-turn.ts';
 import { slackTenantInstructions } from '../../agents/shared-prefix-layout.ts';
 import { canManageOwnedResource } from '../../auth/permissions.ts';
-import { installationOwnershipOf } from '../../config/installation-scope.ts';
+import { deploymentServesManyInstallations, installationOwnershipOf } from '../../config/installation-scope.ts';
 import { isMcpToolReviewRequired } from '../../config/mcp-access.ts';
 import { mcpServerSaysWrites, mcpToolDeclaredRead } from '../../config/mcp-tool-policy.ts';
 import { agentAppIsLive, type CustomAgentConfig } from '../../config/types.ts';
@@ -248,6 +248,14 @@ async function ask(
   if (replayed) return done(await settle(store, { ...who, runToken: replayed.runToken }, replayed, timing, until));
   const member = await requireSlackDm(deps, reading);
   const resolved = await resolveAgentModel(reading);
+  const { config, env } = reading.stores;
+  if (resolved.assignment && deploymentServesManyInstallations(env)) {
+    const { workspaceVendor, readSelection } = await import('../../config/model-routing.ts');
+    const vendor = resolved.assignment.model.split('/')[0]!;
+    if (workspaceVendor(vendor) && (await readSelection(config, vendor, env).catch(() => undefined))?.method === 'subscription') {
+      fail('model_unavailable', 'Practice runs need an API key for now.');
+    }
+  }
   const [model] = await modelChecks(deps, reading, resolved);
   if (model?.status === 'failing') {
     fail('model_unavailable', `${agent.name} can't run right now. ${model.plain ?? model.detail}`, model.fix ? { fix: model.fix } : {});

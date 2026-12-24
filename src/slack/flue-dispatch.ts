@@ -155,7 +155,7 @@ export class AgentPromptFailure extends Error {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
   toolCallCount?: number;
   readonly kind: AgentPromptFailureKind;
-  /** Only for the live Slack reply. The settlement stays an ordinary failed run. */
+  /** Only for the live reply. The settlement stays an ordinary failed run. */
   subscriptionLimit?: 'Claude' | 'ChatGPT';
   monthlyHours?: number;
   /** A `daily-limit` failure's limit; undefined for every other kind. */
@@ -692,7 +692,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     const failure = new AgentPromptFailure(kind);
     failure.toolCallCount = toolCalls.count;
     const route = input.runtimePlan?.modelRoute;
-    if (kind === 'agent' && route?.payer === 'workspace-subscription' && !isWebConversationId(input.runtimePlan?.conversation.channelId)) {
+    if (kind === 'agent' && route?.payer === 'workspace-subscription') {
       errorChainIncludes(error, link => {
         if (typeof link.message !== 'string') return false;
         const hours = monthlyHoursFromMessage(link.message);
