@@ -422,7 +422,7 @@ function hostedAssignment(stores: TagStateStores, request: EngineAuthorityReques
   if (job.earlyEngine) return refused('not_staged', 'early');
   if (job.recoveryReason) return refused('not_staged', 'job_recovery');
   if (job.flueSettlement) return refused('not_staged', 'job_settled');
-  if (!hostedSlackTurn(job.turn) || request.turnJobId.startsWith('oauthresume:')) return refused('not_staged', 'turn_source');
+  if (!hostedSlackTurn(job.turn)) return refused('not_staged', 'turn_source');
   if (job.assignment.agentId !== plan.agentId) return refused('not_staged', 'assignment_agent');
   if (job.turn.actorMembershipId !== plan.actorMembershipId) return refused('not_staged', 'turn_actor');
   if (job.turn.workspaceId !== request.workspaceId) return refused('not_staged', 'workspace');

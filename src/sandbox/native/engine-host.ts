@@ -6,7 +6,9 @@ import { installationScopeOfObjectName, requireInstallationScope } from '../../c
 import type { EarlyReference } from '../../agents/turn-input.ts';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { hostedRefusal, type HostedReason } from '../../config/hosted-refusal.ts';
-import { currentHostedAttempt } from '../../config/model-access.ts';
+import timers from 'node:timers/promises';
+import { CHICKPEA_SUBMISSION_DURABILITY } from '../../agents/submission-durability.ts';
+import { currentHostedAttempt, currentRunFees } from '../../config/model-access.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { is } from 'valibot';
@@ -14,7 +16,7 @@ import { is } from 'valibot';
 import { connectEngine } from './engine-connection.ts';
 import { decodeEngine, engineSpec, specs } from './engine-spec.ts';
 import { engineSandboxId, isOccurrenceRef, occurrenceRef, type OccurrenceId } from './engine-config.ts';
-import type { CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
+import type { ClaimRetry, CompletedSlackTool, SlackHarnessLink } from '../../agents/slack-harness.ts';
 import { reconnectingSandboxStub } from '../reconnect.ts';
 import { ENGINE_TURN_MAX_MS, pagePdf, type RestoredFileCheck } from './daemon-protocol.ts';
 import {
@@ -26,9 +28,8 @@ import { engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RESULT_LENGTH, ty
 
 /**
  * The Agent object's side of a native engine's link. Each turn has one
- * engine object, and every command of a turn is one `engineLink` call on it.
- * A refusal fails the step that sent the command, so the turn ends in the
- * failure notice.
+ * engine object. A hosted turn can retry a refused first claim on that
+ * object without opening another launch or replaying a model request.
  */
 
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
@@ -40,6 +41,28 @@ export class EngineLinkRefused extends Error {
   constructor(readonly reason: EngineLinkRefusal, readonly monthlyHours?: number) {
     super('The engine link refused a command.');
     this.name = 'EngineLinkRefused';
+  }
+}
+
+export class SubscriptionBusy extends EngineLinkRefused {
+  constructor() { super('capacity'); }
+}
+
+async function retryClaim({ signal, permit }: ClaimRetry, ms: number, by: number) {
+  const remaining = by - Date.now();
+  if (remaining <= 0) return false;
+  await timers.setTimeout(Math.min(remaining, ms + Math.floor(Math.random() * 500)), undefined, { signal });
+  if (Date.now() >= by) return false;
+
+  // A late permit may finish, but only this waiter can send the next claim.
+  const expired = Promise.withResolvers<false>();
+  const timer = setTimeout(() => expired.resolve(false), by - Date.now());
+  try {
+    const allowed = await Promise.race([permit().then(() => true), expired.promise]);
+    signal.throwIfAborted();
+    return allowed && Date.now() < by;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -56,7 +79,7 @@ interface PredictedRelease {
 
 export interface EngineHostLink extends SlackHarnessLink {
   readonly media?: boolean;
-  exchange(request: EngineLinkRequest, terminal?: boolean): Promise<unknown>;
+  exchange(request: EngineLinkRequest, terminal?: boolean, retry?: ClaimRetry): Promise<unknown>;
 }
 
 export interface EngineHost {
@@ -420,7 +443,7 @@ function createHost(
           if (attempt) throw new EngineLinkRefused('no_grant');
           history = { restore: [...completed], ...(restoredFileCheck ? { restoredFileCheck } : {}) };
         },
-        async exchange(request, terminal = false) {
+        async exchange(request, terminal = false, retry) {
           const { command } = request;
           if (installationId && (!isDeepStrictEqual(request.job, job) || 'followUp' in command ||
               command.kind === 'start' && ('images' in command.turn || 'previousAnswer' in command.turn))) {
@@ -453,8 +476,28 @@ function createHost(
                 attachRequestedAt, ...(result.ok ? { attachAcceptedAt: Date.now() } : {}), mismatch,
                 pages: result.ok && result.media === true && !!result.pageBoot });
             } else {
-              result = await link({ op: 'claim', turn, request: { job: request.job, command },
+              const claim = () => link({ op: 'claim', turn, request: { job: request.job, command },
                 ...(firstJobId ? { occurrenceReport: 1 as const } : {}), ...(replaces ? { replaces, ...history } : {}) });
+              result = await claim();
+              // Only a refused cold claim owns nothing. Replacements still own the previous grant.
+              if (installationId && !replaces && retry) {
+                const deadline = attempt ? attempt.dispatch + CHICKPEA_SUBMISSION_DURABILITY.timeoutMs : job.expiresAt;
+                // Leave one owner RPC window for settlement at the turn deadline.
+                const by = Math.min(Date.now() + 90_000, deadline - 15_000);
+                let ms = 500;
+                try {
+                  while (!result.ok && result.reason === 'capacity' && result.monthlyHours === undefined) {
+                    sealed = unclaimed = true;
+                    if (!await retryClaim(retry, ms, by)) break;
+                    sealed = unclaimed = false;
+                    result = await claim();
+                    ms = Math.min(ms * 2, 3_000);
+                  }
+                } finally {
+                  if (unclaimed) releasing ??= Promise.resolve(true);
+                }
+              }
+              if (attempt && result.ok) currentRunFees()?.postChatFee();
               if (firstJobId && result.ok && result.occurrenceReport !== 1) throw new EngineLinkRefused('unavailable');
             }
           } else {
@@ -490,6 +533,7 @@ function createHost(
               await dependencies.onRefusal?.('capacity');
             }
             console.warn({ event: 'chickpea.native_engine.link_refused', command: command.kind, reason: result.reason });
+            if (unclaimed && result.reason === 'capacity' && hours === undefined) throw new SubscriptionBusy();
             throw new EngineLinkRefused(result.reason);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');

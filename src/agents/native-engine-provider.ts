@@ -195,7 +195,7 @@ const engineStep: StreamFunction = (model, context, options) => {
   turn.beginStep?.();
   const stop = new AbortController();
   const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
-  return slackHarnessStream(model, signal, async (append, record) => {
+  return slackHarnessStream(model, signal, async (append, record, unspent) => {
     try {
       return await turn.harness.step(context.messages, signal, append);
     } finally {
@@ -211,7 +211,7 @@ const engineStep: StreamFunction = (model, context, options) => {
         }
         stop.abort();
       }
-      const report = turn.takeReport();
+      const report = turn.takeReport(unspent);
       if (report?.refusal?.v === 1 && report.refusal.kind === 'plan_limit') {
         if (!turn.onPlanLimit) throw new SubscriptionPlanLimit();
         await turn.onPlanLimit();

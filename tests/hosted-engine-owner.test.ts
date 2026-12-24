@@ -8,6 +8,7 @@ import { MemoryImage } from 'image-in-browser/lib/src/image/image.js';
 import { makeTextPdf } from './helpers/pdf.ts';
 import { privatePreview } from './fixtures/engine-media.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { CHICKPEA_SUBMISSION_DURABILITY } from '../src/agents/submission-durability.ts';
 import { slackTurnSubmissionId } from '../src/agents/turn-input.ts';
 import { engineRuntimeModel } from '../src/agents/engine-route.ts';
 import { engineAuthorityRequest, prepareHostedFreeze } from '../src/config/engine-authority.ts';
@@ -16,6 +17,8 @@ import { verifySource } from '../src/config/engine-transport-keys.ts';
 import { outOfUsageOf, configurePlatformFunding, resetPlatformFundingForTests, type PlatformFundingPort } from '../src/config/platform-funding.ts';
 import { installationOwnershipOf } from '../src/config/installation-scope.ts';
 import { assignmentForPlan, routeAssignment } from '../src/config/model-routing.ts';
+import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
+import { admitSetupWake, processSlackAgentAsks, processSlackFrontDeskHandoff } from '../src/channels/slack.ts';
 import { admitSlackTurn } from '../src/channels/slack-admission.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { createGatewaySlackWebClient } from '../src/slack/gateway/web-client.ts';
@@ -69,11 +72,13 @@ function ports(t: TestContext) {
   return state;
 }
 
-type SlackCase = 'web' | { webUpload: { name: string; chunks: string[] } } | 'app_mention' | 'dm_message' | 'implicit_thread_reply';
+type SlackCase = 'web' | { webUpload: { name: string; chunks: string[] } } |
+  'app_mention' | 'dm_message' | 'implicit_thread_reply' | 'ask' | 'setup' | 'handoff' | 'oauth';
 async function staged(t: TestContext, installationId = 'fixture_a', linked = true, origin?: SlackCase,
   stored?: Partial<ReturnType<typeof turnJob>['turn']>, reuse?: Awaited<ReturnType<typeof hostedOwner>> & { step: number }, model = 'anthropic/claude-sonnet-4-6') {
-  const source = typeof origin === 'object' ? 'web' : origin;
-  const job = turnJob(reuse ? 'turn_' + reuse.step : 'same_job');
+  const source = typeof origin === 'object' ? 'web' : origin === 'handoff' || origin === 'oauth' ? 'dm_message'
+    : origin === 'ask' || origin === 'setup' ? 'implicit_thread_reply' : origin;
+  let job = turnJob(reuse ? 'turn_' + reuse.step : 'same_job');
   if (stored) {
     Object.assign(job.turn, stored);
     job.assignment.channelId = job.turn.channelId;
@@ -84,8 +89,10 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   const { config, turnJobs, identity } = stores;
   const owner = identity.resolveSlackIdentity(turn.workspaceId, 'U12345678')!;
   turn.userId = linked ? owner.user.slackUserId! : 'U87654321';
-  if (linked && source !== 'web') turn.actorMembershipId = owner.membership.id;
+  if (linked && !source) turn.actorMembershipId = owner.membership.id;
   if (!reuse || reuse.step === 1) config.createAgent({ id: assignment.agentId, name: 'Reader', instructions: 'Read.', enabled: true,
+    ...(origin === 'ask' && { slackPresence: { requestedHandle: 'reader', normalizedHandle: 'reader', desiredState: 'active',
+      health: 'healthy', userGroupId: 'SREADER', avatar: { kind: 'generated', revision: 1, seed: 'reader' } } }),
     creatorMembershipId: owner.membership.id, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] });
   const agent = config.getAgent(assignment.agentId);
   const app = localGatewayAppStores(stores);
@@ -107,13 +114,18 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
       turn.channelType = 'im';
       turn.contextMode = 'dm_history';
     }
-    if (source === 'implicit_thread_reply') {
+    if (source === 'implicit_thread_reply' || origin === 'handoff') {
+      const current = origin === 'handoff' ? config.getAgent(CHICKPEA_AGENT_ID) : origin === 'ask'
+        ? config.createAgent({ id: 'agent_asker', name: 'Asker', instructions: 'Ask.', enabled: true,
+          creatorMembershipId: owner.membership.id, lifecycle: 'active', model, skills: [], mcpServers: [], apiConnections: [], repositories: [] })
+        : agent;
       config.putAgentThreadRoute({ workspaceId: turn.workspaceId, channelId: turn.channelId, threadTs: turn.threadTs,
-        agentId: agent.id, agentGeneration: agent.configurationGeneration ?? agent.revision });
+        agentId: current.id, agentGeneration: current.configurationGeneration ?? current.revision });
     }
     const gateway = {
       workspaceId: turn.workspaceId,
-      async call(operation: string) {
+      async loadBinding() { return { ...installation, bindingId: installation.gatewayBindingId }; },
+      async call(operation: string, args: { channel?: string }) {
         if (operation === 'auth.test') return { user_id: 'UBOT', team_id: turn.workspaceId };
         if (operation === 'users.info') {
           const lookup = ++slack.lookups;
@@ -122,8 +134,8 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
         }
         if (operation === 'users.info') return { user: { id: turn.userId, name: 'Member', team_id: turn.workspaceId,
           deleted: slack.deleted, is_bot: false, is_app_user: false, is_restricted: false, is_ultra_restricted: false, is_stranger: false } };
-        if (operation === 'conversations.info') return { channel: { id: turn.channelId, name: 'orders', is_member: true, is_private: false, is_archived: false,
-          is_im: turn.channelType === 'im', user: turn.userId } };
+        if (operation === 'conversations.info') return { channel: { id: args.channel, name: 'orders', is_member: true, is_private: false, is_archived: false,
+          is_im: args.channel === turn.channelId && turn.channelType === 'im', user: turn.userId } };
         if (operation === 'conversations.members') return { members: ['UBOT', turn.userId] };
         if (operation === 'users.conversations') return { channels: [{ id: 'C_TEST' }] };
         if (operation === 'chat.postMessage') return { ts: '1800000000.000999', channel: turn.channelId };
@@ -150,19 +162,34 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
       }));
       t.mock.method(GatewayDeploymentClient.prototype, 'call', gateway.call.bind(gateway));
     }
-    const admitted = await admitSlackTurn({ turn, eventId: turn.eventId, files: undefined, installation, stores: app,
-      ...(conversation && { webAgentId: agent.id, web: { conversation, send: { text: turn.text, clientMessageId: 'question', fileId: turn.attachments![0]!.fileId } } }),
-      credentials: { connectionRevision: null } as never, botUserId: 'UBOT', siblingBotUserIds: [], appBots: [],
-      threadRoute: (channel, ts) => app.config.getAgentThreadRoute(turn.workspaceId, channel, ts), platformEnv: env,
-      ui: undefined, ask: undefined, admitCoAddressedTurns: async () => {},
-      execution: { botUserId: 'UBOT', stores: app, transport: createGatewaySlackTransport(gateway),
-        client: createGatewaySlackWebClient(gateway), enqueueTurn: async queued => {
-          Object.assign(job, queued);
-          ({ turn, assignment } = job);
-          return { ok: true, value: null };
-        } },
-    });
-    assert.equal(admitted.kind, 'admitted');
+    const enqueueTurn = async (queued: typeof job) => {
+      job = queued;
+      ({ turn, assignment } = job);
+      return { ok: true as const, value: null };
+    };
+    const provided = { stores: app, gatewayClient: gateway, enqueueTurn };
+    if (origin === 'handoff') {
+      await processSlackFrontDeskHandoff({ turn, fromAgentId: CHICKPEA_AGENT_ID, agentId: agent.id, agentName: agent.name }, env, provided);
+      assert.equal(turn.frontDesk?.via, 'handoff');
+    } else if (origin === 'setup') {
+      const { workspaceId, channelId, threadTs, userId } = turn;
+      assert.equal(await admitSetupWake({ workspaceId, channelId, threadTs, setupOperationId: 'fixture',
+        wake: { agentId: agent.id, slackUserId: userId, note: 'Order?' }, notice: 'Setup completed.' }, env, provided), 'queued');
+    } else if (origin === 'ask') {
+      await processSlackAgentAsks({ turn: { ...turn, messageTs: turn.threadTs }, fromAgentId: 'agent_asker', fromThreadOwner: true,
+        deliveries: [{ text: '@reader Order?', messageTs: turn.messageTs }] }, env, provided);
+      assert.equal(turn.agentAsk?.fromAgentId, 'agent_asker');
+    } else {
+      const admitted = await admitSlackTurn({ turn, eventId: turn.eventId, files: undefined, installation, stores: app,
+        ...(conversation && { webAgentId: agent.id, web: { conversation, send: { text: turn.text, clientMessageId: 'question', fileId: turn.attachments![0]!.fileId } } }),
+        credentials: { connectionRevision: null } as never, botUserId: 'UBOT', siblingBotUserIds: [], appBots: [],
+        threadRoute: (channel, ts) => app.config.getAgentThreadRoute(turn.workspaceId, channel, ts), platformEnv: env,
+        ui: undefined, ask: undefined, admitCoAddressedTurns: async () => {},
+        execution: { botUserId: 'UBOT', stores: app, transport: createGatewaySlackTransport(gateway),
+          client: createGatewaySlackWebClient(gateway), enqueueTurn },
+      });
+      assert.equal(admitted.kind, 'admitted');
+    }
     assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
   } else if ('binding' in state) {
     assignment.modelRoute = { ...frozenSubscription(turn.workspaceId, 'claude-code'), connection: state.binding,
@@ -172,6 +199,13 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
     assert.equal(assignment.modelRoute?.payer, 'workspace-subscription');
   }
   if (!source || turnJobs.runnerView(job.id).status === 'missing') turnJobs.enqueue(job);
+  if (origin === 'oauth') {
+    assert.ok(turnJobs.resumeAfterOAuth(job.id, 'fixture'));
+    turnJobs.markDelivered(job.id);
+    job = turnJobs.runnerView(oauthResumeTurnJobId('fixture')).job!;
+    ({ turn, assignment } = job);
+    assert.equal(turn.eventId, oauthResumeTurnJobId('fixture'));
+  }
   assert.ok(turnJobs.assignRunner(job.id));
   turnJobs.confirmRunner(job.id);
   const persist = async (candidate: ReturnType<typeof compileRuntimePlanV2>) =>
@@ -218,19 +252,24 @@ for (const earlierPicture of [false, true]) {
     }));
 }
 
+function recordFees(submissionId: string) {
+  const fees: string[] = [];
+  configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+    admit: async () => assert.fail(), charge: async () => { fees.push('model'); },
+    async postFee(post) {
+      assert.equal(post.runId, submissionId);
+      fees.push(post.tier);
+      return post.tier === 'chat' ? { kind: 'not_applicable' } : { kind: 'posted' };
+    } });
+  return fees;
+}
+
 for (const provider of ['Claude', 'ChatGPT'] as const) {
   test(provider + ' web chat uses the hosted runner, keeps history and charges one task without a model debit', t =>
     withCloudflareUserAgent(async () => {
       linkedPorts(t);
       const f = provider === 'ChatGPT' ? await chatgpt(t, undefined, 'web') : await staged(t, 'fixture_a', true, 'web');
-      const fees: string[] = [];
-      configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
-        admit: async () => assert.fail(), charge: async () => { fees.push('model'); },
-        async postFee(post) {
-          assert.equal(post.runId, f.request.submissionId);
-          fees.push(post.tier);
-          return post.tier === 'chat' ? { kind: 'not_applicable' } : { kind: 'posted' };
-        } });
+      const fees = recordFees(f.request.submissionId);
       const before = f.slack.lookups;
       const { r } = await slackReply(t, f, undefined, 'Number 43');
       assert.deepEqual([before, f.slack.lookups - before, r.phases.filter(p => p === 'permit').length], [3, 3, 3]);
@@ -619,18 +658,19 @@ test('only a live runner job without early records or extra capabilities gets a 
   await f.denied();
 }));
 
-test('a sign-in continuation job id cannot authorize an ordinary-looking Slack event', t => withCloudflareUserAgent(async () => {
-  ports(t);
-  const f = await staged(t);
-  const view = f.stores.turnJobs.runnerView(f.job.id);
-  const turnJobId = 'oauthresume:fixture';
-  const submissionId = await slackTurnSubmissionId(f.request.instanceId, turnJobId);
-  view.job!.dispatchEnvelope!.idempotencyKey = turnJobId;
-  t.mock.method(f.stores.turnJobs, 'runnerView', () => view);
-  t.mock.method(f.stores.turnJobs, 'matchFlueObservation', () => ({ turnJobId }));
-  const decision = await authorizeEngineSource(f.stores, f.env, { ...f.request, turnJobId, submissionId }, true);
-  assert.ok(decision === 'not_staged');
-}));
+test('a member’s handoff stays with its installation and loses access when the target is disabled', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const a = await staged(t, 'fixture_a', false, 'handoff'), b = await staged(t, 'fixture_b', false, 'handoff');
+    assert.equal(a.stores.identity.getMembership(a.request.actorMembershipId!)?.role, 'member');
+    assert.equal(a.job.id, b.job.id);
+    assert.equal(verifySource(b.env, await a.permit()), false);
+    assert.equal(typeof await authorizeEngineSource(a.stores, a.env, b.request, true), 'string');
+    assert.equal(typeof await authorizeEngineSource(a.stores, b.env, a.request, true), 'string');
+    a.db.run('UPDATE config_agents SET enabled = 0 WHERE id = ?', a.request.agentId);
+    assert.equal(await a.issue(), 'agent_changed');
+    await b.permit();
+  }));
 
 test('the default resolver without a Slack requester never authorizes a hosted assignment', t => withCloudflareUserAgent(async () => {
   ports(t);
@@ -726,8 +766,7 @@ test('only a person on the stored Slack surface can authorize, independent of in
     await f.permit();
   }
   const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
-  for (const patch of [{ agentAsk: {} }, { setupWake: {} }, { eventId: 'oauthresume:fixture' }, { userId: 'other' },
-    { frontDesk: { via: 'handoff' } }, { channelId: mintWebConversationId() }]) {
+  for (const patch of [{ userId: 'other' }, { userId: '' }, { channelId: mintWebConversationId() }]) {
     job.turn = { ...original, ...patch } as typeof original;
     await f.denied();
   }
@@ -853,6 +892,14 @@ test('hosted cleanup needs a matching stored dispatch and an explicit Stop', t =
   }
   await releaseStoredAdmission(own, jobs, a.job.id, true);
   assert.deepEqual(calls, ['release']);
+  const resumed = await staged(t, 'fixture_c', true, 'oauth');
+  const { turn, assignment, id } = resumed.job;
+  await resumed.permit();
+  resumed.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(turn, assignment), source: 'typed',
+    stopperUserId: turn.userId, cutoffTs: '1800000000.000002' });
+  assert.equal(await resumed.issue(), 'stopped');
+  await releaseStoredAdmission(counting(resumed.env), resumed.stores.turnJobs, id, true);
+  assert.deepEqual(calls, ['release', 'release']);
 }));
 
 for (const first of ['completed', 'failed', 'evicted'] as const) {
@@ -1552,11 +1599,10 @@ test('the ledger behind the funding port has identical fee rows and no model deb
     const { modelAccess, context } = await runKeyTurn(b);
     assert.equal(state.enrollment, before);
     assert.deepEqual(attempts, ['fixture_a/chat', 'fixture_a/task', 'fixture_b/chat', 'fixture_b/task']);
-    // Each attempt repeats chat once under the same fee identity. Only the
-    // original reaches a qualifying tool. The host deduplicates the retry.
+    // The retired engine refuses the replay before it can post a chat fee.
     assert.equal(await r.run(), 'error');
     await modelAccess({ type: 'agent', operationKind: 'prompt', operationId: 'retry' }, context, async () => {});
-    assert.deepEqual(attempts.slice(4), ['fixture_a/chat', 'fixture_b/chat']);
+    assert.deepEqual(attempts.slice(4), ['fixture_b/chat']);
     assert.deepEqual(ledger.prepare('SELECT * FROM fees ORDER BY installation, tier').all().map(r => ({ ...r })),
       [a, b].flatMap(f => ['chat', 'task'].map(tier => ({ installation: f.plan.installation!.installationId,
         run: f.request.submissionId, tier, agent: f.plan.agentId }))));
@@ -1757,25 +1803,56 @@ for (const source of ['app_mention', 'dm_message', 'implicit_thread_reply'] as c
   }));
 }
 
-for (const origin of ['ask', 'setup', 'handoff', 'oauth', 'web'] as const) {
-  test('a held subscription cannot answer a ' + origin + ' continuation', t => withCloudflareUserAgent(async () => {
-    linkedPorts(t);
-    const f = await staged(t, 'fixture_a', true, 'dm_message');
-    const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
-    const { turn } = f.job;
-    if (origin === 'ask') Object.assign(turn, { agentAsk: {} });
-    if (origin === 'setup') Object.assign(turn, { setupWake: { notice: 'Setup completed.' } });
-    if (origin === 'handoff') Object.assign(turn, { frontDesk: { via: 'handoff' } });
-    if (origin === 'oauth') turn.eventId = 'oauthresume:fixture';
-    if (origin === 'web') turn.channelId = f.job.assignment.channelId = mintWebConversationId();
-    const { r, posts } = await slackReply(t, f);
-    assert.equal(r.phases.length, 0);
-    assert.equal(r.commands.length, 0);
-    const { AGENT_FAILURE_TEXT, WEB_CHAT_AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
-    const text = origin === 'web' ? WEB_CHAT_AGENT_FAILURE_TEXT : AGENT_FAILURE_TEXT;
-    assert.ok(posts.includes(origin === 'setup' ? 'Setup completed.\n\n' + text : text));
-  }));
+for (const provider of ['Claude', 'ChatGPT'] as const) {
+  for (const origin of ['ask', 'setup', 'handoff', 'oauth'] as const) {
+    test('hosted ' + provider + ' answers a Slack continuation for the original member (' + origin + ')', t =>
+      withCloudflareUserAgent(async () => {
+        if (provider === 'Claude') linkedPorts(t);
+        const f = provider === 'ChatGPT' ? await chatgpt(t, undefined, origin) : await staged(t, 'fixture_a', true, origin);
+        const { turn } = f.job;
+        const member = f.stores.identity.resolveSlackIdentity(turn.workspaceId, 'U12345678')!.membership;
+        assert.equal(turn.actorMembershipId, member.id);
+        assert.equal(f.plan.actorMembershipId, member.id);
+        assert.equal(f.plan.modelRoute?.harness, provider === 'Claude' ? 'claude-code' : 'codex');
+        const fees = recordFees(f.request.submissionId);
+        const { r, posts } = await slackReply(t, f);
+        assert.match(posts, /Order 43: shipped/);
+        assert.deepEqual(r.sends, [true, true]);
+        assert.deepEqual(r.records, ['customer', 'customer']);
+        assert.deepEqual(fees, ['chat', 'task']);
+        f.db.run("UPDATE identity_memberships SET status = 'removed'");
+        assert.equal(await f.issue(), 'member_inactive');
+      }));
+  }
 }
+
+test('hosted web chat can resume setup and sign-in but cannot ask or hand off to another Agent', t =>
+  withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t, 'fixture_a', true, 'web');
+    const { assignment, turn } = f.job;
+    for (const patch of [{ setupWake: { setupOperationId: 'fixture', notice: 'Done.' } }, { eventId: oauthResumeTurnJobId('fixture') }]) {
+      const routed = await routeAssignment(assignment, f.app.config, f.env, { ...turn, ...patch });
+      assert.equal(routed.modelRoute?.payer, 'workspace-subscription');
+    }
+    for (const patch of [{ agentAsk: { fromAgentId: 'agent_asker', fromAgentName: 'Asker', originMessageTs: turn.threadTs } },
+      { frontDesk: { via: 'handoff' as const, fromAgentId: CHICKPEA_AGENT_ID } }]) {
+      const routed = await routeAssignment(assignment, f.app.config, f.env, { ...turn, ...patch });
+      assert.equal(routed.modelUnavailable, true);
+    }
+  }));
+
+test('a held Slack subscription cannot answer in a different web conversation', t => withCloudflareUserAgent(async () => {
+  linkedPorts(t);
+  const f = await staged(t, 'fixture_a', true, 'dm_message');
+  const { mintWebConversationId } = await import('../src/slack/web-conversation-id.ts');
+  f.job.turn.channelId = f.job.assignment.channelId = mintWebConversationId();
+  const { r, posts } = await slackReply(t, f);
+  assert.equal(r.phases.length, 0);
+  assert.equal(r.commands.length, 0);
+  const { WEB_CHAT_AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
+  assert.ok(posts.includes(WEB_CHAT_AGENT_FAILURE_TEXT));
+}));
 
 test('released peers refuse the unchanged stored subscription plan without a plain retry', t =>
   withCloudflareUserAgent(async () => {
@@ -2141,14 +2218,118 @@ for (const provider of ['Claude', 'ChatGPT'] as const) for (const source of ['ap
   }));
 }
 
-for (const reason of ['capacity', 'busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const) {
+function occupied(r: ReturnType<typeof linkedRunner>, until: number) {
+  r.seats.value = new Map([
+    [engineSandboxId('first', 'fixture_a'), until],
+    [engineSandboxId('second', 'fixture_a'), Date.now() + 120_000],
+  ]);
+}
+
+for (const provider of ['Claude', 'ChatGPT'] as const) for (const outcome of ['free', 'timeout', 'web'] as const) {
+  test(provider + ' third subscription request waits for a session: ' + outcome, t => withCloudflareUserAgent(async () => {
+    const source = outcome === 'web' ? 'web' : 'app_mention';
+    if (provider === 'Claude') linkedPorts(t);
+    const f = provider === 'Claude' ? await staged(t, 'fixture_a', true, source) : await chatgpt(t, undefined, source);
+    const fees: string[] = [];
+    configurePlatformFunding({ ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(), charge: async () => assert.fail(),
+      postFee: async ({ tier }) => { fees.push(tier); return { kind: 'posted' }; } });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const claims: { job: string; proof: string; at: number }[] = [];
+    const { posts, r } = await slackReply(t, { ...f, arrange(runner) {
+      occupied(runner, Date.now() + (outcome === 'free' ? 15_000 : 120_000));
+      const send = runner.links.engineLink.bind(runner.links);
+      runner.links.engineLink = async (call, max) => {
+        if (call.op === 'claim') {
+          claims.push({ job: call.request.job.submissionId, proof: call.source!.proof, at: call.source!.authorizedAt });
+          assert.deepEqual(fees, []);
+        }
+        const result = await send(call, max);
+        if (!result.ok && result.reason === 'capacity') {
+          setImmediate(() => t.mock.timers.tick(claims.length === 1 ? 16_000 : 74_000));
+        }
+        return result;
+      };
+    } });
+    assert.equal(claims.length, 2);
+    assert.equal(claims[0]!.job, claims[1]!.job);
+    assert.notEqual(claims[0]!.proof, claims[1]!.proof);
+    assert.ok(claims[1]!.at - claims[0]!.at >= 16_000);
+    if (outcome === 'free') {
+      assert.match(posts, /Order 43: shipped/);
+      assert.deepEqual(fees, ['chat', 'task']);
+      assert.equal(r.container.calls.started.length, 1);
+    } else {
+      assert.equal(source === 'web' ? firstWebReply(f) : posts,
+        "This workspace's subscription is busy with other requests, so I couldn't start on this one. Send it again in a minute.");
+      assert.deepEqual([fees, r.records, r.sends, r.container.calls.started], [[], [], [], []]);
+      assert.deepEqual(r.commands, ['claim', 'claim']);
+    }
+  }));
+}
+
+for (const end of ['abort', 'Stop', 'member', 'route', 'settled', 'deadline'] as const) {
+  test('subscription wait ends before another claim on ' + end, t => withCloudflareUserAgent(async () => {
+    linkedPorts(t);
+    const f = await staged(t);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    if (end === 'deadline') f.db.run('UPDATE turn_jobs SET dispatch_started_at = ? WHERE id = ?',
+      Date.now() - CHICKPEA_SUBMISSION_DURABILITY.timeoutMs + 17_000, f.job.id);
+    const r = linkedRunner(t, f);
+    occupied(r, Date.now() + 60_000);
+    const stop = new AbortController();
+    const waiting = Promise.withResolvers<void>();
+    const send = r.links.engineLink.bind(r.links);
+    r.links.engineLink = async (call, max) => {
+      const result = await send(call, max);
+      if (!result.ok && result.reason === 'capacity') setImmediate(waiting.resolve);
+      return result;
+    };
+    const pending = end === 'abort' ? r.run(undefined, '', stop.signal) : r.run();
+    await waiting.promise;
+    r.seats.value = undefined;
+    const late = Promise.withResolvers<void>();
+    if (end === 'abort') stop.abort();
+    else if (end === 'deadline') {
+      const check = r.rpc.engineAuthority.bind(r.rpc);
+      r.rpc.engineAuthority = async (request, scoped) => {
+        const reply = await check(request, scoped);
+        if (request.hosted?.phase === 'permit') {
+          setImmediate(() => t.mock.timers.tick(1_000));
+          await late.promise;
+        }
+        return reply;
+      };
+      t.mock.timers.tick(1_000);
+    } else {
+      if (end === 'member') f.db.run("UPDATE identity_memberships SET status = 'removed'");
+      if (end === 'route') f.db.run("DELETE FROM app_settings WHERE key = 'provider.anthropic.connection'");
+      if (end === 'Stop') f.stores.turnJobs.steer({ kind: 'stop', threadKey: turnStopThreadKey(f.job.turn, f.job.assignment),
+        source: 'typed', stopperUserId: f.job.turn.userId, cutoffTs: '1800000000.000002' });
+      if (end === 'settled') {
+        f.stores.turnJobs.recordFlueReceipt(f.job.id, { submissionId: f.request.submissionId, acceptedAt: new Date().toISOString(), uid: 'inst_' + 'A'.repeat(26) });
+        f.stores.turnJobs.recordFlueSettlement(f.job.id, { outcome: 'failed', failureKind: 'agent', settledAt: Date.now() });
+      }
+      t.mock.timers.tick(5_000);
+    }
+    assert.equal(await pending, end === 'abort' || end === 'Stop' ? 'aborted' : 'error');
+    if (end === 'deadline') assert.match(r.errorMessage!, /subscription_busy/);
+    late.resolve();
+    t.mock.timers.tick(100_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(r.commands, ['claim']);
+    assert.deepEqual([r.records, r.sends, r.container.calls.started], [[], [], []]);
+  }));
+}
+
+for (const reason of ['busy', 'no_grant', 'expired', 'lost', 'unavailable', 'launch_limit'] as const) {
   test('monthly hours leave the Slack reply unchanged for ' + reason, t => withCloudflareUserAgent(async () => {
     linkedPorts(t);
     const f = await staged(t, 'fixture_a', true, 'app_mention');
     const { posts } = await slackReply(t, { ...f, arrange(runner) {
       const link = runner.links.engineLink.bind(runner.links);
       runner.links.engineLink = async (call, max) => call.op === 'claim'
-        ? { ok: false, reason, ...(reason === 'capacity' ? {} : { monthlyHours: 150 }) } : link(call, max);
+        ? { ok: false, reason, monthlyHours: 150 } : link(call, max);
     } });
     const { AGENT_FAILURE_TEXT } = await import('../src/slack/web-client-presenter.ts');
     assert.equal(posts, AGENT_FAILURE_TEXT);

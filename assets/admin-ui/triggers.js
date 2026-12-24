@@ -19,6 +19,8 @@
   // `logo` is its mark where Connections calls it something else. `first` is how its first message can be had at once,
   // and `real` that it looks like any other event, so the Agent starts on it.
   // `reads`: it sends only IDs, so the Agent reads the rest through this connection, and a made-up id shows nothing.
+  // `password`: it signs nothing, and sends what Chickpea made as it is. `carries` is that as the app takes it, and
+  // `payload` the body to paste there, where it sends what its owner writes.
   // `unnamed`: no more of its events can be had by name. PostHog's hold spaces and signs, and are chosen there. Of
   // Attio's, only what is created can be told from a copy.
   var ISSUE = { id: 2400000001, number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
@@ -73,6 +75,16 @@
       relationships: { profile: { data: { type: "profile", id: "profile-sample" } } } } } }], meta: { klaviyo_webhook_id: "webhook-sample", klaviyo_account_id: "abc123", timestamp: "2026-10-02T18:45:25+00:00" } };
   }
   var PROFILE = "payload.data.relationships.profile.data.id";
+  // Only names that Datadog fills in the body it suggests itself, or that hold no quotes: a broken body is no event.
+  var DATADOG_BODY = { id: "$ID", transition: "$ALERT_TRANSITION", title: "$EVENT_TITLE", text: "$EVENT_MSG", priority: "$ALERT_PRIORITY", scope: "$ALERT_SCOPE", host: "$HOSTNAME", monitor_id: "$ALERT_ID", link: "$LINK", at: "$DATE_POSIX" };
+  function datadog(transition, more) {
+    return Object.assign({ id: "1234567", transition: transition, title: "[" + transition + "] Checkout is slow", text: "p95 latency of checkout was over 2 seconds during the last 5 minutes.", priority: "P2", scope: "service:checkout,env:production", host: "web-1",
+      monitor_id: "4321", link: "https://app.datadoghq.com/event/jump_to?event_id=1234567", at: "1790000000" }, more);
+  }
+  var MONITOR_FIELDS = [["the priority", "priority"], ["the title", "title"], ["the scope", "scope"]];
+  function salesforce(type, more) {
+    return Object.assign({ type: type, id: "006000000000001", name: "Acme renewal", owner: "Sam", link: "https://example.my.salesforce.com/006000000000001", event_id: "interview-sample" }, more);
+  }
   var SENDERS = {
     github: {
       label: "GitHub", issued: true, first: "", nameHeader: "X-GitHub-Event", types: "issues.opened, pull_request.*",
@@ -333,6 +345,61 @@
         { id: "spam", says: "someone marks an email as spam", gives: "says which email it was", name: "Spam reports", one: "report", many: "reports", tick: "event:klaviyo.marked_email_as_spam", types: ["event:klaviyo.marked_email_as_spam"], groupBy: PROFILE,
           fields: [], task: "Say which email was marked as spam.",
           sample: { title: "\u201cSpring offer\u201d", event: klaviyo("marked_email_as_spam", { Subject: "Spring offer", "Campaign Name": "Spring 2026" }) } }
+      ]
+    },
+    datadog: {
+      label: "Datadog", issued: true, password: true, types: "monitor.warn, monitor.re_triggered", first: " To have one now, press Test Notifications in that monitor.", real: true,
+      docs: "https://docs.datadoghq.com/integrations/webhooks/", sent: "", payload: JSON.stringify(DATADOG_BODY),
+      carries: function (secret) { return JSON.stringify({ "X-Chickpea-Secret": secret }); },
+      steps: function () {
+        return [["In Datadog, open <b>Integrations</b>, then <b>Webhooks</b>, and add a new one. Give it a name no other has there, such as <b>chickpea-alerts</b>."], ["Paste this as the <b>URL</b>.", "address"], ["Paste this as the <b>Payload</b>, in place of what is there.", "payload"],
+          ["Tick <b>Custom Headers</b>, paste this there, and save it.", "secret"], ["In the message of each monitor that should start this, write <b>@webhook-</b> and that name, such as <b>@webhook-chickpea-alerts</b>."]];
+      },
+      happens: [
+        { id: "went_off", repeats: true, about: "monitor", says: "a monitor goes off", gives: "says what's wrong and where to look first", name: "Monitors that went off", one: "alert", many: "alerts", tick: "", types: ["monitor.triggered"], groupBy: "monitor_id",
+          fields: MONITOR_FIELDS, task: "Say what's wrong, how bad it looks and where to look first.",
+          sample: { title: "Checkout is slow, P2", event: datadog("Triggered") } },
+        { id: "no_data", repeats: true, about: "monitor", says: "a monitor stops getting data", gives: "says what went quiet and why that may be", name: "Monitors with no data", one: "alert", many: "alerts", tick: "", types: ["monitor.no_data"], groupBy: "monitor_id",
+          fields: MONITOR_FIELDS, task: "Say what stopped sending data and what the likely reasons are.",
+          sample: { title: "Checkout is slow, with no data", event: datadog("No Data", { text: "No data for checkout during the last 10 minutes." }) } },
+        { id: "recovered", repeats: true, about: "monitor", says: "a monitor recovers", gives: "says what it was, in one line", name: "Monitors that recovered", one: "recovery", many: "recoveries", tick: "", types: ["monitor.recovered"], groupBy: "monitor_id",
+          fields: MONITOR_FIELDS, task: "Say what the problem was and that it's over, in one line.",
+          sample: { title: "Checkout is slow, now over", event: datadog("Recovered", { text: "p95 latency of checkout is back under 2 seconds." }) } }
+      ]
+    },
+    amplitude: {
+      label: "Amplitude", issued: true, password: true, unnamed: true, types: "",
+      docs: "https://amplitude.com/docs/data/destination-catalog/webhooks", sent: "",
+      steps: function () {
+        return [["In Amplitude, open <b>Data</b>, <b>Catalog</b>, then <b>Destinations</b>, and create a sync of the kind <b>Webhook</b>. It needs a Plus plan or higher."], ["Paste this as the <b>Webhook URL</b>.", "address"],
+          ["Add a header named <b>X-Chickpea-Secret</b>, with this as its value.", "secret"], ["Turn on <b>Send Events</b> and keep the default payload. Choose the events, set the status to <b>Enabled</b>, and save it."]];
+      },
+      happens: [
+        { id: "product_event", says: "a product event you choose there happens", gives: "says who did it and what stands out", name: "Product events", one: "event", many: "events", tick: "", types: [], groupBy: "",
+          fields: [["the event", "event_type"], ["the person's ID", "user_id"]], task: "Say who did it and what stands out, in one line.",
+          sample: { title: "somebody starting a team plan", event: { uuid: "event-sample", event_type: "Subscription Started", event_time: "2026-10-02 18:45:22.169000", user_id: "1001", event_properties: { plan: "team", seats: 12 }, user_properties: { company: "Acme" }, country: "Canada", platform: "Web" } } }
+      ]
+    },
+    salesforce: {
+      label: "Salesforce", issued: true, password: true, types: "contact.created, order.*",
+      docs: "https://trailhead.salesforce.com/content/learn/projects/quick-start-create-http-callouts-with-flow-builder", sent: "",
+      steps: function (tick) {
+        return [["In Salesforce <b>Setup</b>, open <b>Named Credentials</b>. Make an <b>External Credential</b> with the protocol <b>Custom</b>, and give it a principal."], ["Add a custom header to it named <b>X-Chickpea-Secret</b>, with this as its value.", "secret"],
+          ["Make a <b>Named Credential</b> that uses it, with this as its URL. Turn <b>Generate Authorization Header</b> off.", "origin"], ["In a permission set, give that principal to everyone whose work should start this."],
+          ["In <b>Flow Builder</b>, make a record-triggered flow for " + (tick || "what should start this") + ", with an asynchronous path. There, choose <b>Create HTTP Callout</b>, the method <b>POST</b>, and this as its path.", "path"],
+          ["Paste this as its sample request. For its response, enter the example <b>{&quot;status&quot;:&quot;queued&quot;}</b> and don't connect yet.", "payload"],
+          ["Fill in each field from the record. Set <b>type</b> just as it is in the sample, and <b>event_id</b> to <b>{!$Flow.InterviewGuid}</b>. Then activate the flow."]];
+      },
+      happens: [
+        { id: "won", says: "an opportunity is won", gives: "tells the team, with what they need to start", name: "Won opportunities", one: "opportunity", many: "opportunities", tick: "opportunities whose stage becomes <b>Closed Won</b>", types: ["opportunity.won"], groupBy: "id",
+          fields: [["the amount", "amount"], ["the owner", "owner"], ["the name", "name"]], task: "Tell the team who we won and what it's worth, in two lines.",
+          sample: { title: "Acme renewal, 42,000", event: salesforce("opportunity.won", { amount: 42000, stage: "Closed Won" }) } },
+        { id: "lead", says: "a lead comes in", gives: "says who they are and who should answer", name: "New leads", one: "lead", many: "leads", tick: "new <b>leads</b>", types: ["lead.created"], groupBy: "id",
+          fields: [["the company", "company"], ["the source", "source"], ["the owner", "owner"]], task: "Say who the lead is, what they want and who should answer.",
+          sample: { title: "Alex from Acme, from the website", event: salesforce("lead.created", { id: "00Q000000000001", name: "Alex Kim", link: "https://example.my.salesforce.com/00Q000000000001", company: "Acme", title: "Head of Operations", source: "Web" }) } },
+        { id: "case_escalated", says: "a case is escalated", gives: "sums it up and says what's holding it up", name: "Escalated cases", one: "case", many: "cases", tick: "cases that become <b>Escalated</b>", types: ["case.escalated"], groupBy: "id",
+          fields: [["the priority", "priority"], ["the subject", "name"], ["the owner", "owner"]], task: "Sum up the case and say what's holding it up.",
+          sample: { title: "\u201cCan't sign in since Monday\u201d", event: salesforce("case.escalated", { id: "500000000000001", name: "Can't sign in since Monday", link: "https://example.my.salesforce.com/500000000000001", priority: "High", status: "Escalated", account: "Acme", description: "The whole team is locked out." }) } }
       ]
     },
     standard_webhooks: {
@@ -1233,8 +1300,12 @@
     }
 
     function secretHtml(setup) {
-      var issued = SENDERS[setup.trigger.sender].issued;
-      if (setup.secret) return copyRowHtml("trigger-issued", "Signing secret", setup.secret) + '<p class="hint">Copy it now. It isn\'t shown again.</p>';
+      var sender = SENDERS[setup.trigger.sender];
+      var issued = sender.issued;
+      if (setup.secret) {
+        return copyRowHtml("trigger-issued", sender.password ? "Password" : "Signing secret", sender.carries ? sender.carries(setup.secret) : setup.secret) + '<p class="hint">Copy it now. It isn\'t shown again.' +
+          (sender.password ? " " + sender.label + " can't sign what it sends, so whoever has this can start " + esc(agentName()) + " too." : "") + "</p>";
+      }
       if (issued) {
         return '<p class="hint">' + (setup.trigger.needs === "secret" ? "This trigger has no secret yet." : "It was shown once. If you lost it, make a new one. The old one stops working at once.") + "</p><div>" +
           button("trigger-secret-save", "Make a new secret", { id: "trigger-secret-save", busy: "secret", busyLabel: "Making\u2026" }) + "</div>";
@@ -1243,6 +1314,25 @@
       return '<div class="trigger-copy"><input class="input mono" type="password" autocomplete="off" spellcheck="false" id="trigger-secret" aria-label="Signing secret" placeholder="' + (saved ? "" : "Paste it here") + '" data-action="trigger-secret" value="' + esc(setup.pasted) + '"' + off() + ">" +
         button("trigger-secret-save", saved ? "Replace" : "Save", { id: "trigger-secret-save", small: false, busy: "secret", busyLabel: "Saving\u2026" }) + "</div>" +
         (setup.saved ? '<p class="hint">Saved.</p>' : saved ? '<p class="hint">One is saved. A new one replaces it at once.</p>' : "");
+    }
+
+    // What a step gives to copy. An app that joins a path to an address of its own takes the two apart.
+    function stepHtml(setup, what) {
+      var trigger = setup.trigger;
+      var at = trigger.address ? trigger.address.indexOf("/", trigger.address.indexOf("//") + 2) : 0;
+      if (what === "address") return copyRowHtml("trigger-address", "Address", trigger.address);
+      if (what === "origin") return copyRowHtml("trigger-origin", "URL", (trigger.address || "").slice(0, at));
+      if (what === "path") return copyRowHtml("trigger-path", "Path", (trigger.address || "").slice(at));
+      if (what === "payload") return copyRowHtml("trigger-payload", "Payload", payloadOf(trigger));
+      return what === "secret" ? secretHtml(setup) : "";
+    }
+
+    // An example of what the trigger takes, so that what is made from it there starts it.
+    function payloadOf(trigger) {
+      var sender = SENDERS[trigger.sender];
+      var types = trigger.filter.types;
+      var named = types.find(function (type) { return !/\*$/.test(type); }) || types.length && types[0].replace(/\*$/, "created");
+      return sender.payload || JSON.stringify(Object.assign({}, happeningOf(trigger.sender, trigger.filter).sample.event, named ? { type: named } : {}));
     }
 
     // The page where the app keeps its webhooks, so that nobody has to look for it.
@@ -1271,8 +1361,7 @@
         : "Waiting for " + app + "'s first message\u2026" + (sender.first === undefined ? " It comes the first time something happens there."
           : sender.first + (sender.real ? " " + capital(agentName()) + " can't tell it from a real one, and may post about it in #" + (trigger.channel && trigger.channel.name || "its Channel") + "." : ""));
       return questionHtml("Connect " + esc(app)) + '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
-        return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) +
-          (step[1] === "address" ? copyRowHtml("trigger-address", "Address", trigger.address) : step[1] === "secret" ? secretHtml(setup) : "") + "</li>";
+        return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) + stepHtml(setup, step[1]) + "</li>";
       }).join("") + "</ol>" + errorHtml(setup.error) +
         '<p class="trigger-hello' + (trigger.connected ? " on" : waits || setup.stopped ? " off" : "") + '" role="status">' + esc(hello) + "</p>" +
         footHtml('<a class="hint-link" href="' + sender.docs + '" target="_blank" rel="noopener noreferrer">' + (trigger.sender === "standard_webhooks" ? "Standard Webhooks" : sender.label + " help") + "</a>",

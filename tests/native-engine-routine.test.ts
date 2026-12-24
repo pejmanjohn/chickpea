@@ -199,7 +199,11 @@ for (const scenario of cases) {
             if ('source' in call) assert.ok(verifySource(env, call.source));
             if (call.op === 'claim') {
               assert.equal(admitted.at(-1), call.turn.flueSubmissionId);
-              if (busy) return { ok: false, reason: 'capacity' };
+              if (busy) {
+                if (events.filter(e => e === 'claim').length === 1) t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+                setImmediate(() => t.mock.timers.tick(45_000));
+                return { ok: false, reason: 'capacity' };
+              }
               if (mode === 'monthly') return { ok: false, reason: 'capacity', monthlyHours: 150 };
             }
           }
@@ -687,7 +691,8 @@ for (const scenario of cases) {
         assert.deepEqual([...fees], failed || mode === 'no op' ? [] : [[admitted[0], 'task']]);
         assert.ok(!events.includes('charge'));
         if (busy) {
-          assert.match(JSON.stringify(posts()), /Both subscription sessions were busy, so this run was skipped\./);
+          assert.equal(events.filter(e => e === 'claim').length, 2);
+          assert.match(JSON.stringify(posts()), /The workspace's subscription was busy, so this run was skipped\./);
           assert.match(JSON.stringify(posts()), event ? /The trigger stays on/ : /The next run/);
           assert.deepEqual(await store.listUnreportedOperatorIncidents(), []);
           assert.equal(run().failureClass, 'capacity_limited');

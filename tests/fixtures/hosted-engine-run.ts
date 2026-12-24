@@ -182,7 +182,7 @@ export function linkedRunner(t: TestContext, f: {
   const envelope = serializeCurrentRequestEnvelope('Order?', false, 'U12345678', '1800000000.000001', { schemaVersion: 2 });
   const user = '<slack_message type="slack.message" turnJobId="' + turnJobId +
     '" slackUserId="U12345678" messageTs="1800000000.000001">\nOrder?\n' + envelope + '\n</slack_message>';
-  async function run(tool = async () => {}, prior = '') {
+  async function run(tool = async () => {}, prior = '', signal?: AbortSignal) {
     useAgentObjectStorageForTests(() => ({ env, storage: { sql } }));
     let result = '';
     // Flue wraps the submission, then the session prompt. Only the outer operation
@@ -206,7 +206,7 @@ export function linkedRunner(t: TestContext, f: {
         content: user.replace(turnJobId, 'previous').replace('messageTs=', 'requesterText="Earlier order" messageTs=') },
         fauxAssistantMessage(prior));
       const request = async () => {
-        const stream = () => provider.streamSimple(model, normalizeContext({ messages }), {}).result();
+        const stream = () => provider.streamSimple(model, normalizeContext({ messages }), signal ? { signal } : {}).result();
         let reply: Awaited<ReturnType<typeof stream>> | undefined;
         const send = async () => { reply = await stream(); };
         const step = { type: 'model', turnId: 'step' } as const;

@@ -5,7 +5,9 @@
  */
 import { dailyLimitOf, outOfUsageOf, type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 
-// Only this fixed message survives Flue's conversion of an engine failure to text.
+// These fixed markers survive Flue's conversion of an engine failure to text.
+export const SUBSCRIPTION_BUSY_MARKER = 'Slack worker failed (subscription_busy).';
+
 export class SubscriptionPlanLimit extends Error {
   static readonly marker = 'Slack worker failed (plan_limit).';
 }

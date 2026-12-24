@@ -4,13 +4,13 @@ import {
 } from '@earendil-works/pi-ai';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { markUnspentEngineRequest } from '../config/model-access.ts';
-import { EngineLinkRefused } from '../sandbox/native/engine-host.ts';
-import { monthlyHoursMarker, SubscriptionPlanLimit, WebAccessUnavailable } from '../slack/agent-failure.ts';
+import { EngineLinkRefused, SubscriptionBusy } from '../sandbox/native/engine-host.ts';
+import { monthlyHoursMarker, SUBSCRIPTION_BUSY_MARKER, SubscriptionPlanLimit, WebAccessUnavailable } from '../slack/agent-failure.ts';
 import { HistoryOverflow, type SlackHarnessStep } from './slack-harness.ts';
 
 type ModelIdentity = Pick<AssistantMessage, 'api' | 'provider'> & { id: string };
 type Report = { responseId: string; usage: Usage };
-type RunStep = (append: (delta: string) => void, record: (report: Report) => void) => Promise<SlackHarnessStep>;
+type RunStep = (append: (delta: string) => void, record: (report: Report) => void, unspent: () => void) => Promise<SlackHarnessStep>;
 
 /** Flue gets one native step and the host's report for it. The transcript length says nothing about the worker's usage. */
 export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, run: RunStep) {
@@ -22,6 +22,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   };
   let text = '';
+  let unspent = false;
   let report: Report | undefined;
   const record = (received: Report) => {
     if (report) throw new Error('Duplicate Slack usage report.');
@@ -39,7 +40,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
   void (async () => {
     try {
       signal.throwIfAborted();
-      const step = await run(append, record);
+      const step = await run(append, record, () => { unspent = true; });
       signal.throwIfAborted();
       if (!report && (step.kind === 'answer' || !step.afterTool)) throw new Error('Missing Slack usage report.');
       if (step.kind === 'answer') {
@@ -68,9 +69,11 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
         errorMessage: signal.aborted ? 'Slack turn stopped.' : error instanceof InstallationNotAdmittedError ? error.message :
           error instanceof WebAccessUnavailable ? WebAccessUnavailable.marker :
           hours ? monthlyHoursMarker(hours) :
+          error instanceof SubscriptionBusy ? SUBSCRIPTION_BUSY_MARKER :
           error instanceof SubscriptionPlanLimit ? SubscriptionPlanLimit.marker :
           error instanceof HistoryOverflow ? '(request_too_large)' : 'Slack worker failed.' };
-      if (!report && (hours || error instanceof WebAccessUnavailable || error instanceof HistoryOverflow || error instanceof InstallationNotAdmittedError)) markUnspentEngineRequest(final);
+      if (!report && (unspent || hours || error instanceof WebAccessUnavailable ||
+          error instanceof HistoryOverflow || error instanceof InstallationNotAdmittedError)) markUnspentEngineRequest(final);
       stream.push({ type: 'error', reason, error: final });
     } finally {
       stream.end();

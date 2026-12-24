@@ -46,6 +46,8 @@ function replayBytes(picture: EngineImage, harness: string) {
 
 type RelaunchReason = 'summary' | 'memory' | 'file_check' | 'tools' | 'result';
 
+export type ClaimRetry = { signal: AbortSignal; permit(): Promise<void> };
+
 export interface SlackHarnessLink {
   /** A rejected first claim left no session to stop or erase. */
   readonly unclaimed?: boolean;
@@ -59,7 +61,7 @@ export interface SlackHarnessLink {
   attaching?: true;
   job: LinkRequest['job'];
   restore?(completed: readonly CompletedSlackTool[], fileCheck?: RestoredFileCheck): void;
-  exchange(request: LinkRequest, terminal?: boolean): Promise<unknown>;
+  exchange(request: LinkRequest, terminal?: boolean, retry?: ClaimRetry): Promise<unknown>;
 }
 
 type Authorization = 'start' | 'permit' | 'result' | 'answer' | 'read' | 'prefix' | 'refresh';
@@ -215,13 +217,14 @@ async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: Abo
   }
 }
 
-async function send(link: SlackHarnessLink, command: Command, signal?: AbortSignal, terminal = false) {
+async function send(link: SlackHarnessLink, command: Command, signal?: AbortSignal, terminal = false,
+  retry?: ClaimRetry) {
   const { job } = link;
   // Cleanup has its own deadline, even after the turn is stopped or expired.
   const expiresAt = command.kind === 'stop' || command.kind === 'erase' ? Date.now() + 6000 : job.expiresAt;
   for (;;) {
     if (Date.now() >= expiresAt) throw new Error('Slack worker expired.');
-    const progress = readProgress(job, await bounded(link.exchange({ job, command }, terminal), expiresAt, signal));
+    const progress = readProgress(job, await bounded(link.exchange({ job, command }, terminal, retry), expiresAt, signal));
     if (command.kind !== 'stop' || progress.kind !== 'stopping') return progress;
     // Repeating Stop is safe while the worker waits for process exit.
     await timers.setTimeout(Math.max(0, Math.min(250, expiresAt - Date.now())));
@@ -681,7 +684,8 @@ export class SlackHarnessTurn {
         await this.permit(session, signal, 1);
       } else if (command.kind === 'result') await this.authorize(session, signal, 'result');
       else this.check(session, signal);
-      const response = send(session.link, command, signal);
+      const response = send(session.link, command, signal, false,
+        command.kind === 'start' ? { signal, permit: () => this.permit(session, signal, 1) } : undefined);
       if (steering && command.kind === 'permit' && command.followUp && session.sentFollowUp) {
         steering.reason = 'not_claimed';
         for (const id of session.sentFollowUp.ids) steering.attempted.push(opaqueTurnRef(id)!);

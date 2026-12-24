@@ -276,3 +276,15 @@ test('one request asks for no event twice, and for no more than any sender puts 
   assert.deepEqual(await send([...same, { external_id: 'b' }]), [413, { error: 'too_many_events' }]);
   assert.equal(kept().length, 1);
 });
+
+test('a sender that cannot sign is let in by its password, and one without it learns nothing', async (t) => {
+  const { post, kept, disk } = await address(t, { scheme: 'datadog', filter: { types: ['monitor.triggered'], conditions: [] }, correlationPath: 'monitor_id' });
+  const alert = (transition: string, id = '1') => JSON.stringify({ id, transition, monitor_id: '4321', title: 'Checkout is slow' });
+  const headers = { 'x-chickpea-secret': SECRET };
+  assert.deepEqual(await post(alert('Triggered'), { 'x-chickpea-secret': 'another' }), [401, { error: 'signature_refused' }]);
+  assert.deepEqual(await post(alert('Triggered'), signed(alert('Triggered'))), [401, { error: 'signature_refused' }]);
+  assert.deepEqual([await post(alert('Triggered'), headers), await post(alert('Triggered'), headers), await post(alert('Recovered'), headers), await post(alert('Triggered', '2'), headers)]
+    .map(([, answer]) => (answer as { status: string }).status), ['queued', 'duplicate', 'filtered', 'queued']);
+  assert.equal(new Set(kept().map(({ correlation_hash }) => correlation_hash)).size, 1);
+  assert.ok(!disk().includes(SECRET));
+});

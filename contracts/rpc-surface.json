@@ -12439,8 +12439,10 @@
         "routineId": "string",
         "scheme": {
           "union": [
+            "\"amplitude\"",
             "\"attio\"",
             "\"customer_io\"",
+            "\"datadog\"",
             "\"github\"",
             "\"granola\"",
             "\"jira\"",
@@ -12448,6 +12450,7 @@
             "\"linear\"",
             "\"pagerduty\"",
             "\"posthog\"",
+            "\"salesforce\"",
             "\"sentry\"",
             "\"standard_webhooks\"",
             "\"stripe\"",
@@ -19363,8 +19366,10 @@
         },
         "scheme": {
           "union": [
+            "\"amplitude\"",
             "\"attio\"",
             "\"customer_io\"",
+            "\"datadog\"",
             "\"github\"",
             "\"granola\"",
             "\"jira\"",
@@ -19372,6 +19377,7 @@
             "\"linear\"",
             "\"pagerduty\"",
             "\"posthog\"",
+            "\"salesforce\"",
             "\"sentry\"",
             "\"standard_webhooks\"",
             "\"stripe\"",

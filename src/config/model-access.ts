@@ -219,8 +219,9 @@ class RunFees {
     if (admission !== 'admitted') this.#taskFee = { refused: admission };
   }
 
-  async postChatFee(): Promise<void> {
-    await postRunFee({ ...this.#run, tier: 'chat' });
+  chatFee?: ReturnType<typeof postRunFee>;
+  postChatFee() {
+    this.chatFee ??= postRunFee({ ...this.#run, tier: 'chat' });
   }
 
   /** One post per run; a refusal is only recorded, and the proxy throws it before the next request. */
@@ -476,13 +477,14 @@ export function createModelAccessInterceptor(
       attempt.modelRoute ?? attempt.toolSelections,
     );
     if (claude && !await claude.refresh('bind')) throw providerNotOffered(claude.plan.harness);
-    const chatFee = 'occurrence' in attempt ? undefined : cell.fees?.postChatFee();
+    // Hosted subscriptions post only once the companion has accepted the claim.
+    if (!claude && !('occurrence' in attempt)) cell.fees?.postChatFee();
     try {
       if (claude) return await runInCell({ ...cell, claude }, next);
       return await runInCell('occurrence' in attempt ? { ...cell, occurrence: attempt.occurrence } : cell, next);
     } finally {
       claude?.close();
-      await chatFee;
+      await cell.fees?.chatFee;
     }
   };
 }

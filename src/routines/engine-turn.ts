@@ -176,8 +176,8 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
     },
     get pictureReceiver() { return harness.pictureReceiver; },
     harness, onPlanLimit: reports.onPlanLimit,
-    takeReport() {
-      const report = host.takeReport();
+    takeReport(onUnspent) {
+      const report = host.takeReport(onUnspent);
       requestId = report ? host.requestId : undefined;
       return report;
     },

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { correlationHash, eventFilterSchema, matchesEventFilter, type EventFilter } from '../src/events/filter.ts';
-import { EVENT_AGE_LIMIT_MS, EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
+import { EVENT_AGE_LIMIT_MS, EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, PASSWORD_HEADER, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -78,7 +78,12 @@ const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; bo
     sign: (body, at = NOW) => ({ 'x-cio-signature': hmac(`v0:${at / 1_000}:${body}`), 'x-cio-timestamp': String(at / 1_000) }) },
   klaviyo: { type: 'event:klaviyo.sent_sms', body: '{"data":[{"external_id":"4L3","topic":"event:klaviyo.sent_sms","payload":{}}],"meta":{}}',
     sign: (body, at = NOW) => ({ 'klaviyo-signature': hmac(body + new Date(at).toUTCString()), 'klaviyo-timestamp': new Date(at).toUTCString() }) },
+  datadog: { type: 'monitor.triggered', body: '{"id":"1234567","transition":"Triggered"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
+  amplitude: { type: 'purchase', body: '{"uuid":"u1","event_type":"purchase"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
+  salesforce: { type: 'opportunity.won', body: '{"type":"opportunity.won","id":"006"}', sign: () => ({ [PASSWORD_HEADER]: SECRET }) },
 };
+const PASSWORDS = ['datadog', 'amplitude', 'salesforce'] as const;
+const sendsPassword = (scheme: string) => (PASSWORDS as readonly string[]).includes(scheme);
 /** What one event of a body is. Attio and Klaviyo send a list of them. */
 const eventIn = (body: string) => { const sent = JSON.parse(body); return sent.webhook_id ? sent.events[0] : sent.meta ? sent.data[0] : sent; };
 
@@ -88,7 +93,8 @@ for (const [scheme, { type, body, sign }] of Object.entries(SENT) as Array<[keyo
     assert.ok(signed.kind === 'event', signed.kind);
     assert.equal(signed.event.type, type);
     assert.deepEqual(signed.event.payload, eventIn(body));
-    assert.equal(read(scheme, SECRET, sign(body), `${body} `).kind, 'refused', 'another body');
+    // A password vouches for whoever sent it and not for the body.
+    assert.equal(read(scheme, SECRET, sign(body), `${body} `).kind, sendsPassword(scheme) ? 'event' : 'refused', 'another body');
     assert.equal(read(scheme, 'another', sign(body), body).kind, 'refused', 'another secret');
     assert.equal(read(scheme, '', sign(body), body).kind, 'refused', 'no secret');
     assert.equal(read(scheme, SECRET, {}, body).kind, 'refused', 'no headers');
@@ -377,4 +383,47 @@ test('each new sender names its events as its own settings do, and its signed ID
   assert.deepEqual(told('posthog', { event: { event: 'user signed up' } }), ['other', 'id:ho']);
   assert.deepEqual(told('posthog', { event: 'custom' }), ['other', 'id:ho']);
   assert.deepEqual(EVENT_SCHEMES.filter((scheme) => scheme !== 'standard_webhooks').sort(), Object.keys(SENT).sort());
+});
+
+test('a password is taken whole, in its own header, and only from a sender that cannot sign', () => {
+  for (const scheme of PASSWORDS) {
+    const { body } = SENT[scheme];
+    const check = (headers: Record<string, string>, secret = SECRET) => read(scheme, secret, headers, body).kind;
+    assert.equal(check({ [PASSWORD_HEADER]: SECRET }), 'event', scheme);
+    for (const wrong of ['', SECRET.slice(0, -1), `${SECRET}x`, SECRET.toUpperCase(), `${SECRET}, ${SECRET}`, hmac(body), 'x'.repeat(100_000)]) {
+      assert.equal(check({ [PASSWORD_HEADER]: wrong }), 'refused', `${scheme}: ${wrong.slice(0, 60)}`);
+    }
+    assert.equal(check({ authorization: `Bearer ${SECRET}` }), 'refused', scheme);
+    assert.equal(check({ [PASSWORD_HEADER]: '' }, ''), 'refused', `${scheme} with no secret`);
+  }
+  // One that signs is never let in by its secret, so a secret seen once in a log of ours would open nothing by itself.
+  for (const [scheme, { body, sign }] of Object.entries(SENT) as Array<[keyof typeof SENT, (typeof SENT)['github']]>) {
+    if (sendsPassword(scheme)) continue;
+    assert.equal(read(scheme, SECRET, { [PASSWORD_HEADER]: SECRET }, body).kind, 'refused', scheme);
+    const [name] = Object.keys(sign(body)).filter((header) => header.includes('signature'));
+    assert.equal(read(scheme, SECRET, { ...sign(body), [name!]: SECRET }, body).kind, 'refused', `${scheme}: its secret for a signature`);
+  }
+});
+
+test('Datadog, Amplitude and Salesforce events are named and known again by what their bodies say', () => {
+  const told = (scheme: (typeof PASSWORDS)[number], body: object) => {
+    const text = JSON.stringify(body);
+    const result = read(scheme, SECRET, SENT[scheme].sign(text), text);
+    assert.ok(result.kind === 'event', result.kind);
+    return [result.event.type, result.event.dedupeKey.replace(/^body:.*/, 'body')];
+  };
+  const datadog = (transition: string, id = '7') => told('datadog', { id, transition });
+  assert.deepEqual(['Triggered', 'Re-Triggered', 'No Data', 'Re-No Data', 'Recovered', 'Warn'].map((transition) => datadog(transition)[0]),
+    ['monitor.triggered', 'monitor.re_triggered', 'monitor.no_data', 'monitor.re_no_data', 'monitor.recovered', 'monitor.warn']);
+  assert.notEqual(datadog('Triggered')[1], datadog('Recovered')[1]);
+  assert.deepEqual(datadog('Triggered', '$ID'), ['monitor.triggered', 'body'], 'a name that was not filled in is no ID, or every event after the first would be a repeat');
+  assert.deepEqual(told('datadog', { id: '7', transition: '$ALERT_TRANSITION', event_type: 'metric_alert_monitor' })[0], 'metric_alert_monitor');
+  assert.deepEqual(told('datadog', { id: '7', transition: '', event_type: 'incident' })[0], 'incident', 'with the body that Datadog suggests');
+  assert.deepEqual(told('amplitude', { uuid: 'u', event_type: 'Subscription Started' }), ['other', 'id:u']);
+  assert.deepEqual(told('amplitude', { $insert_id: 'i', event_type: 'purchase' }), ['purchase', 'id:i']);
+  assert.deepEqual(told('salesforce', { type: 'lead.created', id: '00Q' }), ['lead.created', 'body']);
+  const lead = (event_id: string, id = '00Q') => told('salesforce', { type: 'lead.created', id, event_id })[1];
+  assert.equal(lead('run-1'), lead('run-1'));
+  assert.equal(new Set([lead('run-1'), lead('run-2'), lead('run-1', '00R')]).size, 3, 'a record that changes back is not a repeat, and one run may be about many');
+  assert.equal(lead(''), 'body');
 });
