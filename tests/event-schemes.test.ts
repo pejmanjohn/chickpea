@@ -9,12 +9,19 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { correlationHash, eventFilterSchema, matchesEventFilter, type EventFilter } from '../src/events/filter.ts';
-import { LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
+import { EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const bytes = (text: string) => new TextEncoder().encode(text);
-const read = (scheme: EventScheme, secret: string, headers: Record<string, string>, body: string, now = NOW) =>
+const readAll = (scheme: EventScheme, secret: string, headers: Record<string, string>, body: string, now = NOW) =>
   readSignedEvent(scheme, secret, { headers: new Headers(headers), body: bytes(body) }, now);
+/** A request that carries one event. */
+const read = (...given: Parameters<typeof readAll>) => {
+  const result = readAll(...given);
+  if (result.kind !== 'events') return result;
+  assert.equal(result.events.length, 1);
+  return { kind: 'event' as const, event: result.events[0]! };
+};
 
 test('the published Standard Webhooks example verifies, at its own time only', () => {
   const at = 1_614_265_330_000;
@@ -40,8 +47,18 @@ test('the published GitHub example verifies', () => {
   assert.equal(read('github', "It's a Secret to Everybody", headers, 'Hello, World.').kind, 'refused');
 });
 
-const SECRET = 'whsec_provider-secret';
+test('the published Jira example verifies, and no other hash does', () => {
+  const signature = 'a4771c39fbe90f317c7824e83ddef3caae9cb3d976c214ace1f2937e133263c9';
+  const check = (header: string, body = 'Hello World!') => read('jira', "It's a Secret to Everybody", { 'x-hub-signature': header }, body).kind;
+  assert.equal(check(`sha256=${signature}`), 'unreadable', 'signed, and not JSON');
+  for (const wrong of [signature, `sha1=${signature}`, `sha512=${signature}`, 'sha256=', '']) assert.equal(check(wrong), 'refused', wrong);
+  assert.equal(check(`sha256=${signature}`, 'Hello World?'), 'refused');
+});
+
+const SECRET = 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw';
 const hmac = (message: string, encoding: 'hex' | 'base64' = 'hex') => createHmac('sha256', SECRET).update(message).digest(encoding);
+const standard = (id: string) => (body: string, at = NOW) => ({ 'webhook-id': id, 'webhook-timestamp': String(at / 1_000),
+  'webhook-signature': `v1,${createHmac('sha256', Buffer.from(SECRET.slice(6), 'base64')).update(`${id}.${at / 1_000}.${body}`).digest('base64')}` });
 /** A request each sender would sign. `at` moves its signed time. */
 const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; body: string; sign(body: string, at?: number): Record<string, string> }> = {
   github: { type: 'issues.opened', body: '{"action":"opened"}', sign: (body) => ({ 'x-github-event': 'issues', 'x-hub-signature-256': `sha256=${hmac(body)}` }) },
@@ -51,14 +68,26 @@ const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; bo
   linear: { type: 'Issue.update', body: `{"type":"Issue","action":"update","webhookTimestamp":${NOW}}`, sign: (body) => ({ 'linear-signature': hmac(body) }) },
   zendesk: { type: 'zen:event-type:ticket.created', body: '{"type":"zen:event-type:ticket.created"}',
     sign: (body, at = NOW) => ({ 'x-zendesk-webhook-signature': hmac(new Date(at).toISOString() + body, 'base64'), 'x-zendesk-webhook-signature-timestamp': new Date(at).toISOString() }) },
+  jira: { type: 'jira:issue_created', body: '{"webhookEvent":"jira:issue_created","timestamp":1790000000000}', sign: (body) => ({ 'x-hub-signature': `sha256=${hmac(body)}` }) },
+  pagerduty: { type: 'incident.triggered', body: '{"event":{"id":"01A","event_type":"incident.triggered"}}',
+    sign: (body) => ({ 'x-pagerduty-signature': `v1=${'0'.repeat(64)}, v1=${hmac(body)},v2=x` }) },
+  posthog: { type: 'subscription_started', body: '{"event":{"event":"subscription_started"},"person":{}}', sign: standard('hog_1') },
+  granola: { type: 'note.generated', body: '{"event_type":"note.generated","note_id":"not_1"}', sign: standard('8f1c') },
+  attio: { type: 'note.created', body: '{"webhook_id":"w","events":[{"event_type":"note.created","id":{"note_id":"n1"}}]}', sign: (body) => ({ 'attio-signature': hmac(body) }) },
+  customer_io: { type: 'email_bounced', body: '{"event_id":"01E4","object_type":"email","metric":"bounced"}',
+    sign: (body, at = NOW) => ({ 'x-cio-signature': hmac(`v0:${at / 1_000}:${body}`), 'x-cio-timestamp': String(at / 1_000) }) },
+  klaviyo: { type: 'event:klaviyo.sent_sms', body: '{"data":[{"external_id":"4L3","topic":"event:klaviyo.sent_sms","payload":{}}],"meta":{}}',
+    sign: (body, at = NOW) => ({ 'klaviyo-signature': hmac(body + new Date(at).toUTCString()), 'klaviyo-timestamp': new Date(at).toUTCString() }) },
 };
+/** What one event of a body is. Attio and Klaviyo send a list of them. */
+const eventIn = (body: string) => { const sent = JSON.parse(body); return sent.webhook_id ? sent.events[0] : sent.meta ? sent.data[0] : sent; };
 
 for (const [scheme, { type, body, sign }] of Object.entries(SENT) as Array<[keyof typeof SENT, (typeof SENT)['github']]>) {
   test(`${scheme}: a signed request is read, and one changed in any signed part is refused`, () => {
     const signed = read(scheme, SECRET, sign(body), body);
     assert.ok(signed.kind === 'event', signed.kind);
     assert.equal(signed.event.type, type);
-    assert.deepEqual(signed.event.payload, JSON.parse(body));
+    assert.deepEqual(signed.event.payload, eventIn(body));
     assert.equal(read(scheme, SECRET, sign(body), `${body} `).kind, 'refused', 'another body');
     assert.equal(read(scheme, 'another', sign(body), body).kind, 'refused', 'another secret');
     assert.equal(read(scheme, '', sign(body), body).kind, 'refused', 'no secret');
@@ -125,11 +154,17 @@ test('no sender can sign with a secret that is empty', () => {
 
 test('a signed time outside five minutes is refused wherever the sender signs one', () => {
   const late = NOW + SIGNED_TIME_TOLERANCE_MS + 1_000;
-  for (const scheme of ['stripe', 'zendesk'] as const) {
+  for (const scheme of ['stripe', 'zendesk', 'posthog', 'granola', 'customer_io', 'klaviyo'] as const) {
     const { body, sign } = SENT[scheme];
-    assert.equal(read(scheme, SECRET, sign(body), body, NOW + SIGNED_TIME_TOLERANCE_MS).kind, 'event', scheme);
-    assert.equal(read(scheme, SECRET, sign(body), body, late).kind, 'refused', scheme);
+    // These two may send an event again with its old time, and sign its ID, which is kept for a week.
+    const wait = scheme === 'customer_io' || scheme === 'klaviyo' ? RESENT_TIME_TOLERANCE_MS : SIGNED_TIME_TOLERANCE_MS;
+    assert.equal(read(scheme, SECRET, sign(body), body, NOW + wait).kind, 'event', scheme);
+    assert.equal(read(scheme, SECRET, sign(body), body, NOW + wait + 1_000).kind, 'refused', scheme);
+    // Its time was signed, so putting another beside the signature breaks it.
+    const [time, value] = Object.entries(sign(body, NOW + 60_000)).find(([name]) => name.includes('timestamp')) ?? [];
+    if (time) assert.equal(read(scheme, SECRET, { ...sign(body), [time]: value! }, body).kind, 'refused', `${scheme} with another time`);
   }
+  assert.ok(RESENT_TIME_TOLERANCE_MS < 7 * 24 * 60 * 60_000, 'no time is taken for longer than its key is kept');
   // Its time was signed, so moving it breaks the signature.
   const { body, sign } = SENT.zendesk;
   assert.equal(read('zendesk', SECRET, { ...sign(body), 'x-zendesk-webhook-signature-timestamp': new Date(late).toISOString() }, body, late).kind, 'refused');
@@ -257,4 +292,72 @@ test('events about one thing share a key, and others do not', () => {
   assert.equal(new Set([key(at(7)), key(at(8)), key(at('7'))]).size, 3);
   assert.deepEqual([key(at(null)), key(at('')), key(at({})), key({}), key(null)], [undefined, undefined, undefined, undefined, undefined]);
   assert.match(key(at(7))!, /^[a-f0-9]{64}$/);
+});
+
+test('Klaviyo\'s time is taken in one spelling, since nothing stands between it and the body', () => {
+  const { body, sign } = SENT.klaviyo;
+  const time = new Date(NOW).toUTCString();
+  const signature = sign(body)['klaviyo-signature']!;
+  assert.equal(read('klaviyo', SECRET, { 'klaviyo-signature': signature, 'klaviyo-timestamp': time }, body).kind, 'event');
+  // The same signed bytes, cut somewhere else.
+  for (const cut of [1, 2, 11]) {
+    assert.equal(read('klaviyo', SECRET, { 'klaviyo-signature': signature, 'klaviyo-timestamp': body.slice(-cut) + time }, body.slice(0, -cut)).kind, 'refused', `${cut} from the body`);
+  }
+  assert.equal(read('klaviyo', SECRET, { 'klaviyo-signature': signature, 'klaviyo-timestamp': time.slice(5) }, body + time.slice(0, 5)).kind, 'refused');
+  for (const other of [new Date(NOW).toISOString(), String(NOW / 1_000)]) {
+    assert.equal(read('klaviyo', SECRET, { 'klaviyo-signature': hmac(body + other), 'klaviyo-timestamp': other }, body).kind, 'refused', other);
+  }
+});
+
+test('one request can carry several events, each with its own type and key', () => {
+  const batch = JSON.stringify({ data: [
+    { external_id: 'a', topic: 'event:klaviyo.sent_sms' }, { external_id: 'b', topic: 'event:klaviyo.submitted_review' }, { topic: 'Buy now' }, 7], meta: {} });
+  const read = (body: string, at = NOW) => {
+    const result = readAll('klaviyo', SECRET, SENT.klaviyo.sign(body, at), body, at);
+    assert.ok(result.kind === 'events', result.kind);
+    return result.events;
+  };
+  assert.deepEqual(read(batch).map(({ type }) => type), ['event:klaviyo.sent_sms', 'event:klaviyo.submitted_review', 'other', 'other']);
+  assert.deepEqual(read(batch).map(({ payload }) => payload), JSON.parse(batch).data);
+  assert.deepEqual(read(batch).slice(0, 2).map(({ dedupeKey }) => dedupeKey), ['id:a', 'id:b']);
+  assert.equal(new Set(read(batch).map(({ dedupeKey }) => dedupeKey)).size, 4, 'one with no ID is not the next one');
+  // Sent again beside others, an event is still the same one.
+  assert.equal(read('{"data":[{"external_id":"b","topic":"event:klaviyo.submitted_review"}],"meta":{"timestamp":"later"}}', NOW + 60_000)[0]!.dedupeKey, 'id:b');
+  assert.deepEqual(read('{"data":[]}'), []);
+  assert.deepEqual(read('{"data":"none"}').map(({ type }) => type), ['other'], 'a body with no list is one event');
+  assert.deepEqual(readSampleEvent('klaviyo', undefined, batch), { kind: 'event', type: 'event:klaviyo.sent_sms', payload: JSON.parse(batch).data[0] }, 'a sample is the first');
+  assert.equal(readSampleEvent('klaviyo', undefined, '{"data":[]}').kind, 'event');
+});
+
+test('Attio changes one field twice as two events, and a repeat of either is known', () => {
+  const key = (type: string, delivery?: string, id = 'r1') => {
+    const body = JSON.stringify({ webhook_id: 'w', events: [{ event_type: type, id: { record_id: id } }] });
+    const result = read('attio', SECRET, { ...SENT.attio.sign(body), ...(delivery ? { 'idempotency-key': delivery } : {}) }, body);
+    assert.ok(result.kind === 'event', result.kind);
+    return result.event.dedupeKey;
+  };
+  assert.equal(key('record.updated', 'one'), key('record.updated', 'one'));
+  assert.notEqual(key('record.updated', 'one'), key('record.updated', 'two'), 'its body says the same both times');
+  assert.equal(key('record.created', 'one'), key('record.created', 'two'), 'something is created once, whatever an unsigned header says');
+  assert.notEqual(key('record.created', 'one'), key('record.created', 'one', 'r2'));
+  assert.equal(key('record.updated'), key('record.updated'));
+});
+
+test('each new sender names its events as its own settings do, and its signed ID is the key', () => {
+  const told = (scheme: keyof typeof SENT, body: object) => {
+    const text = JSON.stringify(body);
+    const result = read(scheme, SECRET, SENT[scheme].sign(text), text);
+    return result.kind === 'event' ? [result.event.type, result.event.dedupeKey.slice(0, 5)] : result.kind;
+  };
+  assert.deepEqual(told('customer_io', { event_id: 'e', object_type: 'customer', metric: 'unsubscribed' }), ['customer_unsubscribed', 'id:e']);
+  assert.deepEqual(told('customer_io', { event_id: 'e', object_type: 'email', metric: 'cio_subscription_preferences_changed' }), ['cio_subscription_preferences_changed', 'id:e']);
+  assert.deepEqual(told('customer_io', { event_id: 'e' }), ['other', 'id:e']);
+  assert.deepEqual(told('pagerduty', { event: { id: 'e', event_type: 'incident.resolved' } }), ['incident.resolved', 'id:e']);
+  assert.equal(told('pagerduty', { event: { id: 'e', event_type: 'pagey.ping' } }), 'ping');
+  assert.deepEqual(told('pagerduty', { event: 'pagey.ping' }), ['other', 'body:']);
+  // PostHog's own events begin with a sign that no type may hold, and the rest are named by whoever sends them.
+  assert.deepEqual(told('posthog', { event: { event: '$error_tracking_issue_created' } }), ['error_tracking_issue_created', 'id:ho']);
+  assert.deepEqual(told('posthog', { event: { event: 'user signed up' } }), ['other', 'id:ho']);
+  assert.deepEqual(told('posthog', { event: 'custom' }), ['other', 'id:ho']);
+  assert.deepEqual(EVENT_SCHEMES.filter((scheme) => scheme !== 'standard_webhooks').sort(), Object.keys(SENT).sort());
 });

@@ -89,6 +89,9 @@ const MAX_REQUEST_BYTES = 64 * 1024;
 const ISSUED_SECRETS: Partial<Record<EventScheme, () => string>> = {
   standard_webhooks: () => `whsec_${randomBytes(32).toString('base64')}`,
   github: () => randomBytes(32).toString('hex'),
+  jira: () => randomBytes(32).toString('hex'),
+  posthog: () => `whsec_${randomBytes(32).toString('base64')}`,
+  klaviyo: () => randomBytes(32).toString('hex'),
 };
 
 const id = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{1,200}$/));
@@ -233,7 +236,8 @@ async function list(request: Request): Promise<object[]> {
 async function usableConnections({ config, agent, principal, who }: Request): Promise<object[]> {
   const accounts = await resolveEffectiveConnectionAccounts({
     config, workspaceId: who.slackTeamId, agentId: agent.id, actorMembershipId: principal.membershipId });
-  return accounts.map(({ account, scope }) => ({ id: account.id, label: account.label, personal: scope === 'personal' }));
+  return accounts.map(({ account, scope }) => ({
+    id: account.id, label: account.label, personal: scope === 'personal', service: account.providerId }));
 }
 
 async function create(c: Context, request: Request): Promise<Response> {

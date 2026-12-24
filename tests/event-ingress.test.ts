@@ -213,3 +213,31 @@ test('a signing secret is never on disk as itself, and goes with its trigger how
     assert.equal(await kit.store.getEventSource(TRIGGER), undefined, `${how}: and a repeat of its save brings nothing back`);
   }
 });
+
+test('each event of one request is taken or left by itself, and a full inbox asks for all of them again', async (t) => {
+  const { store, logic, post, kept } = await address(t, { scheme: 'attio', filter: { types: ['note.created'], conditions: [{ path: 'id.list', op: 'is_not', value: 'private' }] }, correlationPath: 'id.record' });
+  const send = (events: object[]) => {
+    const body = JSON.stringify({ webhook_id: 'w', events });
+    return post(body, { 'attio-signature': createHmac('sha256', SECRET).update(body).digest('hex') });
+  };
+  const note = (record: number, more: object = {}) => ({ event_type: 'note.created', id: { record, ...more } });
+  assert.deepEqual(await send([]), [200, { status: 'filtered' }]);
+  assert.deepEqual(await send([{ event_type: 'record.created' }, note(1, { list: 'private' })]), [200, { status: 'filtered' }]);
+  const mixed = [{ event_type: 'record.created' }, note(1), note(2), note(3, { list: 'private' })];
+  assert.deepEqual([await send(mixed), await send(mixed)], [[200, { status: 'queued' }], [200, { status: 'duplicate' }]]);
+  assert.deepEqual(kept().map(({ body }) => JSON.parse(String(body)).id.record), [1, 2], 'each is kept as itself, without the rest');
+  assert.equal(new Set(kept().map(({ correlation_hash }) => correlation_hash)).size, 2);
+
+  const many = Array.from({ length: ROUTINE_LIMITS.waitingEventsPerTrigger + 5 }, (_, record) => note(record + 10));
+  assert.equal((await send(many))[0], 429);
+  assert.equal(kept().length, ROUTINE_LIMITS.waitingEventsPerTrigger);
+  await store.claimDueEvents(NOW);
+  const waiting = () => kept().filter(({ status }) => status === 'pending').length;
+  const room = ROUTINE_LIMITS.waitingEventsPerTrigger - waiting();
+  assert.ok(room > 0);
+  assert.equal((await send(many))[0], 429);
+  assert.equal(kept().length, ROUTINE_LIMITS.waitingEventsPerTrigger + room, 'sent again, those kept are known and the next ones take the room');
+  await store.control({ routineId: TRIGGER, expectedVersion: logic.getRoutineOrTrigger(TRIGGER)!.version, action: 'pause',
+    actorId: 'user_owner', actorClass: 'member', idempotencyKey: 'pause' });
+  assert.deepEqual(await send([note(900), note(901)]), [200, { status: 'paused' }]);
+});

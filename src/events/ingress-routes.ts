@@ -63,15 +63,20 @@ async function receive(c: Context, triggerId: string, dependencies: EventIngress
       afterAnswer(c, async () => store.noteEventSourceHeard(triggerId, revision));
     }
     if (result.kind === 'ping') return c.json({ status: 'ready' });
-    const { type, dedupeKey, payload } = result.event;
-    if (!matchesEventFilter(source.filter, type, payload)) return c.json({ status: 'filtered' });
-    const correlation = source.correlationPath && correlationHash(source.correlationPath, payload);
-    const status = await store.enqueueEvent({
-      routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
-      ...(correlation ? { correlationHash: correlation } : {}),
-    });
-    if (status === 'full') return eventTryAgain('too_many_waiting', 429);
-    return c.json({ status: status === 'inactive' ? 'paused' : status });
+    let outcome: 'filtered' | 'queued' | 'duplicate' = 'filtered';
+    for (const { type, dedupeKey, payload } of result.events) {
+      if (!matchesEventFilter(source.filter, type, payload)) continue;
+      const correlation = source.correlationPath && correlationHash(source.correlationPath, payload);
+      const status = await store.enqueueEvent({
+        routineId: triggerId, dedupeKey, eventType: type, receivedAt: now, body: trimEventPayload(payload),
+        ...(correlation ? { correlationHash: correlation } : {}),
+      });
+      // Those before it are kept, and are known when the sender sends them all again.
+      if (status === 'full') return eventTryAgain('too_many_waiting', 429);
+      if (status === 'inactive') return c.json({ status: 'paused' });
+      if (outcome !== 'queued') outcome = status;
+    }
+    return c.json({ status: outcome });
   } catch (error) {
     // The sender may try again, so its event is not lost. That tells an address that exists from one that does
     // not while a store is failing, which its random ID makes useless to know. Neither body nor secret is logged.

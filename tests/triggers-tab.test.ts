@@ -13,7 +13,7 @@ import * as v from 'valibot';
 
 type Answer = Record<string, any>;
 interface Happening { id: string; says: string; gives?: string; name: string; types: string[]; conditions: object[]; groupBy: string; repeats?: boolean; fields: [string, string][]; sample: { title: string; name?: string; event: object } }
-interface Sender { label: string; docs: string; page?: string; happens: Happening[] }
+interface Sender { label: string; docs: string; page?: string; reads?: string; issued?: boolean; happens: Happening[] }
 interface Tab {
   load(agentId: string): Promise<void>;
   html(agentId: string): string;
@@ -308,7 +308,10 @@ test('each thing that can happen takes its own example, as the server reads both
       await happens(happening.id === 'any' ? null : happening.id);
       type('trigger-channel', 'C_OPEN');
       assert.equal(Boolean(happening.gives), happening.id !== 'any', `${what}: whoever chooses it is told what they get`);
-      assert.ok(html().includes(happening.sample.title.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)), what);
+      if (senders[sender]!.reads) {
+        assert.doesNotMatch(html(), /See an example post/, `${what}: an example nobody can look up shows nothing`);
+        await click('trigger-own-open'); type('trigger-own', JSON.stringify(happening.sample.event));
+      } else assert.ok(html().includes(happening.sample.title.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)), what);
       answers.push({ check: { ...CHECKED, starts: false, ping: true } });
       await click('trigger-try');
       const { body } = calls.at(-1)!;
@@ -316,8 +319,11 @@ test('each thing that can happen takes its own example, as the server reads both
       assert.ok(read.kind === 'event', what);
       assert.ok(v.is(eventFilterSchema, body.filter) && matchesEventFilter(body.filter, read.type, read.payload), `${what} takes its own example`);
       if (happening.id === 'any') continue;
-      assert.deepEqual(happening.types, [read.type], `${what} is told from everything else the app sends`);
-      assert.equal(typeof correlationHash(happening.groupBy, read.payload), 'string', `${what} has its thread`);
+      // PostHog sends only what was chosen there, by names that no type can hold.
+      if (happening.id !== 'product_event') {
+        assert.deepEqual(happening.types, [read.type], `${what} is told from everything else the app sends`);
+        assert.equal(typeof correlationHash(happening.groupBy, read.payload), 'string', `${what} has its thread`);
+      }
       for (const [name, path] of happening.fields) {
         const { conditions: [there] } = explainEventFilter({ types: [], conditions: [{ path, op: 'exists' }] }, read.type, read.payload);
         assert.ok(there!.holds, `${what}: ${name} is where it says`);
@@ -898,4 +904,63 @@ test('what trying costs is said only where a plan is sold and there is something
   const checks = await tab([], {}, true);
   await checks.make(); await checks.click('trigger-condition-add');
   assert.doesNotMatch(checks.html(), /[Cc]ounts like a chat/);
+});
+
+test('an app that sends only ids is given the connection to read the rest, in sight, and no other app keeps it', async () => {
+  const account = (id: string, service: string, personal = false) => ({ id, label: `My ${service}`, personal, service });
+  const box = (html: string, id: string) => new RegExp(`id="trigger-connection-${id}"[^>]*?( checked)?>`).exec(html);
+  const kit = await tab([], { connections: [account('c_attio', 'attio', true), account('c_other', 'linear')] });
+  await kit.make('attio', 'note_created');
+  assert.match(kit.html(), /Let Scout use My attio \(yours\)<[\s\S]*Attio sends only IDs, so Scout has to look up the rest there\. It acts as you\./);
+  assert.ok(box(kit.html(), 'c_attio')?.[1], 'the only one there is');
+  assert.equal(box(kit.html(), 'c_other'), null, 'and the rest stay among the options');
+  assert.match(kit.html(), />More options</);
+  assert.equal(kit.it.dirty('agent_a'), false, 'nothing of theirs is lost yet');
+  kit.type('trigger-channel', 'C_OPEN');
+  kit.answers.push({ trigger: { ...TRIGGER, sender: 'attio', needs: 'secret' } });
+  await kit.click('trigger-form-save');
+  assert.deepEqual(kit.calls.at(-1)!.body.connectionAccountIds, ['c_attio']);
+
+  const moved = await tab([], { connections: [account('c_attio', 'attio'), account('c_other', 'linear')] });
+  await moved.make('attio', 'note_created');
+  moved.type('trigger-connection', 'c_attio', { checked: false });
+  assert.match(moved.html(), />More options</, 'what is asked beside the task opens no options');
+  assert.equal(box(moved.html(), 'c_attio')?.[1], undefined);
+  moved.type('trigger-connection', 'c_attio', { checked: true });
+  await moved.click('trigger-step', { 'data-step': 'app' }); await moved.click('trigger-app', { 'data-app': 'github' });
+  await moved.happens('issue_opened'); moved.type('trigger-channel', 'C_OPEN');
+  moved.answers.push({ trigger: TRIGGER, secret: 's' });
+  await moved.click('trigger-form-save');
+  assert.deepEqual(moved.calls.at(-1)!.body.connectionAccountIds, [], 'another app\'s trigger does not quietly keep it');
+
+  const none = await tab([], { connections: [account('c_other', 'linear')] });
+  await none.make('granola', 'note_ready');
+  assert.match(none.html(), /Granola sends only IDs[^<]*Add Granola to this Agent's Connections first\./);
+  const two = await tab([], { connections: [account('c_one', 'attio'), account('c_two', 'attio', true)] });
+  await two.make('attio', 'note_created');
+  assert.deepEqual(['c_one', 'c_two'].map((id) => box(two.html(), id)?.[1]), [undefined, undefined], 'which of two is theirs to say');
+});
+
+test('a trigger that reads through a connection is edited as it was saved', async () => {
+  const connections = [{ id: 'c_attio', label: 'Attio', personal: false, service: 'attio' }];
+  for (const connectionAccountIds of [[], ['c_attio']]) {
+    const { click, html, it } = await tab([{ ...TRIGGER, sender: 'attio', filter: { types: ['note.created'], conditions: [] }, groupBy: 'parent_record_id', connectionAccountIds }], { connections });
+    await click('trigger-edit', { 'data-trigger-id': 'trigger_1' });
+    assert.equal(it.dirty('agent_a'), false);
+    assert.equal(/id="trigger-connection-c_attio"[^>]* checked/.test(html()), connectionAccountIds.length === 1);
+  }
+});
+
+test('PostHog\'s events are chosen there, and a page says how to have a first message where the app can send one', async () => {
+  const { html, make, click, answers, type } = await tab([]);
+  await click('trigger-new'); await click('trigger-app', { 'data-app': 'posthog' });
+  assert.doesNotMatch(html(), /trigger-naming|Event names/);
+  await click('trigger-form-cancel');
+  for (const [app, happening, says] of [['pagerduty', 'triggered', 'press Send Test Event'], ['posthog', 'product_event', 'press Test function there'], ['jira', 'issue_created', 'the first time something happens there'], ['github', 'issue_opened', 'first message\u2026<']] as const) {
+    await make(app, happening); type('trigger-channel', 'C_OPEN');
+    answers.push({ trigger: { ...TRIGGER, sender: app, connected: false }, secret: 's' });
+    await click('trigger-form-save');
+    assert.ok(html().includes(says), app);
+    await click('trigger-setup-done');
+  }
 });
