@@ -224,6 +224,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
   let modelSteps = 0;
   let echoBytes = 0;
   let batchContinuation = false;
+  let rejected: string[] = [];
 
   function live() {
     if (stopping || !running || !child.pid || child.exitCode !== null || child.signalCode !== null) {
@@ -428,6 +429,16 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       return;
     }
     check(turn && turnId && !completed && p.turnId === turnId, 'turn');
+    if (method === 'rawResponseItem/completed' && turn.rejectedTool) {
+      const item = object(p.item, 'item');
+      if (item.type === 'function_call' && !reads.some(read => read.name === item.name)) {
+        const callId = id(item.call_id, 'call_id');
+        check(typeof item.name === 'string' && !calls.has(callId), 'tool');
+        calls.add(callId);
+        rejected.push(callId);
+      }
+      return;
+    }
     if (policy === 'turn') return;
     if (method === 'item/tool/call') return enqueue(msg.id, p);
     if (method === 'turn/moderationMetadata') {
@@ -435,6 +446,19 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     } else if (method === 'thread/tokenUsage/updated') {
       validateUsage(p.tokenUsage);
       check(!queued, 'batch');
+      // The pin answers unsupported functions locally. Usage closes the batch
+      // after all dynamic calls, including any that already got a permit.
+      const batch = rejected;
+      rejected = [];
+      if (!batchContinuation && batch.length) {
+        serial = serial.then(async () => {
+          for (const callId of batch) {
+            live();
+            await turn!.rejectedTool!(callId);
+          }
+          await permit();
+        }).catch(fail);
+      }
       batchContinuation = false;
     } else if (method === 'item/agentMessage/delta') {
       check(typeof p.delta === 'string', 'delta');
@@ -504,6 +528,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       check(model, 'model');
       reads = input.reads;
       await request('thread/start', {
+        ...(input.rejectedTool ? { experimentalRawEvents: true } : {}),
         model, cwd, ephemeral: true, baseInstructions: input.instructions, developerInstructions: '',
         approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools: catalog(reads),
       });

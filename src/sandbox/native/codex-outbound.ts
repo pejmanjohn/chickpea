@@ -3,6 +3,7 @@ import * as v from 'valibot';
 
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { engineImage, MAX_RESPONSES_BYTES, MAX_RESPONSES_TEXT_BYTES } from './practice-worker.ts';
+import { ENGINE_BLOCKS } from './engine-ending.ts';
 import type { EngineReport } from './engine-contract.ts';
 
 export const codexUserAgent = /^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/;
@@ -54,7 +55,7 @@ export type CodexDecision =
   | { kind: 'deny'; reason: Refusal }
   | { kind: 'local'; placeholder: string; status: 404 }
   | { kind: 'models'; placeholder: string; rebuild(credential: Credential): Request }
-  | { kind: 'responses'; placeholder: string; model: string; rebuild(credential: Credential): Request };
+  | { kind: 'responses'; placeholder: string; model: string; tools: ReadonlySet<string>; rebuild(credential: Credential): Request };
 
 const turnMetadata = v.strictObject({
   installation_id: uuid, session_id: uuid, thread_id: uuid, agent_name: v.literal('/root'), turn_id: uuid,
@@ -98,7 +99,9 @@ const item = (lite: boolean) => v.variant('type', [
         annotations: v.exactOptional(v.strictTuple([])), logprobs: v.exactOptional(v.strictTuple([])) }),
     ])),
   }), v.check(item => !item.status || item.role === 'assistant')),
-  v.strictObject({ type: v.literal('function_call'), id: identifier, name, arguments: v.string(), call_id: identifier,
+  // History can contain a function the CLI rejected. Only the catalog binds tools.
+  v.strictObject({ type: v.literal('function_call'), id: identifier,
+    name: v.pipe(v.string(), v.nonEmpty(), v.maxLength(128)), arguments: v.string(), call_id: identifier,
     status: v.exactOptional(v.literal('completed')), namespace: v.exactOptional(lite ? v.literal('functions') : v.never()) }),
   v.strictObject({
     type: v.literal('function_call_output'), id: identifier, call_id: identifier,
@@ -359,7 +362,7 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
       if (headers.get(key) === value) optional[key] = value;
     }
     return {
-      kind: 'responses', placeholder, model,
+      kind: 'responses', placeholder, model, tools: new Set(tools.map(tool => tool.name)),
       rebuild({ accessToken, accountId }) {
         if (!/^\S+$/.test(accessToken) || !/^[\w-]+$/.test(accountId)) throw new Error('Invalid Codex credential.');
         return new Request(RESPONSES, {
@@ -374,7 +377,8 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
   } catch { return { kind: 'deny', reason: 'body_syntax' }; }
 }
 
-export type CodexUsage = { state: 'unknown' } | { state: 'started'; responseId: string } | { state: 'final'; responseId: string; usage: EngineReport['usage'] };
+export type CodexUsage = { state: 'unknown' } | { state: 'started'; responseId: string } |
+  { state: 'final'; responseId: string; usage: EngineReport['usage']; ending: NonNullable<EngineReport['ending']> };
 const completion = v.object({
   type: v.picklist(['response.completed', 'response.incomplete']),
   response: v.object({
@@ -385,13 +389,21 @@ const completion = v.object({
   }),
 });
 
-function usage(data: string, onText?: () => void): CodexUsage | undefined {
+function usage(data: string, blocks: Set<typeof ENGINE_BLOCKS[number]>, tools?: ReadonlySet<string>, onText?: () => void): CodexUsage | undefined {
   let event: unknown;
   try { event = JSON.parse(data); } catch { return; }
-  if (onText && event && typeof event === 'object' && 'type' in event && event.type === 'response.output_text.delta' &&
-      'delta' in event && typeof event.delta === 'string' && event.delta) onText();
   const kind = v.safeParse(v.object({ type: v.string() }), event);
   if (!kind.success) return;
+  if (kind.output.type === 'response.output_text.delta' && !blocks.has('text') &&
+      v.is(v.object({ delta: v.pipe(v.string(), v.nonEmpty()) }), event)) {
+    blocks.add('text');
+    onText?.();
+  }
+  if (kind.output.type === 'response.output_item.done') {
+    const call = v.safeParse(v.object({ item: v.object({ type: v.literal('function_call'), name: v.string() }) }), event);
+    if (call.success) blocks.add(tools?.has(call.output.item.name) ? 'tool' : 'unknown_tool');
+    return;
+  }
   if (kind.output.type === 'response.created') {
     const created = v.safeParse(v.object({ response: v.object({ id: name }) }), event);
     if (created.success) return { state: 'started', responseId: created.output.response.id };
@@ -405,18 +417,16 @@ function usage(data: string, onText?: () => void): CodexUsage | undefined {
   const cached = u.input_tokens_details.cached_tokens;
   if (cached > u.input_tokens || u.total_tokens !== u.input_tokens + u.output_tokens) return { state: 'unknown' };
   return { state: 'final', responseId,
+    ending: { stop: parsed.output.response.status === 'completed' ? 'end_turn' : 'other', blocks: ENGINE_BLOCKS.filter(block => blocks.has(block)) },
     usage: { input: u.input_tokens - cached, cacheRead: cached, output: u.output_tokens, cacheWrite: 0 } };
 }
 
 /** Hold the completing chunk until accounting settles. Bound the entire SSE
  * event, including multiline data, independently of transport chunk sizes. */
 export function codexUsageScanner(
-  report: (value: CodexUsage) => Promise<void>, onByte?: () => void, onText?: () => void,
+  report: (value: CodexUsage) => Promise<void>, onByte?: () => void, onText?: () => void, tools?: ReadonlySet<string>,
 ): TransformStream<Uint8Array, Uint8Array> {
-  function firstText() {
-    onText?.();
-    onText = undefined;
-  }
+  const blocks = new Set<typeof ENGINE_BLOCKS[number]>();
   let reported = false;
   let started: string | undefined;
   let skipping = false;
@@ -448,7 +458,7 @@ export function codexUsageScanner(
           from = i + 1;
           if (!line && !piece) {
             if (!skipping && data) {
-              const result = usage(data, onText && firstText);
+              const result = usage(data, blocks, tools, onText);
               if (result) await finish(result);
             }
             skipping = false;

@@ -1,4 +1,5 @@
 import type { AgentReply, ConversationStreamChunk } from '@flue/runtime';
+import { REJECTED_TOOL } from '../agents/rejected-tool.ts';
 import type { TurnWork } from '../observability/runtime-latency.ts';
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from './presentation-intent.ts';
 
@@ -73,7 +74,7 @@ export class SubmissionToolCalls {
   }
 
   #add(toolName: string, toolCallId: string): void {
-    if (toolName !== SLACK_STREAM_ANSWER_TOOL_NAME) this.#ids.add(toolCallId);
+    if (toolName !== SLACK_STREAM_ANSWER_TOOL_NAME && toolName !== REJECTED_TOOL) this.#ids.add(toolCallId);
   }
 
   #timed(toolCallId: string, durationMs: number | undefined): void {

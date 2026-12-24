@@ -631,3 +631,69 @@ test('stale absence cannot confirm cleanup without destroy and a fresh negative 
   assert.equal(calls.killed, 2);
   assert.equal((await f.deps.store.read()).phase, 'retired');
 });
+
+test('an early model POST waits only for its own continuation', async t => {
+  for (const scenario of ['own permit', 'wrong sequence', 'no rejection', 'unanswered read', 'real tool', 'Stop', 'spent changed', 'timeout', 'visible answer']) {
+    await t.test(scenario, async t => {
+      const f = setup(t, async () => ({
+        async execute(run, permit) {
+          await permit();
+          if (scenario === 'real tool') await run.reads[0]!.call({}, 'lookup');
+          else if (scenario !== 'no rejection') await run.rejectedTool!('retry');
+          await permit();
+          return 'done';
+        },
+        async stop() { return true; }, async erase() {},
+      }));
+      const { job, placeholder } = await f.started();
+      const spend = () => f.egress({ op: 'spend', placeholder, model: turn.apiModel });
+      assert.ok((await spend()).allow);
+      assert.ok((await f.egress({ op: 'report', placeholder, report: {
+        seq: 1, state: 'final', responseId: 'first', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+        ending: { stop: 'end_turn', blocks: scenario === 'visible answer' ? ['text'] : [] },
+      } })).allow);
+      const check = () => f.rawEgress({ op: 'check', placeholder }, false);
+      if (scenario === 'timeout') t.mock.timers.enable({ apis: ['setTimeout'] });
+      const pending = () => setImmediate().then(() => 'pending' as const);
+      const local = f.rawEgress({ op: 'check', placeholder }, true);
+      assert.notEqual(await Promise.race([local, pending()]), 'pending');
+      const held = check();
+      if (scenario === 'visible answer') {
+        assert.notEqual(await Promise.race([held, pending()]), 'pending');
+        assert.equal((await spend()).allow, false);
+        return;
+      }
+      assert.equal(await Promise.race([held, pending()]), 'pending');
+      assert.deepEqual(await Promise.race([check(), pending()]), { allow: false }, 'a second POST cannot wait');
+      if (scenario === 'timeout') {
+        t.mock.timers.tick(14_999);
+        assert.equal(await Promise.race([held, pending()]), 'pending');
+        t.mock.timers.tick(1);
+      } else if (scenario === 'Stop') {
+        await f.progress(job, { kind: 'stop' });
+      } else if (scenario === 'no rejection') {
+        await f.progress(job, { kind: 'permit', seq: 2 });
+      } else {
+        const read = await f.progress(job, { kind: 'poll' });
+        assert.equal(read.kind, 'read');
+        if (scenario === 'unanswered read') {
+          await f.progress(job, { kind: 'permit', seq: read.seq + 1 });
+        } else if (scenario !== 'real tool') {
+          await f.progress(job, { kind: 'result', seq: read.seq, error: true, output: 'Unavailable' });
+          const model = await f.progress(job, { kind: 'poll' });
+          assert.equal(model.kind, 'model');
+          if (scenario === 'spent changed') f.grant()!.spent++;
+          await f.progress(job, { kind: 'permit', seq: model.seq + Number(scenario === 'wrong sequence') });
+          if (scenario === 'own permit') {
+            const result = await held;
+            assert.ok(result.allow && result.seq === model.seq);
+            assert.ok((await spend()).allow);
+            assert.equal((await spend()).allow, false);
+            return;
+          }
+        }
+      }
+      assert.deepEqual(await Promise.race([held, pending()]), { allow: false });
+    });
+  }
+});

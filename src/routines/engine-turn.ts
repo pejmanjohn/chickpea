@@ -102,6 +102,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       return refuse();
     }
   }
+  let stopped = false;
   const hostedCheck = async (starting = false, nonce?: string) => {
     const site = nonce ? 'permit' : 'check';
     const by = Math.min(target.expiresAt, Date.now() + 15_000);
@@ -111,6 +112,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
       return 'turn_ended' as const;
     }
     if (typeof decision === 'string' && decision !== 'allowed') {
+      if (decision === 'stopped') stopped = true;
       hostedOccurrenceRefusal(site, decision, target.occurrenceId, env);
       if (decision === 'route_changed' || decision === 'renewal_failed' ||
           decision === 'member_inactive' || decision === 'agent_changed') await reports.onRefusal(decision);
@@ -139,6 +141,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
         return await hostedCheck() === 'allowed';
       }
       const decision = await check(launches === 1 && phase === 'start');
+      if (decision === 'stopped') stopped = true;
       return typeof decision === 'object' && decision.kind === 'workspace' && host.authorizeSource(decision.source);
     },
     open(_expiresAt, reason) {
@@ -166,6 +169,7 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const occurrence: ScheduledTurn = {
     useSavedImage: savedImageReader(),
     workspace: scheduledWorkspace,
+    failureJobId: () => stopped ? undefined : turnJobId,
     instanceId, submissionId, engine: target.engine, modelId: host.turn.apiModel,
     verify(actual, delivery) {
       if (!isDeepStrictEqual(actual, data) || delivery.kind !== 'signal') return refuse();

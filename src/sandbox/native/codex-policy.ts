@@ -69,7 +69,7 @@ export const responsesPolicy: OutboundPolicy = {
       if (decision.kind === 'local') return localReply(arrival.seq);
       if (decision.kind === 'deny') return denied('denied_request', decision.reason);
       if (decision.kind === 'models') return { read: ({ env, deps, reserved, renew }) => codexModels(decision, env, deps, reserved, renew, request.signal) };
-      return modelRequest(decision.model, (env, source) => {
+      const forward = modelRequest(decision.model, (env, source) => {
         checkWindow(env, request.signal, source);
         return codexCredential(env, source);
       }, (credential, env, source) => {
@@ -77,6 +77,7 @@ export const responsesPolicy: OutboundPolicy = {
         checkWindow(env, rebuilt.signal, source);
         return [rebuilt];
       });
+      return { ...forward, tools: decision.tools };
     } };
   },
   interrupted(latest) {
@@ -95,13 +96,13 @@ export const responsesPolicy: OutboundPolicy = {
   },
   responseHeaders: () => new Headers({ 'content-type': 'text/event-stream' }),
   pipeOptions: request => ({ signal: request.signal }),
-  scan(report, onByte, onText) {
+  scan(report, onByte, onText, tools) {
     let responseId = '';
     return codexUsageScanner(async value => {
       if (value.state !== 'unknown') responseId = value.responseId;
       await report(value.state === 'final' ? value : { state: value.state, responseId,
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
-    }, onByte, onText);
+    }, onByte, onText, tools);
   },
   traceCheck: true,
   failure(reason, path, container, refs) {

@@ -163,6 +163,20 @@ test('a step takes the report of the request it permitted, as last stored, and o
   assert.deepEqual(host.takeReport(), report(3, 'started'), 'a stopped request keeps what was read before the stop');
 });
 
+test('the existing main Worker report reader accepts either companion during an update', async () => {
+  for (const extra of [{}, { ending: { stop: 'max_tokens' as const, blocks: ['thinking' as const] } }]) {
+    const attached = { ...report(1), ...extra };
+    const { host } = stand(() => ({ ok: true, reply: {}, spent: 1, report: structuredClone(attached) }));
+    const link = host.open(turn);
+    await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
+    const taken = host.takeReport()!;
+    const { responseId, seq, state, usage } = taken;
+    assert.deepEqual({ responseId, seq, state, usage }, report(1));
+    assert.deepEqual(taken, attached);
+    assert.equal(host.takeReport(), undefined);
+  }
+});
+
 // Defect caught: a failed release rejecting out of the turn's cleanup, which
 // would turn a delivered answer into a failure, a grant left open after the
 // turn, or a call to the companion for a turn that never launched.

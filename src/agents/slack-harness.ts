@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
 
+import { REJECTED_TOOL } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { enginePermitAuthority } from '../config/engine-authority.ts';
@@ -540,7 +541,7 @@ export class SlackHarnessTurn {
         result.toolName !== pending.name || result.toolCallId !== pending.callId ||
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
         !isDeepStrictEqual(call.arguments, pending.args) ||
-        !getCurrentTools(messages).some(({ name }) => name === pending.name)) {
+        (pending.name === REJECTED_TOOL ? !result.isError : !getCurrentTools(messages).some(({ name }) => name === pending.name))) {
       throw new Error('Missing or mismatched Slack tool result.');
     }
     const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
@@ -554,6 +555,7 @@ export class SlackHarnessTurn {
       ...(result.isError ? { error: true as const } : {}) };
     const command: Extract<Command, { kind: 'result' }> = { kind: 'result', seq: pending.seq, ...response };
     delete session.pending;
+    if (pending.name === REJECTED_TOOL) return command;
     if (this.submission.tools === 'mounted') {
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       const { name, callId, args } = pending;
@@ -646,6 +648,7 @@ export class SlackHarnessTurn {
   private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void, summary?: SummaryTurn): Promise<SlackHarnessStep> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
+    const rejected = this.session?.pending?.name === REJECTED_TOOL;
     let command = summary ? await this.summary(summary, signal) :
       messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
@@ -775,7 +778,7 @@ export class SlackHarnessTurn {
       if (event.kind === 'model') {
         if (permitted) throw new Error('Unexpected second Slack model request.');
         permitted = event.seq;
-        const followUp = afterTool && session.link.followUp && !session.sentFollowUp
+        const followUp = afterTool && !rejected && session.link.followUp && !session.sentFollowUp
           ? takeNativeFollowUp(this.submission.turnJobId, () => this.session === session)
           : undefined;
         if (followUp) session.sentFollowUp = { seq: event.seq, ...followUp };
@@ -783,11 +786,16 @@ export class SlackHarnessTurn {
           ...(followUp ? { followUp: followUp.text } : {}) };
         continue;
       }
-      const name = session.bindings.tools.get(event.name);
+      const placeholder = event.name === REJECTED_TOOL;
+      const name = placeholder ? REJECTED_TOOL : session.bindings.tools.get(event.name);
       const { seq, args } = event;
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
-      if (!permitted || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
+      // Only another rejection in the same batch can share the previous permit.
+      if (!name || (!permitted && !(afterTool && rejected && placeholder)) || this.calls.has(callId) ||
+          (name === REJECTED_TOOL && (summary || getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL)))) {
+        throw new Error('Unexpected Slack tool.');
+      }
       await this.authorize(session, signal, 'read');
       this.calls.add(callId);
       const preamble = sent ? { preamble: sent } : {};

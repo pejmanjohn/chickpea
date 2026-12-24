@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import timers from 'node:timers/promises';
 import { fauxAssistantMessage, fauxToolCall, type Message, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 
+import { toolBoundaries } from '../src/slack/tool-boundary.ts';
 import { textFile, uploadMessages } from './helpers/engine-uploads.ts';
 import { SlackHarnessTurn, slackHarnessPrompt, type CompletedSlackTool, type SlackHarnessLink } from '../src/agents/slack-harness.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
@@ -37,7 +38,7 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit'> = {},
+  capabilities: Pick<SlackHarnessLink, 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit' | 'followUp'> = {},
   reserved?: RegExp,
   fileCheckMode: boolean | 'workspace' = false,
   host = false,
@@ -397,9 +398,57 @@ test('a mounted tool keeps its Flue name across reserved names, collisions and t
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
 });
 
+const rejectedRead = { ...read, name: 'cp_rejected_tool', args: {} };
+const rejectedCall = (id: string) => fauxAssistantMessage(fauxToolCall(rejectedRead.name, {}, { id }), { stopReason: 'toolUse' });
+
+test('a rejected batch shares one permit and leaves the queued follow-up for a real tool', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, rejectedRead,
+    { ...rejectedRead, seq: 3, callId: 'next' }, { kind: 'model', seq: 4 }, { kind: 'answer', text: 'Done' }],
+    undefined, undefined, undefined, { followUp: true });
+  const messages: Message[] = [system, question];
+  const pending = { headId: turnJobId, ids: ['later'], text: 'Next question', async received() {} };
+  const boundary = { pending, running: 0, workEnded: false, answerText: '', pulling: Promise.resolve() };
+  await toolBoundaries.run(boundary, async () => {
+    for (const id of ['call', 'next']) {
+      const step = await turn.step(messages, signal);
+      assert.ok(step.kind === 'tool');
+      assert.equal(step.callId, id);
+      assert.equal(step.name, rejectedRead.name);
+      messages.push(rejectedCall(id),
+        { ...result, toolName: step.name, toolCallId: id, isError: true });
+    }
+    assert.deepEqual(await turn.step(messages, signal), { kind: 'answer', text: 'Done' });
+  });
+  assert.deepEqual(sent.map(c => c.kind), ['start', 'permit', 'result', 'result', 'permit']);
+  assert.deepEqual(sent.at(-1), { kind: 'permit', seq: 4 });
+  assert.equal(boundary.pending, pending);
+  await turn.close();
+});
+
+test('a rejection needs a permit, must fail and cannot authorize a real tool', async () => {
+  const unpermitted = harness([{ ...rejectedRead, seq: 1 }]);
+  await assert.rejects(unpermitted.turn.step([system, question], signal), /Unexpected Slack tool/);
+  await unpermitted.turn.close();
+  for (const success of [true, false]) {
+    const { turn } = harness([{ kind: 'model', seq: 1 }, rejectedRead, { ...read, seq: 3, callId: 'next' }]);
+    await turn.step([system, question], signal);
+    await assert.rejects(turn.step([system, question, rejectedCall('call'),
+      { ...result, toolName: rejectedRead.name, isError: !success }], signal),
+      success ? /mismatched/ : /Unexpected Slack tool/);
+    await turn.close();
+  }
+});
+
 test('a worker cannot invoke a tool absent from the selected set', async () => {
   const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: 'write' }]);
   await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question], signal), /Unexpected Slack tool/);
+  await turn.close();
+  assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
+});
+
+test('a worker cannot invoke a tool when the rejected name is mounted', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, rejectedRead]);
+  await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'cp_rejected_tool' }] }, question], signal), /Unexpected Slack tool/);
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
 });

@@ -1333,3 +1333,15 @@ test('a practice run that runs a command in its coding workspace pays the task f
   assert.deepEqual(practiced, tiers(posts), 'the same fees as a direct message');
   assert.deepEqual(practiced, ['chat:posted', 'task:posted']);
 });
+
+test('a rejected native tool call leaves an interactive reply at the chat fee', async t => {
+  const posts = hostedPort(t);
+  interceptors(t, replyRun(hostedEnv()));
+  const { sent } = scriptedProvider([callsTools('cp_rejected_tool'), answers]);
+  ran.length = 0;
+  assert.deepEqual(await slackTurn('fees-rejected-call'), { text: 'done' });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(ran, []);
+  assert.equal(admissions.length, 0);
+  assert.deepEqual(tiers(posts), ['chat:posted']);
+});

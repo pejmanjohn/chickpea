@@ -6,6 +6,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
+import { isBlankReply } from './engine-ending.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
 import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-spec.ts';
@@ -113,6 +114,8 @@ function processFor(launch: DriverLaunch) {
   let spare: SpareProcess | undefined;
   let active: Query | undefined;
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
+  let bridged = false;
+  let current: DriverTurn | undefined;
   let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
@@ -146,6 +149,25 @@ function processFor(launch: DriverLaunch) {
       ...(restore?.maxThinkingTokens ? { thinking: { type: 'enabled', budgetTokens: restore.maxThinkingTokens } } : {}),
       cwd, pathToClaudeCodeExecutable: launch.binary, env: { ...env }, systemPrompt: '',
       tools: [], allowedTools: ['mcp__chickpea'], strictMcpConfig: true,
+      hooks: { PostToolBatch: [{ timeout: ENGINE_TURN_MAX_MS / 1000, hooks: [async input => {
+        if (input.hook_event_name !== 'PostToolBatch') return {};
+        // A mixed batch already obtained its continuation through the MCP bridge.
+        const handled = bridged;
+        bridged = false;
+        if (handled || !input.tool_calls.length) return {};
+        try {
+          if (!released || !current?.rejectedTool) throw new Error('Unexpected tool batch.');
+          for (const call of input.tool_calls) {
+            live();
+            await current.rejectedTool(call.tool_use_id);
+          }
+          await beforeResult!();
+          return {};
+        } catch {
+          void stop().catch(() => {});
+          return { continue: false };
+        }
+      }] }] },
       maxTurns: launch.maxModelRequests, includePartialMessages: true, persistSession: false,
       spawnClaudeCodeProcess({ command, args }) {
         const expected = [
@@ -315,7 +337,7 @@ function processFor(launch: DriverLaunch) {
 
   async function listen(reads: DriverTurn['reads']) {
     bridge = await timing.measure('cli', 'bridge_listening', () =>
-      startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping));
+      startMcpBridge(reads, () => { bridged = true; return beforeResult!(); }, timing, () => released && !stopping));
     // MCP_TOOL_TIMEOUT alone leaves Claude's shorter silent-call watchdog active.
     return { chickpea: { type: 'http' as const, url: bridge.url, timeout: ENGINE_TURN_MAX_MS } };
   }
@@ -372,6 +394,7 @@ function processFor(launch: DriverLaunch) {
       turn.signal.throwIfAborted();
       live();
     };
+    current = turn;
     beforeResult = () => permit(true);
     let names: string[] | undefined;
     let completed = false;
@@ -457,7 +480,7 @@ function processFor(launch: DriverLaunch) {
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },
       }));
       timing.start('cli', 'input_released')();
-      const answer = await sdkWait('result', readResult(active, turn), null);
+      const answer = await sdkWait('result', readResult(active, turn, permit), null);
       endInput.resolve();
       // No more calls are legal. Release the idle SSE connection before
       // waiting for exit, including clients that drain HTTP before EOF.
@@ -479,8 +502,11 @@ function processFor(launch: DriverLaunch) {
     }
   }
 
-  async function readResult(query: Query, turn: DriverTurn) {
+  async function readResult(query: Query, turn: DriverTurn, permit: () => Promise<void>) {
     const first = timing.start('cli', 'first_answer');
+    let hasContent = false;
+    let stopReason: string | null = null;
+    let previousBlank = false;
     for (;;) {
       const { value: message, done } = await query.next();
       if (done || stopping) throw new Error('Claude Code stopped.');
@@ -507,9 +533,26 @@ function processFor(launch: DriverLaunch) {
       if (message.type === 'stream_event' && message.parent_tool_use_id == null) {
         removeHistory();
         const event = message.event;
-        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
-          if (event.delta.text) first();
+        if (event.type === 'message_start') {
+          hasContent = false;
+          stopReason = null;
+        } else if (event.type === 'content_block_start') {
+          const block = event.content_block;
+          if (block.type === 'tool_use' || block.type === 'text' && block.text) hasContent = true;
+        } else if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+          if (event.delta.text) { hasContent = true; first(); }
           turn.onAnswerDelta?.(event.delta.text);
+        } else if (event.type === 'message_delta') {
+          stopReason = event.delta.stop_reason;
+        } else if (event.type === 'message_stop') {
+          // The CLI returns only the last result, so never continue visible text.
+          const blank = isBlankReply(stopReason, hasContent);
+          if (blank) {
+            if (previousBlank || !turn.rejectedTool) throw new Error('Claude Code reply incomplete.');
+            await turn.rejectedTool(randomUUID());
+            await permit();
+          }
+          previousBlank = blank;
         }
       }
     }

@@ -13,7 +13,7 @@ type Report = { responseId: string; usage: Usage };
 type RunStep = (append: (delta: string) => void, record: (report: Report) => void, unspent: () => void) => Promise<SlackHarnessStep>;
 
 /** Flue gets one native step and the host's report for it. The transcript length says nothing about the worker's usage. */
-export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, run: RunStep) {
+export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, run: RunStep, failed?: (error: unknown) => void) {
   const stream = createAssistantMessageEventStream();
   const base: AssistantMessage = {
     role: 'assistant', api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(),
@@ -63,6 +63,7 @@ export function slackHarnessStream(model: ModelIdentity, signal: AbortSignal, ru
       stream.push({ type: 'toolcall_end', contentIndex, toolCall, partial: call });
       stream.push({ type: 'done', reason: 'toolUse', message: { ...call, ...report, stopReason: 'toolUse' } });
     } catch (error) {
+      if (!signal.aborted) failed?.(error);
       const reason = signal.aborted ? 'aborted' : 'error';
       const hours = error instanceof EngineLinkRefused && error.reason === 'capacity' ? error.monthlyHours : undefined;
       const final: AssistantMessage = { ...(text ? partial() : base), ...report, stopReason: reason,

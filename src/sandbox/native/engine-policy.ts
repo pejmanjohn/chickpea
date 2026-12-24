@@ -33,7 +33,7 @@ export interface ReadContext {
 }
 
 type Read = { read(context: ReadContext): Promise<Outcome> };
-type Forward = { model: string; send(env: OutboundEnv, deps: EngineOutboundDeps, source: ClaimSource): Promise<Response> };
+type Forward = { tools?: ReadonlySet<string>; model: string; send(env: OutboundEnv, deps: EngineOutboundDeps, source: ClaimSource): Promise<Response> };
 
 export function checkWindow(env: OutboundEnv, signal: AbortSignal, source: ClaimSource) {
   const now = Date.now();
@@ -74,7 +74,7 @@ export interface OutboundPolicy {
   retryAfter?(headers: Headers): string | null;
   responseHeaders(headers: Headers): Headers;
   pipeOptions?(request: Request): StreamPipeOptions;
-  scan(report: (value: UsageReport) => Promise<void>, byte: () => void, text: () => void): TransformStream<Uint8Array, Uint8Array>;
+  scan(report: (value: UsageReport) => Promise<void>, byte: () => void, text: () => void, tools?: ReadonlySet<string>): TransformStream<Uint8Array, Uint8Array>;
   traceCheck?: boolean;
   failure?(reason: string, path: string, container: string, refs?: TimingRefs): void;
 }

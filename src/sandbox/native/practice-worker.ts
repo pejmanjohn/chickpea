@@ -3,6 +3,7 @@ import * as v from 'valibot';
 import { engineSpec } from './engine-spec.ts';
 import { threadHistory } from './thread-history.ts';
 import type { PrivateTurn } from '../../agents/native-practice.ts';
+import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { MODEL_EFFORTS } from '../../config/model-effort.ts';
 import type { PracticeJob, PracticeRoute } from '../../state/native-practice-port.ts';
 
@@ -281,6 +282,16 @@ export class PracticeWorker {
           this.limits.changed?.();
         },
         reads: this.bind(turn.reads),
+        rejectedTool: async callId => {
+          if (typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId)) throw new Error('Invalid rejected call.');
+          try {
+            await this.ask({ kind: 'read', seq: ++this.sequence, name: REJECTED_TOOL, args: {}, callId });
+          } catch (error) {
+            if (error instanceof ToolFailure) return;
+            throw error;
+          }
+          throw new Error('Expected a rejected tool result.');
+        },
       }, async steer => {
         const seq = ++this.sequence;
         if (seq === 1 && this.limits.firstPermit) {

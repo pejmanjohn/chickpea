@@ -819,7 +819,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         };
       }
 
-      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool' | 'host-activate', thread?: string) {
+      async function streamedTurn(mode: 'stream' | 'stop-stream' | 'host' | 'host-tool' | 'host-activate' | 'host-cut', thread?: string) {
         const mark = lane.slack.wireLog.length;
         const visible = Promise.withResolvers<void>();
         const deadline = Promise.withResolvers<never>();
@@ -2230,6 +2230,25 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           ]);
           assert.ok(!calls[0]!.result.isError, 'agent-authoring activated');
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'I can propose workspace changes.']]);
+        });
+
+        for (const reason of ['empty', 'thinking', 'max_tokens']) {
+          await t.test('Claude continues a chat after ' + reason, async () => {
+            standIn.seen.script = { calls: [{ name: '$ENDING', args: { reason } }], reply: 'Completed.' };
+            try {
+              const turn = await say({ user: OWNER, text: 'Check the shipment.', mode: 'script' });
+              assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'Completed.']]);
+              assert.deepEqual(turn.reports.map(r => r.seq), [1, 3]);
+              assert.deepEqual(turn.replyRows, turn.reports.map(usageOf));
+              assert.deepEqual(turn.reads, []);
+            } finally { standIn.seen.script = undefined; }
+          });
+        }
+
+        await t.test('a cut after visible text never posts the tail as the answer', async () => {
+          const turn = await streamedTurn('host-cut');
+          assert.deepEqual(turn.reports.map(r => r.seq), [1]);
+          assert.doesNotMatch(JSON.stringify(lane.wire(turn.mark)), /remaining words/);
         });
 
         await t.test('a declared answer reaches Slack while the CLI is still writing it', async t => {
