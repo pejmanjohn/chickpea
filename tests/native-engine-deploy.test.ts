@@ -42,7 +42,7 @@ const vars = {
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const auth = ['auth', 'token', '--json'];
 const list = ['containers', 'images', 'list', '--json', '--filter', '^(' + account + '/)?' + app + '$'];
-const logging = { enabled: true, logs: { enabled: true, invocation_logs: false }, traces: { enabled: false } };
+const logging = { enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false, head_sampling_rate: 1 }, traces: { enabled: false } };
 const application = { name: app, scheduling_policy: 'durable_object' };
 
 function harness(t: TestContext) {
@@ -69,7 +69,7 @@ function harness(t: TestContext) {
     bindingIdentities: { TAG_STATE: 'state' }, schemaGeneration: 'v12',
   };
   const state = {
-    authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
+    probe: false, authorityLag: 0, authorityCalls: 0, pendingIntent: false, changedIntent: false, wrongAuthority: false, loseWhileWaiting: false,
     retainSecrets: false, staleRing: [] as string[], companionVersion: 'version-companion', failedRemoval: '',
     mainCodex: false, keepCodex: false, keepSwitch: false, keepRing: false, wrongRing: false, censusVersion: '', censusEmpty: true, ring: [] as string[], codex: '', puts: [] as string[], expectedAuth: '',
     migration: 'v2', missingTag: false, ownerClass: 'EngineOwner', ownerId: 'c'.repeat(32), ownerScript: name, omitOwner: false,
@@ -111,6 +111,12 @@ function harness(t: TestContext) {
     exited.resolve(code);
   } });
   const tools = {
+    async probeLogs(input: { name: string }) {
+      assert.equal(input.name, name);
+      assert.ok(state.upload);
+      events.push('probe');
+      state.probe = false;
+    },
     signals, holdUntil: () => state.sharedEnd,
     sleep: async (ms: number) => {
       state.clock += ms;
@@ -224,7 +230,7 @@ function harness(t: TestContext) {
         assert.deepEqual(Object.keys(payload), [secret]);
         state.uploadedValue = payload[secret];
         assert.deepEqual(config, {
-          name, account_id: account, main: resolve('src/sandbox/native/engine-worker.ts'),
+          name, account_id: account, main: resolve(state.probe ? 'scripts/fixtures/native-engine-log-worker.mjs' : 'src/sandbox/native/engine-worker.ts'),
           compatibility_date: '2026-09-30', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
           workers_dev: false, preview_urls: false, routes: [],
           observability: logging,
@@ -448,6 +454,20 @@ test('post-deploy readback requires Worker lines alone and automatically parks o
     h.state.settings.observability = observability;
     await assert.rejects(h.run('deploy'), /settings.observability.*Automatic park succeeded/s);
     assert.deepEqual(h.state.vars, inert);
+  }
+});
+
+test('verification refuses missing redaction, changed sampling or export destinations', async t => {
+  for (const drift of [
+    { redact_query_string: undefined }, { redact_query_string: false }, { head_sampling_rate: 0 },
+    ...['logs', 'traces'].flatMap(key => [
+      { [key]: { ...logging[key as 'logs' | 'traces'], destinations: ['external'] } },
+      { [key]: { ...logging[key as 'logs' | 'traces'], head_sampling_rate: 0.5 } },
+    ]),
+  ]) {
+    const h = harness(t);
+    h.state.settings.observability = { ...logging, ...drift };
+    await assert.rejects(h.run('verify'), /settings.observability/);
   }
 });
 
@@ -1057,4 +1077,45 @@ test('remove-main-secret permits only exact retired engine slots alongside dedic
   assert.equal(h.state.leftover, false);
   await h.run('--help');
   assert.match(String(h.output.at(-1)), /Let running turns finish before deploying either Worker/);
+});
+
+test('only an explicit lane rehearsal selects the private fixture and checks the deployed companion', async t => {
+  const h = harness(t);
+  h.state.probe = true;
+  await h.run('deploy', '--probe-logs');
+  assert.ok(h.events.includes('probe'));
+  assert.equal(h.calls.filter(call => call[0] === 'deploy').length, 2);
+  await assert.rejects(h.run('verify', '--probe-logs'), /Usage/);
+});
+
+test('the log proof needs the matching denial and scans complete stored events on every page', async () => {
+  // @ts-expect-error Deployment tooling is JavaScript.
+  const { checkStoredLogs } = await import('../scripts/lib/native-engine-log-probe.mjs');
+  const markers = ['host-secret', 'path-secret', 'query-secret', 'header-secret', 'stderr-secret', 'exception-secret'];
+  const containerRef = 'container_' + 'a'.repeat(24);
+  const metadata = { service: name, requestId: 'same-invocation' };
+  const refusal = { $metadata: metadata, source: { event: 'chickpea.codex.failure', containerRef, path: 'other', reason: 'denied_request' } };
+  const line = { $metadata: metadata, source: { message: JSON.stringify({
+    component: 'engine_egress', event: 'request', method: 'PATCH', path: 'other', status: 520, decision: 'denied_request',
+  }) } };
+  const check = (last: unknown[], abr = 1) => checkStoredLogs({
+    name, markers, containerRef, timeframe: { from: 100, to: 200 },
+    api: async (path: string, method: string, { body }: { body: string }) => {
+      assert.equal(path, '/workers/observability/telemetry/query');
+      assert.equal(method, 'POST');
+      const query = JSON.parse(body);
+      assert.equal(query.dry, true);
+      assert.deepEqual(query.timeframe, { from: 100, to: 200 });
+      assert.deepEqual(query.parameters.filters, []);
+      const events = query.offset ? last : [refusal, ...Array.from({ length: 99 }, (_, id) => ({ $metadata: { id: String(id) } }))];
+      return { run: { status: 'COMPLETED' }, statistics: { abr_level: abr }, events: { events } };
+    },
+  });
+  await check([line]);
+  await assert.rejects(check([]), /missing/);
+  await assert.rejects(check([{ ...line, $metadata: { ...metadata, requestId: 'other' } }]), /missing/);
+  await assert.rejects(check([line], 2), /incomplete/);
+  for (const marker of markers) {
+    await assert.rejects(check([line, { $workers: { event: { request: { url: marker } } } }]), /marker/);
+  }
 });

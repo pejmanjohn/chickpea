@@ -33,8 +33,24 @@ function owner(props: unknown, registry: Policies) {
 class OutboundTiming extends EngineTiming {
   refs: TimingRefs | undefined;
 
+  rejected = false;
+  denied?: (line: unknown) => Promise<void>;
+  writer?: WritableStreamDefaultWriter<Uint8Array>;
+
+  private readonly defer: (task: Promise<unknown>) => void;
+  constructor(defer: (task: Promise<unknown>) => void) { super(); this.defer = defer; }
+
+  send(line: unknown) {
+    try {
+      const task = this.writer ? this.writer.write(new TextEncoder().encode(JSON.stringify(line) + '\n')) : this.denied?.(line);
+      if (task) this.defer(task.catch(() => {}));
+    } catch { /* Never await delivery or propagate a broken stream. */ }
+  }
+
   end() {
-    if (this.refs) this.flush('outbound', this.refs);
+    if (this.refs && this.writer) this.send(this.finishTrace());
+    try { if (this.writer) this.defer(this.writer.close().catch(() => {})); }
+    catch { /* Already closed. */ }
   }
 }
 
@@ -71,15 +87,27 @@ async function answer(
   } else if (env.CHICKPEA_TENANCY !== 'standalone' || installationId !== undefined) return denied('denied_request');
   const installation = installationId ? { installationId } : {};
   const decision = policy.identify(request);
-  if (!decision) return denied('denied_request');
-  if ('response' in decision) return decision;
+  const address = () => {
+    const id = env.ENGINE.idFromString(containerId);
+    return id.toString() === containerId ? id : undefined;
+  };
+  if (!decision || 'response' in decision) {
+    // No check to carry a sink. One background RPC, with no grant or token.
+    timing.denied = line => {
+      const id = address();
+      return id ? env.ENGINE.get(id).recordDenied(engine, line, installationId) : Promise.resolve();
+    };
+    return decision ?? denied('denied_request');
+  }
   const { placeholder } = decision;
-  const id = env.ENGINE.idFromString(containerId);
-  if (id.toString() !== containerId) return denied('denied_request');
+  const id = address();
+  if (!id) return denied('denied_request');
   const stub = env.ENGINE.get(id);
   // Engine-specific placeholder prefixes also bind every RPC to the recorded engine.
   const arrival = await timing.measure('provider', 'grant_check',
-    () => stub.engineEgress({ op: 'check', placeholder, ...installation }, decision.local), result => !result.allow);
+    () => stub.engineEgress({ op: 'check', placeholder, ...installation }, decision.local, engine), result => !result.allow);
+  try { if (arrival.sink) timing.writer = arrival.sink.getWriter(); }
+  catch { /* A missing or broken sink is independent of the grant. */ }
   if (arrival.allow && (decision.local || policy.traceCheck)) timing.refs = arrival.timing;
   if (!arrival.allow || arrival.installationId !== installationId || (!arrival.seq && !decision.local)) return denied('denied_grant');
   const { deploymentId, bindingDigest, seal } = arrival;
@@ -174,7 +202,7 @@ async function answer(
       await storeReport({ state: 'unknown', responseId: '', refusal: { v: 1, kind: 'plan_limit' },
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } });
     } else await interrupted();
-    if (rejected) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
+    timing.rejected = !!rejected;
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = policy.retryAfter?.(upstream.headers);
     return {
@@ -215,7 +243,6 @@ async function answer(
 const LOGGED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 
 export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = companion) {
-  // Keep recognized path labels even on a request with invalid owner props.
   const loggedPath = (url: string) => {
     for (const { policy } of Object.values(registry)) {
       const label = policy.path(url);
@@ -223,33 +250,29 @@ export function engineOutbound(deps: EngineOutboundDeps, registry: Policies = co
     }
     return 'other';
   };
-  return async (request: Request, rawEnv: unknown, props: unknown) => {
-    const began = deps.now();
-    const timing = new OutboundTiming();
+  return async (request: Request, rawEnv: unknown, props: unknown, defer: (task: Promise<unknown>) => void = () => {}) => {
+    let began: number | undefined;
+    try { began = deps.now(); } catch { /* The clock is only for logging. */ }
+    const timing = new OutboundTiming(defer);
     let outcome: Outcome;
-    let target: ReturnType<typeof owner>;
     try {
-      target = owner(props, registry);
+      const target = owner(props, registry);
       outcome = await answer(request, rawEnv, target, deps, timing, registry);
     } catch {
       outcome = denied('failed');
     }
+    try {
+      timing.send({
+        decision: outcome.decision, rejected: timing.rejected,
+        ...('reason' in outcome ? { reason: outcome.reason } : {}),
+        ...(outcome.decision === 'models' ? { modelCount: outcome.modelCount } : {}),
+        method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
+        status: outcome.response.status, seq: outcome.seq, ms: began === undefined ? 0 : deps.now() - began,
+        limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
+        errorCode: outcome.errorCode, errorParam: outcome.errorParam,
+      });
+    } catch { /* Logging cannot affect the answer. */ }
     if (outcome.decision !== 'forwarded' || !outcome.response.body) timing.end();
-    if (target && (outcome.decision === 'denied_request' || outcome.decision === 'denied_grant' || outcome.decision === 'failed')) {
-      try {
-        registry[target.engine]!.policy.failure?.(outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? outcome.reason : outcome.decision, loggedPath(request.url), target.containerId, timing.refs);
-      } catch { /* Timing never gates a turn. */ }
-    }
-    // Only policy-filtered fields belong here. Never log headers or body text.
-    console.log(JSON.stringify({
-      component: 'engine_egress', event: 'request', decision: outcome.decision,
-      ...('reason' in outcome && outcome.reason && /^[a-z_]{1,40}$/.test(outcome.reason) ? { reason: outcome.reason } : {}),
-      ...(outcome.decision === 'models' ? { modelCount: outcome.modelCount } : {}),
-      method: LOGGED_METHODS.has(request.method) ? request.method : 'other', path: loggedPath(request.url),
-      status: outcome.response.status, seq: outcome.seq, ms: deps.now() - began,
-      limits: outcome.limits, errorType: outcome.errorType, planRefusal: outcome.planRefusal,
-      errorCode: outcome.errorCode, errorParam: outcome.errorParam,
-    }));
     return outcome.response;
   };
 }

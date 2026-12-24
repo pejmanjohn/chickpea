@@ -131,10 +131,15 @@ export class EngineTiming {
     }
   }
 
-  flush(process: EngineTrace['process'], refs: TimingRefs) {
+  protected finishTrace() {
     if (this.flushed) return;
     this.flushed = true;
-    emit(process, refs, this.anchorMs ?? Date.now(), this.spans, this.dropped);
+    return { anchorMs: this.anchorMs ?? Date.now(), spans: this.spans, dropped: this.dropped };
+  }
+
+  flush(process: EngineTrace['process'], refs: TimingRefs) {
+    const trace = this.finishTrace();
+    if (trace) emit(process, refs, trace.anchorMs, trace.spans, trace.dropped);
   }
 
   // A cumulative snapshot allows an erased launch to be replaced in the same daemon.

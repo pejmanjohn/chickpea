@@ -1,3 +1,4 @@
+import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { workspaceSource, sealSource, scopeOf, transport } from './fixtures/workspace-source.ts';
 const TOKEN = 'synthetic-workspace-credential-only';
 const claudeSource = await workspaceSource('anthropic', undefined, TOKEN);
@@ -159,7 +160,10 @@ function setup(t: TestContext, options: {
   });
   /** One request through the handler. Its response body is read and checked for credentials. */
   async function send(request: Request) {
-    const response = await handler(request, env, { containerId: OWNER });
+    const receiver = Object.create(env, { ENGINE: { value: {
+      idFromString: env.ENGINE.idFromString, get: (id: { id: string }) => withOutboundLogs(env.ENGINE.get(id)),
+    } } });
+    const response = await handler(request, receiver, { containerId: OWNER });
     const text = await response.text();
     output.clean(text, 'a response body');
     return { response, text };
@@ -723,13 +727,13 @@ test('the CLI\'s policy and settings reads get a fixed 404 here, with no upstrea
   assert.equal(tokenReads(), 0);
 });
 
-test('a request of a denied shape asks no Sandbox, and its log line carries no path or method of the container\'s choosing', async (t) => {
+test('a request of a denied shape only reports to its owner, and its log line carries no path or method of the container\'s choosing', async (t) => {
   const { denied, opened, calls, forwarded, output } = setup(t);
   await denied(h0Request({ url: 'http://api.anthropic.com/v1/messages?beta=true' }), 'plain HTTP');
   await denied(h0Request({ headers: h0Headers({ 'x-api-key': 'k' }) }), 'an API key');
   await denied(h0Request({ url: 'https://api.anthropic.com/v1/messages/The%20customer%20said%20hello' }), 'a path with content');
   await denied(h0Request({ method: 'PROPFIND', url: 'https://api.anthropic.com/v1/ORDER-43-SHIPPED' }), 'a method and path with content');
-  assert.deepEqual(opened, []);
+  assert.deepEqual(opened, [OWNER, OWNER, OWNER, OWNER]);
   assert.deepEqual(calls, []);
   assert.deepEqual(forwarded, []);
   assert.deepEqual(output.requests().map(({ decision, method, path, status }) => ({ decision, method, path, status })), [
@@ -1187,4 +1191,24 @@ test('a late provider failure cannot put provider text in a Worker response stre
   })) });
   const response = await handler(h0Request(), env, { containerId: OWNER });
   await assert.rejects(response.text(), (error: Error) => error.message === 'Companion failed.' && !error.cause);
+});
+
+test('a failed or stalled check sink never delays headers or body, nor adds a grant call', async t => {
+  const { handler, env, calls, output } = setup(t, { permits: 3 });
+  const { engineEgress } = env.ENGINE.get({ id: OWNER });
+  for (const sink of [
+    new WritableStream({ write() { throw new Error('unavailable'); } }),
+    new WritableStream({ write() { return new Promise<void>(() => {}); } }),
+    { getWriter() { throw new Error('closed'); } },
+  ]) {
+    calls.length = 0;
+    env.ENGINE.get = () => ({ async engineEgress(call) {
+      const result = await engineEgress(call);
+      return call.op === 'check' ? { ...result, sink } : result;
+    } });
+    const response = await handler(h0Request(), env, { containerId: OWNER });
+    assert.equal(await response.text(), STREAM);
+    assert.deepEqual(calls.map(c => c.op), ['check', 'spend', 'report', 'report']);
+    assert.deepEqual(output.lines, []);
+  }
 });

@@ -10,6 +10,7 @@ import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 
 import { acquireTargetLock, releaseOwnedTargetLock, targetLockPath } from '../qa/live/safety/lock.ts';
 import { engineInstance, engineUntil } from '../src/sandbox/native/engine-config.ts';
+import { probeLogs as runLogProbe } from './lib/native-engine-log-probe.mjs';
 import { stageEngineImage } from './lib/engine-daemon-bundle.mjs';
 import { assertEnvironmentReleaseAllowed, beginEnvironmentDeployment, completeEnvironmentDeployment,
   preflightEnvironmentMutation, readBoundedAuthorityJson, readEnvironmentDeployReceipt, resolveLaneAuthorityCredentials, recheckEnvironmentMutationAuthority } from './lib/environment-preflight.mjs';
@@ -30,7 +31,7 @@ const day = 86_400_000;
 const inert = { CHICKPEA_TENANCY: 'standalone', CHICKPEA_NATIVE_ENGINES: '[]', CHICKPEA_ENGINE_UNTIL: '0' };
 const commands = ['deploy', 'park', 'delete', 'remove-main-secret'];
 const usage = `Usage: node scripts/native-engine-deploy.mjs plan | verify | park | delete | remove-main-secret [--secret NAME]
-Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine
+Deploy with npm run verify:host -- --wait-ms 300000 npm run deploy -- native-engine [--probe-logs]
 Let running turns finish before deploying either Worker.
 Set CHICKPEA_NATIVE_ENGINES to the installed clients, for example [{"engine":"claude-code"},{"engine":"codex"}].
 Supply CHICKPEA_ENGINE_TRANSPORT_KEY in CHICKPEA_DEPLOY_SECRETS_FILE on both deployments.
@@ -386,11 +387,12 @@ export async function nativeEngineCommand(args, {
   env = process.env, now = Date.now, print = value => console.log(JSON.stringify(value, null, 2)),
   claim = assertLiveEnvironmentClaim, checkIdle = assertEnvironmentReleaseAllowed, lease = requireLaneLease, openWindow = openLaneDeployWindow,
   admit = admitQaCandidate, recheck = recheckQaCandidate, child = runChild, fetchImpl = fetch, signals = process,
-  beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
+  probeLogs = runLogProbe, beginMain = mainSecretMutation, holdUntil = laneHoldUntil, sleep = wait,
 } = {}) {
   const [command, flag, file] = args;
   if (command === '--help' && args.length === 1) return print(usage);
   const deploy = command === 'deploy';
+  const probe = deploy && args.length === 2 && flag === '--probe-logs';
   const plan = command === 'plan';
   const remove = command === 'remove-main-secret';
   const explicitRemoval = remove && args.length === 3 && flag === '--secret' &&
@@ -398,7 +400,7 @@ export async function nativeEngineCommand(args, {
       /^CHICKPEA_CREDENTIAL_KEY_ENGINE_[A-Z0-9_]{1,57}$/.test(file));
   const removal = explicitRemoval ? file : secret;
   const mutating = commands.includes(command);
-  requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval), usage);
+  requireState((mutating || plan || command === 'verify') && (args.length === 1 || explicitRemoval || probe), usage);
   assertEngineInputs(env);
   const target = env.CHICKPEA_DEPLOY_TARGET;
   const worktree = { worktreePath: root, ownerHeadMayMove: !deploy && !remove };
@@ -599,11 +601,20 @@ export async function nativeEngineCommand(args, {
       status.CHICKPEA_ENGINE_UNTIL = vars.CHICKPEA_ENGINE_UNTIL;
       writePrivateJson(statusPath, status);
       print({ expiry });
-      writePrivateJson(configPath, configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE));
+      const config = configFor(name, account, vars, image, env.CHICKPEA_ENGINE_INSTANCE);
+      const publish = async main => {
+        writePrivateJson(configPath, { ...config, main });
+        await uploadSecret(directory, values, run, signals);
+        return inspect(api, name, repository, { image, vars }, { onVersion: record });
+      };
       let report;
       try {
-        await uploadSecret(directory, values, run, signals);
-        report = await inspect(api, name, repository, { image, vars }, { onVersion: record });
+        if (probe) {
+          await publish(join(root, 'scripts/fixtures/native-engine-log-worker.mjs'));
+          await probeLogs({ directory, account, api, name, fence });
+          print({ companionLogProbe: 'passed' });
+        }
+        report = await publish(config.main);
         fence();
         window?.commit(null);
       } catch (error) {

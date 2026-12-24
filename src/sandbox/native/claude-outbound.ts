@@ -39,7 +39,7 @@ const DROPPED_BETA_PREFIX = 'prompt-caching-scope';
 const RESPONSE_HEADERS = ['content-type', 'request-id'];
 // These classes also drive the grant's plan-limit decision. Never copy a header value.
 const statuses = ['allowed', 'allowed_warning', 'rejected'];
-const limitClasses = {
+export const limitClasses = {
   status: statuses, 'overage-status': statuses, 'overage-in-use': ['true', 'false'],
   'overage-disabled-reason': ['out_of_credits'],
   'representative-claim': ['five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_oauth_apps'],

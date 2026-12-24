@@ -4,7 +4,7 @@ import { engineRoutes } from './native-engine-profile.mjs';
 
 export const secret = transportKey;
 export const companionObservability = {
-  enabled: true, logs: { enabled: true, invocation_logs: false }, traces: { enabled: false },
+  enabled: true, redact_query_string: true, logs: { enabled: true, invocation_logs: false, head_sampling_rate: 1 }, traces: { enabled: false },
 };
 export class CompanionError extends Error {}
 
@@ -162,11 +162,22 @@ async function checkExposure(api, name, environment, allowLegacy) {
   const settings = await api('/workers/scripts/' + name + '/settings');
   expect('settings.logpush', settings.logpush, false);
   const telemetry = settings.observability;
+  for (const key of ['logs', 'traces']) {
+    const destinations = telemetry?.[key]?.destinations;
+    const field = 'settings.observability.' + key + '.destinations';
+    if (destinations !== undefined) expect(field + '.length', list(field, destinations).length, 0);
+  }
+  for (const section of ['', 'logs', 'traces']) {
+    const rate = (section ? telemetry?.[section] : telemetry)?.head_sampling_rate;
+    if (rate !== undefined) expect('settings.observability.' + (section ? section + '.' : '') + 'head_sampling_rate',
+      rate, companionObservability.logs.head_sampling_rate);
+  }
   // Only the inspection before replacement may see the previous logs-off upload.
   const off = value => value === undefined || value?.enabled === false;
   if (!(allowLegacy && off(telemetry) && off(telemetry?.logs) && off(telemetry?.traces))) {
     requireState(telemetry?.enabled === true && telemetry.logs?.enabled === true,
       'settings.observability.enabled and settings.observability.logs.enabled must be true. Redeploy the companion with the current script.');
+    expect('settings.observability.redact_query_string', telemetry.redact_query_string, true);
     expect('settings.observability.logs.invocation_logs', telemetry.logs.invocation_logs, false);
     expect('settings.observability.traces.enabled', telemetry.traces?.enabled, false);
   }

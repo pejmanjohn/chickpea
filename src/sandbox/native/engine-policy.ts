@@ -12,7 +12,10 @@ export type OutboundEnv = {
   CHICKPEA_NATIVE_ENGINES?: string;
   ENGINE: {
     idFromString(id: string): { toString(): string };
-    get(id: { toString(): string }): { engineEgress(call: EngineEgressCall, local?: boolean): Promise<EngineEgressResult> };
+    get(id: { toString(): string }): {
+      engineEgress(call: EngineEgressCall, local?: boolean, engine?: string): Promise<EngineEgressResult & { sink?: WritableStream<Uint8Array> }>;
+      recordDenied(engine: string, line: unknown, installationId?: string): Promise<void>;
+    };
   };
   CHICKPEA_TENANCY: string;
   CHICKPEA_ENGINE_UNTIL: string;

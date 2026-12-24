@@ -1,3 +1,4 @@
+import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { claudeSource, transport } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -655,7 +656,7 @@ test('a preview reaches the CLI and the ordinary spend without leaking to logs, 
   await send({ kind: 'permit', seq: permit.seq });
   const handler = engineOutbound({ now: Date.now, fetch: async () => new Response('ok') });
   const env = {
-    ENGINE: { idFromString: (id: string) => id, get: () => ({ engineEgress: f.rawEgress }) },
+    ENGINE: { idFromString: (id: string) => id, get: () => withOutboundLogs({ engineEgress: f.rawEgress }) },
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     ...transport,
   };

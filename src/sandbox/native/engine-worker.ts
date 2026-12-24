@@ -13,6 +13,7 @@ import type { EngineId } from './engine-driver.ts';
 import { engineInstance, engineOwnerCap, engineSandboxId, engineUntil } from './engine-config.ts';
 import { EngineState, pageRefused, type EngineContainer, type EngineDeps } from './engine-container.ts';
 import type { EngineEgressCall, EngineLinkCall, EngineTurnRef, EngineRpc, OwnerRpc } from './engine-contract.ts';
+import { outboundSink, recordOutbound } from './outbound-log.ts';
 import { engineModelOutbound } from './engine-outbound.ts';
 import { companionInstallation, EngineStore, type EngineStorage } from './engine-store.ts';
 
@@ -169,7 +170,26 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
       return this.#router?.spare(action) ?? { ok: false, reason: 'unavailable' } as const;
     });
   }
-  engineEgress(call: EngineEgressCall, local = false) {
+  async recordDenied(engine: string, line: unknown, installationId?: string) {
+    try {
+      if (this.#state && installationId === this.#installationId) recordOutbound(engine, this.ctx.id.toString(), line);
+    } catch { /* No retry for telemetry. */ }
+  }
+
+  async engineEgress(call: EngineEgressCall, local = false, engine?: string) {
+    const reply = await this.#egress(call, local);
+    try {
+      if (engine && call?.op === 'check' && this.#state && call.installationId === this.#installationId) {
+        // Return a one-way byte stream on the existing check. The request and
+        // its final timing aren't known until after we return the grant.
+        const refs = reply.allow && 'timing' in reply ? reply.timing : undefined;
+        return { ...reply, sink: outboundSink(engine, this.ctx.id.toString(), refs) };
+      }
+    } catch { /* Logging is optional. */ }
+    return reply;
+  }
+
+  #egress(call: EngineEgressCall, local: boolean) {
     return companionCall(async () => {
       const installationId = this.#installationId;
       if (!this.#state || call?.installationId !== installationId) return { allow: false } as const;
@@ -199,10 +219,10 @@ export class NativeEngine extends DurableObject<CompanionEnv> implements EngineR
 }
 
 export class EngineOutbound extends WorkerEntrypoint<CompanionEnv> {
-  declare protected readonly ctx: { props: unknown };
+  declare protected readonly ctx: { props: unknown; waitUntil(task: Promise<unknown>): void };
 
   fetch(request: Request) {
-    return companionCall(() => engineModelOutbound(request, this.env, this.ctx.props));
+    return companionCall(() => engineModelOutbound(request, this.env, this.ctx.props, task => this.ctx.waitUntil(task)));
   }
 }
 

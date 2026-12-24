@@ -1,3 +1,4 @@
+import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { scopeOf, codexSource, transport, accessToken } from './fixtures/workspace-source.ts';
 const scope = scopeOf(codexSource);
 import assert from 'node:assert/strict';
@@ -229,7 +230,7 @@ test('Codex egress logs only fixed endpoint labels, with no data from unknown re
   const env = {
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('startup requested a credential'); },
-    ENGINE: { idFromString: (id: string) => id, get: () => ({
+    ENGINE: { idFromString: (id: string) => id, get: () => withOutboundLogs({
       async engineEgress({ op }: { op: string }) {
         assert.equal(op, 'check');
         return { allow: true, seq: 0 };
@@ -259,7 +260,7 @@ test('Codex refusals log the safe code and parameter independently, never provid
   const env = {
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     ...transport,
-    ENGINE: { idFromString: String, get: () => ({
+    ENGINE: { idFromString: String, get: () => withOutboundLogs({
       async engineEgress({ op }: { op: string }) { return { allow: true, ...scope, ...(op === 'spend' && { source: codexSource }), seq: 1, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } }; },
     }) },
   };
@@ -331,7 +332,7 @@ test('only a verified Codex launch can read model metadata, without spending or 
       reads++;
       return transport.CHICKPEA_ENGINE_TRANSPORT_KEY;
     },
-    ENGINE: { idFromString: String, get: () => ({
+    ENGINE: { idFromString: String, get: () => withOutboundLogs({
       async engineEgress(call: unknown) {
         if ((call as { op: string }).op === 'models') {
           assert.deepEqual(call, { op: 'models', seq: 1, placeholder, ...scope });
@@ -559,7 +560,7 @@ test('the pin discards large local definitions before pruning remaining composit
   assert.equal((await check(schema({ anyOf: [huge] }), schema({}))).kind, 'responses');
 });
 
-test('Codex names local refusals on the outbound invocation before any daemon reply', async t => {
+test('Codex names local refusals through the object before any daemon reply', async t => {
   const warn = t.mock.method(console, 'warn', () => {});
   const info = t.mock.method(console, 'info', () => {});
   const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: turn };
@@ -567,7 +568,7 @@ test('Codex names local refusals on the outbound invocation before any daemon re
   const env = {
     CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     get NATIVE_ENGINE_CODEX_AUTH() { return assert.fail('refusal read a credential'); },
-    ENGINE: { idFromString: String, get: () => ({
+    ENGINE: { idFromString: String, get: () => withOutboundLogs({
       async engineEgress({ op }: { op: string }) {
         if (op === 'spend') spent++;
         return { allow: true, seq: 1, timing: refs, binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) } };

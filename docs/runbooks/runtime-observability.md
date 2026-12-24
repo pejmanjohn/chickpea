@@ -206,6 +206,13 @@ private. If verification finds legacy logs-off settings, redeploy the
 companion with the current script before verifying again. If an older
 verifier expects disabled logs, update the verifier.
 
+On an idle, claimed standalone QA lane with the normal companion deploy
+environment, run `npm run verify:host -- --wait-ms 600000 npm run deploy -- native-engine --probe-logs`.
+The temporary private entry point sends a marked request, writes to container
+stderr and triggers a guarded RPC exception. After ingestion, the check requires
+the matching denial and rejects any marker in the stored window. It publishes
+the normal entry point on success. A failed upload check follows automatic park.
+
 ## Correlated invocations and traces
 
 Use the same `/query` body with `view: 'invocations'` to group events by request
