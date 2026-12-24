@@ -82,7 +82,7 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
   const agent = config.getAgent(assignment.agentId);
   const app = localGatewayAppStores(stores);
   Object.assign(assignment, { model, agent });
-  const slack = { deleted: false, lookups: 0, failures: new Set<number>() };
+  const slack = { deleted: false, lookups: 0, failures: new Set<number>(), holds: new Map<number, Promise<void>>() };
   turn.text = 'Order?';
   if (source) {
     const installation = config.ensureWorkspaceInstallation({ workspaceId: turn.workspaceId, transportMode: 'gateway',
@@ -107,7 +107,11 @@ async function staged(t: TestContext, installationId = 'fixture_a', linked = tru
       workspaceId: turn.workspaceId,
       async call(operation: string) {
         if (operation === 'auth.test') return { user_id: 'UBOT', team_id: turn.workspaceId };
-        if (operation === 'users.info' && slack.failures.has(++slack.lookups)) throw new Error('Slack unavailable');
+        if (operation === 'users.info') {
+          const lookup = ++slack.lookups;
+          await slack.holds.get(lookup);
+          if (slack.failures.has(lookup)) throw new Error('Slack unavailable');
+        }
         if (operation === 'users.info') return { user: { id: turn.userId, name: 'Member', team_id: turn.workspaceId,
           deleted: slack.deleted, is_bot: false, is_app_user: false, is_restricted: false, is_ultra_restricted: false, is_stranger: false } };
         if (operation === 'conversations.info') return { channel: { id: turn.channelId, name: 'orders', is_member: true, is_private: false, is_archived: false,
@@ -261,6 +265,25 @@ test('hosted web chat checks do not extend the minute or keep the answer after d
     assert.equal(stores.turnJobs.webTurnChecks.has(f.job.id), false);
     assert.equal(typeof await check(), 'string');
   }));
+
+for (const denied of [true, false]) {
+  test('a late Slack yes for a web permit ' + (denied ? 'is refused once a later ask was denied' : 'stands beside a later yes'), t =>
+    withCloudflareUserAgent(async () => {
+      linkedPorts(t);
+      const { env, stores, request, slack } = await staged(t, 'fixture_a', true, 'web');
+      const permit = () => authorizeEngineSource(stores, env, { ...request, hosted: { ...request.hosted, phase: 'permit' } }, true);
+      const held = Promise.withResolvers<void>();
+      const lookup = slack.lookups + 1;
+      slack.holds.set(lookup, held.promise);
+      const late = permit();
+      while (slack.lookups < lookup) await new Promise(resolve => setImmediate(resolve));
+      slack.deleted = denied;
+      assert.equal(typeof await permit(), denied ? 'string' : 'object');
+      slack.deleted = false;
+      held.resolve();
+      assert.equal(typeof await late, denied ? 'string' : 'object');
+    }));
+}
 
 test('hosted web chat gives the web recovery reply after two unavailable permit reads without a launch', t =>
   withCloudflareUserAgent(async () => {
