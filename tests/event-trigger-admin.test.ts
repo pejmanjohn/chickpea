@@ -250,7 +250,13 @@ test('an interrupted MCP edit can bind only the accounts from the original reque
   const edit = { ...SAVE, triggerId, version, name: 'Read only the event', connectionIds: [] };
   const interrupted = mcp(true, failing(config, 'putAgentScheduleReference', away));
   await interrupted('maker', 'save_event_trigger', edit, 'temporarily_unavailable');
-  assert.equal((await call('maker', 'list_event_triggers')).triggers[0].needs, 'edit');
+  const incomplete = await call('maker', 'list_event_triggers', { triggerId });
+  const [rowBeforeRetry] = incomplete.triggers;
+  assert.equal(rowBeforeRetry.needs, 'edit');
+  assert.equal(rowBeforeRetry.canEdit, false);
+  assert.equal(rowBeforeRetry.definition, undefined);
+  assert.match(incomplete.nextStep, /identical request/);
+  await call('maker', 'save_event_trigger', { ...edit, version: rowBeforeRetry.version, connectionIds: SAVE.connectionIds }, 'not_allowed');
   await call('maker', 'save_event_trigger', { ...edit, connectionIds: SAVE.connectionIds }, 'changed_since_read');
   assert.equal((await call('maker', 'save_event_trigger', edit)).trigger.needs, null);
   const [row] = (await call('maker', 'list_event_triggers', { triggerId })).triggers;
@@ -266,7 +272,9 @@ test('MCP enforces editor, Channel, capability and account boundaries before any
   await call('stranger', 'check_event_trigger', sample, 'not_allowed');
   await call('maker', 'check_event_trigger', sample, 'invalid_input');
   await call('maker', 'check_event_trigger', { ...sample, sender: 'linear' }, 'invalid_input');
-  await call('maker', 'check_event_trigger', { ...sample, sender: 'stripe', event: 'oops' }, 'invalid_input');
+  const invalid = await call('maker', 'check_event_trigger', { ...sample, sender: 'stripe', event: 'oops' }, 'invalid_input');
+  assert.match(invalid.error.message, /invented JSON/);
+  assert.doesNotMatch(invalid.error.message, /paste/i);
   const secret = 'whsec_' + 'a'.repeat(26);
   await call('maker', 'check_event_trigger', { ...sample, sender: 'stripe', event: JSON.stringify({ type: secret }) }, 'invalid_input');
   await call('maker', 'save_event_trigger', { ...SAVE, task: 'Use ' + secret }, 'invalid_input');

@@ -338,7 +338,9 @@ Agent editors use `get_guide` with topic `triggers` to set up an incoming webhoo
 3. Show the task, Channel, event rule, grouping, time zone, and chosen connections. After agreement, call `save_event_trigger`. An identical retry uses the same key. Only the person the trigger runs as can edit it. Send the current version and keep the sender, Channel, and time zone unchanged.
 4. For a new trigger, open the Agent in Admin and choose **Triggers** and **Set up**. Admin handles the address, signing secret, paid preview, and deletion. Read the trigger again after the sender delivers a test. A signed delivery sets `connected` even if the rule rejects the event. Verify a Slack post separately.
 
-Use `control_event_trigger` to pause or resume a trigger with its version. An editor who cannot see the Channel can still stop the trigger. After a conflict, read the current definition and confirm the revised change.
+Edits apply to waiting events. After a conflict, read the current definition and confirm the revised change. If an interrupted edit left its connections unknown, retry the identical request with its original key or choose the accounts again in Admin.
+
+Use `control_event_trigger` to pause or resume a trigger with its version. An editor who cannot see the Channel can still stop the trigger. Before pausing, explain that Chickpea discards waiting events and ignores deliveries until the trigger resumes.
 
 ## Run history
 

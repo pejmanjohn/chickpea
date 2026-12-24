@@ -292,7 +292,7 @@ async function saveAndBind(
 }
 
 /** Not so after an edit that was cut off before its connections were saved. */
-const boundAsSaved = (routine: RoutineDefinition, reference: AgentScheduleReference) =>
+export const boundAsSaved = (routine: RoutineDefinition, reference: AgentScheduleReference) =>
   reference.boundRoutineVersion === (routine.authorityBindingVersion ?? routine.version);
 
 export function triggerStatus(request: TriggerAccess, { routine, reference }: Trigger, channel: SlackChannel | undefined, source: KeptEventSource | undefined) {

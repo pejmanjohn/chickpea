@@ -584,7 +584,7 @@ export const FIVE_ZERO_TOOLS = {
   }),
   control_event_trigger: tool({
     title: 'Pause or resume an event trigger',
-    description: 'Pause a webhook trigger to stop future runs or resume it with its saved task, Channel and permissions. Applies immediately. Send the version from list_event_triggers. Does not send an event or change the signing secret.',
+    description: 'Pause or resume a webhook trigger immediately. Before pausing, explain that Chickpea discards waiting events and ignores new ones while paused. Confirm the change. Resuming only accepts future events. Send the version from list_event_triggers.',
     input: triggers.controlEventTriggerInput,
     output: triggers.eventTriggerChangeOutput,
     write: writeHints({ destructive: true }),

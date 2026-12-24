@@ -27,4 +27,10 @@ Call `save_event_trigger` once with a fresh idempotencyKey. Reuse it only for an
 
 After the sender sends a test, read `list_event_triggers` with triggerId. Report connected, paused and what still needs attention separately. Connected means a signed delivery reached Chickpea. A test ping may start no run. Never claim delivery to Slack without checking the post.
 
-For an edit read the full definition first. Preserve every unchanged field, including conditions and connections. Only the person it runs as can edit it. Send triggerId and version. A new sender, Channel or time zone needs a new trigger. On a stale version, read again and confirm the revised proposal. Use `control_event_trigger` with the current version to pause or resume. Deletion and secret replacement happen in Admin.
+## 4. Change or pause a trigger
+
+For an edit, read the full definition first. Preserve every unchanged field, including conditions and connections. Only the person it runs as can edit it. Explain that waiting events will use the updated task and permissions. Send triggerId and version. A new sender, Channel or time zone needs a new trigger. On a stale version, read again and confirm the revised proposal.
+
+If an interrupted edit has no definition, never guess which accounts it should use. Retry only the identical request with its original key, or have the owner choose the connections again in Admin.
+
+Before pausing, explain that Chickpea discards waiting events and ignores deliveries while paused. Resuming cannot recover them. Wait for agreement, then use `control_event_trigger` with the current version. Deletion and secret replacement happen in Admin.

@@ -4,7 +4,7 @@ import type { z } from 'zod';
 import { AuthorizationError } from '../../auth/permissions.ts';
 import { EVENT_SCHEMES } from '../../events/schemes.ts';
 import {
-  checkSample, checkSchema, controlTrigger, createSchema, createTrigger, editSchema, editTrigger,
+  boundAsSaved, checkSample, checkSchema, controlTrigger, createSchema, createTrigger, editSchema, editTrigger,
   findTrigger, Refusal, REFUSALS, refusalOf, shownChannel, triggerStatus, usableConnections,
   type Trigger, type TriggerAccess,
 } from '../../events/trigger-management.ts';
@@ -36,6 +36,9 @@ async function withAgent<T>(deps: FiveZeroDeps, agentId: string, run: (access: T
     if (error instanceof AuthorizationError) fail('not_allowed', 'You need access to this Channel.');
     const refusal = refusalOf(error);
     if (!refusal) throw error;
+    if (refusal.code === 'sample_not_json') {
+      fail('invalid_input', 'Use a valid invented JSON example. Leave out real deliveries and credentials.');
+    }
     const message = REFUSALS[refusal.code] ?? 'Chickpea could not apply that trigger request.';
     if (refusal.code === 'routine_version_conflict') {
       fail('changed_since_read', message, { nextStep: 'Read list_event_triggers again before changing it.' });
@@ -93,7 +96,8 @@ async function project(access: TriggerAccess, trigger: Trigger, detail: boolean)
   };
   if (!channel || !source) return row;
   const name = displayName(routine.name);
-  const withheld = sensitive(JSON.stringify([routine.name, routine.taskText, source.filter, source.correlationPath]));
+  const withheld = !boundAsSaved(routine, reference) ||
+    sensitive(JSON.stringify([routine.name, routine.taskText, source.filter, source.correlationPath]));
   return {
     ...row, name, canEdit: row.canEdit && !withheld, channelId: channel.id, channelName: channel.name ?? null,
     sender: source.scheme, connected: source.heard === true,
@@ -129,6 +133,8 @@ export async function listEventTriggers(deps: FiveZeroDeps, input: z.output<type
       agentId, available: access.available, senders: [...EVENT_SCHEMES], examples: choices, triggers, connections, ...link(deps, agentId),
       ...(!triggerId && start + page.length < rows.length ? { nextAfter: page.at(-1)!.triggerId } : {}),
       nextStep: !access.available ? REFUSALS.triggers_unavailable! :
+        triggers.some(row => row.needs === 'edit') ?
+        'Connection choices for an interrupted edit are unknown. Retry the identical request with its original key or have the owner choose the connections again in Admin.' :
         'Read one trigger by triggerId before editing it. To connect a sender, open the Agent in Admin, then Triggers and Set up. Never request a signing secret in chat.',
     };
   });
@@ -177,7 +183,9 @@ export async function saveEventTrigger(deps: FiveZeroDeps, input: Save): Promise
     const expected = expectedVersion(access, trigger, version);
     const { sender, channelId, timezone, ...editable } = body;
     const current = await project(access, trigger, false);
-    if (!current.canEdit) fail('not_allowed', 'This trigger cannot be edited here. Its owner can review it in Admin.');
+    const interrupted = !boundAsSaved(trigger.routine, trigger.reference);
+    const completingSave = interrupted && expected < trigger.routine.version && current.sender !== undefined;
+    if (!current.canEdit && !completingSave) fail('not_allowed', 'This trigger cannot be edited here. Its owner can review it in Admin.');
     if (sender !== current.sender || channelId !== current.channelId || timezone !== trigger.routine.timezone) {
       fail('invalid_input', 'Create a new trigger to change the sender, Channel or time zone.');
     }
