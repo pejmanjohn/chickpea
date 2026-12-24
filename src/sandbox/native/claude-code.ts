@@ -113,6 +113,8 @@ function processFor(launch: DriverLaunch) {
   let spare: SpareProcess | undefined;
   let active: Query | undefined;
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
+  let bridged = false;
+  let current: DriverTurn | undefined;
   let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
@@ -146,6 +148,25 @@ function processFor(launch: DriverLaunch) {
       ...(restore?.maxThinkingTokens ? { thinking: { type: 'enabled', budgetTokens: restore.maxThinkingTokens } } : {}),
       cwd, pathToClaudeCodeExecutable: launch.binary, env: { ...env }, systemPrompt: '',
       tools: [], allowedTools: ['mcp__chickpea'], strictMcpConfig: true,
+      hooks: { PostToolBatch: [{ timeout: ENGINE_TURN_MAX_MS / 1000, hooks: [async input => {
+        if (input.hook_event_name !== 'PostToolBatch') return {};
+        // A mixed batch already obtained its continuation through the MCP bridge.
+        const handled = bridged;
+        bridged = false;
+        if (handled || !input.tool_calls.length) return {};
+        try {
+          if (!released || !current?.rejectedTool) throw new Error('Unexpected tool batch.');
+          for (const call of input.tool_calls) {
+            live();
+            await current.rejectedTool(call.tool_name, call.tool_input, call.tool_use_id);
+          }
+          await beforeResult!();
+          return {};
+        } catch {
+          void stop().catch(() => {});
+          return { continue: false };
+        }
+      }] }] },
       maxTurns: launch.maxModelRequests, includePartialMessages: true, persistSession: false,
       spawnClaudeCodeProcess({ command, args }) {
         const expected = [
@@ -315,7 +336,7 @@ function processFor(launch: DriverLaunch) {
 
   async function listen(reads: DriverTurn['reads']) {
     bridge = await timing.measure('cli', 'bridge_listening', () =>
-      startMcpBridge(reads, () => beforeResult!(), timing, () => released && !stopping));
+      startMcpBridge(reads, () => { bridged = true; return beforeResult!(); }, timing, () => released && !stopping));
     // MCP_TOOL_TIMEOUT alone leaves Claude's shorter silent-call watchdog active.
     return { chickpea: { type: 'http' as const, url: bridge.url, timeout: ENGINE_TURN_MAX_MS } };
   }
@@ -372,6 +393,7 @@ function processFor(launch: DriverLaunch) {
       turn.signal.throwIfAborted();
       live();
     };
+    current = turn;
     beforeResult = () => permit(true);
     let names: string[] | undefined;
     let completed = false;

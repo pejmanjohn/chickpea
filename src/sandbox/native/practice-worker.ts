@@ -258,7 +258,10 @@ export class PracticeWorker {
     return result.promise;
   }
 
+  private aliases = new Set<string>();
+
   private bind(tools: v.InferOutput<typeof reads>): PrivateTurn['reads'] {
+    this.aliases = new Set(tools.map(tool => tool.name));
     return tools.map(tool => {
       const read = (args: Record<string, unknown>, callId?: string) => this.ask({
         kind: 'read', seq: ++this.sequence, name: tool.name, args, ...(callId ? { callId } : {}),
@@ -281,6 +284,20 @@ export class PracticeWorker {
           this.limits.changed?.();
         },
         reads: this.bind(turn.reads),
+        rejectedTool: async (name, args, callId) => {
+          if (typeof name !== 'string' || !/^[\w-]{1,128}$/.test(name) ||
+              typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId) ||
+              !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid rejected call.');
+          // A bare Claude name can equal a live MCP alias. Never dispatch it, even to an older host.
+          if (this.route.harness === 'codex' || this.aliases.has(name)) name = '!' + name;
+          try {
+            await this.ask({ kind: 'read', seq: ++this.sequence, name, args: args as Record<string, unknown>, callId });
+          } catch (error) {
+            if (error instanceof ToolFailure) return;
+            throw error;
+          }
+          throw new Error('Expected a rejected tool result.');
+        },
       }, async steer => {
         const seq = ++this.sequence;
         if (seq === 1 && this.limits.firstPermit) {

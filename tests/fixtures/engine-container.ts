@@ -176,7 +176,7 @@ export function setup(t: TestContext, execution?: DaemonOptions['execution'], ti
   t.after(() => container.stopSessions());
 
   const sources = new Map<string, ClaimSource>();
-  const rawEgress = (call: EngineEgressCall) => engine.egress(call);
+  const rawEgress = (call: EngineEgressCall, local?: boolean) => engine.egress(call, local);
   function link(call: EngineLinkCall) {
     const ref = 'turn' in call ? call.turn.installation : call.deploymentId ??
       (storage.value && (storage.value as EngineRecord).slot ? grant()?.deploymentId : undefined);

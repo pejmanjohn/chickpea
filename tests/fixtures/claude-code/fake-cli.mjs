@@ -88,6 +88,7 @@ async function attach(servers) {
 }
 
 const init = { commands: [], models: [], agents: [], claude_code_version: '2.1.345', session_state: 'idle' };
+let batchHook, batchDone;
 let agents, received, receipt = 'pinned';
 const consumed = [];
 const lines = createInterface({ input: process.stdin });
@@ -117,6 +118,11 @@ for await (const line of lines) {
     });
     continue;
   }
+  if (type === 'control_response' && batchDone) {
+    batchDone();
+    batchDone = undefined;
+    continue;
+  }
   if (type !== 'control_request') process.exit(2);
   report.control.push(request.subtype);
   if (mode.startsWith('hang-') || ['observe', 'early-post', 'wrong-tools', 'refused'].includes(mode)) save();
@@ -130,6 +136,7 @@ for await (const line of lines) {
   let response = {};
   switch (request.subtype) {
     case 'initialize':
+      batchHook = request.hooks?.PostToolBatch?.[0]?.hookCallbackIds[0];
       if (flags.has('--resume')) {
         const path = flags.get('--resume');
         report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
@@ -283,6 +290,16 @@ async function respond() {
     return call(request);
   }
 
+  async function batch(...calls) {
+    if (!batchHook) return;
+    const done = Promise.withResolvers();
+    batchDone = done.resolve;
+    print({ type: 'control_request', request_id: 'batch_' + calls[0].tool_use_id, request: {
+      subtype: 'hook_callback', callback_id: batchHook, input: { hook_event_name: 'PostToolBatch', tool_calls: calls },
+    } });
+    await done.promise;
+  }
+
   function startHelper() {
     const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     helper.unref();
@@ -307,6 +324,19 @@ async function respond() {
     return;
   }
   await modelRequest();
+  if (mode.startsWith('reject-')) {
+    const missing = { tool_name: 'Read', tool_input: { path: 'a' }, tool_use_id: 'call_first' };
+    const lookup = use(tools[0].name, { order: '43' });
+    if (mode === 'reject-mixed') {
+      await singleCall(lookup);
+      await batch(missing, { tool_name: lookup.name, tool_input: lookup.input, tool_use_id: lookup.id });
+    } else {
+      if (mode === 'reject-two') await batch(missing, { ...missing, tool_name: 'bash', tool_use_id: 'call_second' });
+      else await batch(missing);
+      if (mode === 'reject-recover') await singleCall(lookup);
+    }
+    return answer('Done');
+  }
   if (mode === 'page') {
     await singleCall(use(requested, { order: '43' }));
     await modelRequest();
@@ -324,7 +354,8 @@ async function respond() {
     // A later edit in the same thread must not reuse a durable generation call ID.
     const prefix = mode === 'picture-script' ? 'toolu_picture_' + process.pid + '_' : 'toolu_edit_';
     for (const [index, { name, args }] of script.calls.entries()) {
-      await singleCall(use(name, args, prefix + (report.resume ? 'resume_' : '') + index));
+      if (name === '$REJECT') await batch({ tool_name: 'submit_routine_result', tool_input: args, tool_use_id: prefix + index });
+      else await singleCall(use(name, args, prefix + (report.resume ? 'resume_' : '') + index));
       text = await modelRequest();
     }
     answer(mode === 'picture-script' ? text : script.reply);

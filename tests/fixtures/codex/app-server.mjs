@@ -90,6 +90,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
     send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
   } else if (method === 'thread/start') {
     if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
+    if (mode === 'slack-rejected') assert.equal(params.experimentalRawEvents, true);
     selected = params.model;
     slackRead = params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
     send({ id, result: {
@@ -108,6 +109,14 @@ createInterface({ input: process.stdin }).on('line', async line => {
       return process.stdout.write([3, 2, 1].map(n => JSON.stringify(batchCall(n)) + '\n').join(''));
     }
     switch (mode) {
+      case 'slack-rejected': {
+        notify('rawResponseItem/completed', { item: { type: 'function_call', call_id: 'call_missing', name: 'missing', arguments: '{"n":1}' } });
+        notify('rawResponse/completed', { usage });
+        notify('rawResponseItem/completed', { item: { type: 'function_call_output', call_id: 'call_missing', output: 'unsupported call: missing' } });
+        reportUsage();
+        await model();
+        return finish();
+      }
       case 'slack-deadline':
         return finish((JSON.stringify(injected) + params.input[0].text).match(/The shipping deadline is (\w+)\./)?.[1] ?? 'Unknown');
       case 'slack-picture-script':

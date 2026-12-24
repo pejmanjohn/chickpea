@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
 
+import { REJECTED_TOOL } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { enginePermitAuthority } from '../config/engine-authority.ts';
@@ -196,7 +197,7 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   const tools = new Map<string, string>();
   const reads = bindings.map(({ name, alias }) => {
     const tool = mounted.find((item) => item.name === name);
-    if (!tool || !alias || tools.has(alias)) throw new Error('Unavailable Slack tool.');
+    if (!tool || !alias || alias.startsWith('!') || tools.has(alias)) throw new Error('Unavailable Slack tool.');
     tools.set(alias, name);
     return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
   });
@@ -540,7 +541,7 @@ export class SlackHarnessTurn {
         result.toolName !== pending.name || result.toolCallId !== pending.callId ||
         call?.type !== 'toolCall' || call.id !== pending.callId || call.name !== pending.name ||
         !isDeepStrictEqual(call.arguments, pending.args) ||
-        !getCurrentTools(messages).some(({ name }) => name === pending.name)) {
+        (pending.name === REJECTED_TOOL ? !result.isError : !getCurrentTools(messages).some(({ name }) => name === pending.name))) {
       throw new Error('Missing or mismatched Slack tool result.');
     }
     const lastUser = messages.findLastIndex((item, i) => i < index && item.role === 'user' && !isCurrentRequestContinuationMarker(item));
@@ -554,6 +555,7 @@ export class SlackHarnessTurn {
       ...(result.isError ? { error: true as const } : {}) };
     const command: Extract<Command, { kind: 'result' }> = { kind: 'result', seq: pending.seq, ...response };
     delete session.pending;
+    if (pending.name === REJECTED_TOOL) return command;
     if (this.submission.tools === 'mounted') {
       const bindings = bindTools(messages, this.submission, session.fileCheck);
       const { name, callId, args } = pending;
@@ -646,6 +648,7 @@ export class SlackHarnessTurn {
   private async advance(messages: Message[], signal: AbortSignal, onDelta?: (delta: string) => void, summary?: SummaryTurn): Promise<SlackHarnessStep> {
     signal.throwIfAborted();
     const last = messages.findLastIndex((item) => item.role !== 'system' && !isCurrentRequestContinuationMarker(item));
+    const rejected = this.session?.pending?.name === REJECTED_TOOL;
     let command = summary ? await this.summary(summary, signal) :
       messages[last]?.role === 'toolResult' ? await this.result(messages, last, signal) : await this.start(messages, signal);
     const session = this.session;
@@ -783,11 +786,17 @@ export class SlackHarnessTurn {
           ...(followUp ? { followUp: followUp.text } : {}) };
         continue;
       }
-      const name = session.bindings.tools.get(event.name);
+      const bound = session.bindings.tools.get(event.name);
+      const name = bound ?? REJECTED_TOOL;
       const { seq, args } = event;
       // An MCP client need not expose the provider's call id.
       const callId = event.callId ?? session.link.job.submissionId + '_' + seq;
-      if (!permitted || !name || this.calls.has(callId)) throw new Error('Unexpected Slack tool.');
+      // Only more unbound calls can follow a rejection without an intervening model request.
+      if ((!permitted && !(afterTool && rejected && !bound)) || this.calls.has(callId) ||
+          (!bound && (summary || !/^!?[\w-]{1,128}$/.test(event.name) ||
+            getCurrentTools(messages).some(tool => tool.name === REJECTED_TOOL))) || bound === REJECTED_TOOL) {
+        throw new Error('Unexpected Slack tool.');
+      }
       await this.authorize(session, signal, 'read');
       this.calls.add(callId);
       const preamble = sent ? { preamble: sent } : {};

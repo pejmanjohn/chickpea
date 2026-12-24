@@ -299,6 +299,10 @@ export class EngineState {
   private pending?: { epoch: string; boot: string; message: Delivery; prediction?: Claim };
   private poll?: AbortController;
   private usageReady?: () => void;
+  private continuation?: {
+    epoch: string; spent: number; spentSeq: number; callId?: string; seq?: number;
+    permit: PromiseWithResolvers<boolean>;
+  };
   private demands = new Set<EngineTurnRef>();
   private tail = Promise.resolve();
   private verified: string | undefined;
@@ -570,7 +574,7 @@ export class EngineState {
     this.verified = slot.epoch;
   }
 
-  async egress(raw: EngineEgressCall): Promise<EngineEgressResult> {
+  async egress(raw: EngineEgressCall, local = true): Promise<EngineEgressResult> {
     const { store, container } = this.deps;
     try {
       const call = v.parse(engineEgressCall, raw);
@@ -622,7 +626,21 @@ export class EngineState {
         if (!result.allow) return result;
         return result;
       };
-      if (call.op === 'check') return decide(await store.read());
+      if (call.op === 'check') {
+        const slot = await store.read();
+        const result = decide(slot);
+        // Codex can POST before the app-server reports a locally rejected
+        // function. Hold that POST for the same batch's actual permit only.
+        const wait = this.continuation;
+        if (local || !result.allow || result.seq || !wait || slot.phase !== 'active' ||
+            slot.epoch !== wait.epoch || this.verified !== wait.epoch || slot.grant.spent !== wait.spent) return result;
+        if (!await within(wait.permit.promise, 15_000) || !wait.callId) return deny;
+        const current = await this.current(wait.epoch);
+        const ready = decide(current);
+        if (current.phase !== 'active' || current.grant.spent !== wait.spent ||
+            !ready.allow || !ready.binding || ready.seq !== wait.seq) return deny;
+        return { ...ready, binding: { ...ready.binding, rejectedCallId: wait.callId } };
+      }
       const spend = call.op === 'spend' ? this.instance?.timing.start('provider', 'spend_commit') : undefined;
       const result = await store.change(({ slot }) => decide(slot)).catch(error => {
         spend?.('error');
@@ -630,9 +648,15 @@ export class EngineState {
       });
       spend?.(result.allow ? 'ok' : 'refused');
       if (!result.allow) return result;
-      if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend') this.instance?.timing.firstRequest?.();
       const slot = await store.read();
+      if (call.op === 'report' && call.report.state === 'final' && slot.phase === 'active' && slot.grant.catalog &&
+          slot.epoch === this.verified && slot.grant.placeholder === call.placeholder &&
+          slot.grant.spentSeq === call.report.seq && slot.grant.permittedSeq === call.report.seq &&
+          (this.continuation?.epoch !== slot.epoch || this.continuation.spent !== slot.grant.spent)) {
+        this.continuation = { epoch: slot.epoch, spent: slot.grant.spent, spentSeq: call.report.seq, permit: Promise.withResolvers<boolean>() };
+      }
+      if (call.op === 'report' && call.report.state !== 'started') this.usageReady?.();
       if (call.op === 'spend' && (slot.phase !== 'active' ||
           slot.grant.spentSeq !== call.seq || slot.grant.permittedSeq !== call.seq ||
           !slot.grant.source || !result.source || envelopeDigest(slot.grant.source) !== envelopeDigest(result.source))) return deny;
@@ -1169,6 +1193,12 @@ export class EngineState {
       }
       if (!reply?.ok || reply.boot !== active.boot) throw new Error('Lost session.');
       const progress = readProgress(job, reply.reply);
+      const wait = this.continuation;
+      if (wait && (cleanup || command.kind === 'permit' && command.seq > wait.spentSeq)) {
+        wait.permit.resolve(command.kind === 'permit' && command.seq === wait.seq && epoch === wait.epoch &&
+          active.grant.spent === wait.spent && progress.kind === 'running');
+        delete this.continuation;
+      }
       if (progress.kind === 'stopped' && active.grant.session === 'open') timing.unavailable(job.harness);
       if (progress.kind === 'read') {
         await store.change(({ slot }) => {
@@ -1228,6 +1258,16 @@ export class EngineState {
         // The CLI can start a tool before the stream's final usage delta.
         // Keep the read pending at the daemon until accounting catches up.
         return { ok: true, spent, ...accepted, reply: { job, progress: { kind: 'running' } } };
+      }
+      const batch = this.continuation;
+      if (batch && batch.epoch === epoch && batch.spent === spent && progress.kind !== 'running' && progress.kind !== 'model') {
+        if (progress.kind === 'read' && progress.name.startsWith('!') && progress.callId) {
+          batch.callId = progress.callId;
+          batch.seq = progress.seq + 1;
+        } else {
+          batch.permit.resolve(false);
+          delete this.continuation;
+        }
       }
       if (progress.kind === 'read' && progress.name === 'read_slack_file') {
         // A poll can report the same pending read again.
@@ -1597,6 +1637,8 @@ export class EngineState {
     const slot = await store.read();
     if ((slot.phase !== 'closing' && slot.phase !== 'draining') || slot.epoch !== epoch) return slot.phase === 'retired';
     this.verified = undefined;
+    this.continuation?.permit.resolve(false);
+    delete this.continuation;
     delete this.joined;
     delete this.pending;
     const timing = this.instance?.epoch === epoch ? this.instance.timing : undefined;

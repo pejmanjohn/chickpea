@@ -68,7 +68,7 @@ const cases = [
   'installation unanswered Claude', 'installation timeout Codex', 'installation paid RPC Claude',
   'installation paused Claude', 'installation paused Codex', 'installation busy event Claude',
   'installation renew Codex', 'installation stale Claude', 'installation resumed Claude',
-  'hosted pin', 'workspace default', 'channel', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
+  'hosted pin', 'workspace default', 'channel', 'rejected tool', 'direct Codex', 'Codex look', 'once', 'manual', 'recurring', 'no op', 'plain text', 'memory save',
   'edited before claim', 'edited before claim Codex', 'unrelated edit',
   ...['stop', 'erase', 'release'].flatMap(kind => ['Claude', 'Codex'].map(engine => 'lost ' + kind + ' ' + engine)),
   'Pause during tool', 'stop', 'erase', 'release', 'cleanup never confirmed', 'missing receipt', 'receipt race', 'lost dispatch',
@@ -478,7 +478,8 @@ for (const scenario of cases) {
     seen.mode = looking || images ? 'picture-script' : 'script';
     seen.limit = scenario === 'plan refusal' || mode === 'limit';
     if (scenario === 'cleanup never confirmed') seen.lose = 'cleanup';
-    const before = looking ? [look]
+    const before = scenario === 'rejected tool' ? [{ name: '$REJECT', args: { outcome: 'no_op', message: '' } }]
+      : looking ? [look]
       : scenario.startsWith('long ') ? Array.from({ length: 34 }, () => inspect)
       : scenario === 'memory replacement' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 1, body: '42' } }]
       : scenario === 'memory save' ? [inspect, { name: 'update_agent_memory', args: { expectedRevision: 0, body: '42' } }]
@@ -978,7 +979,13 @@ for (const scenario of cases) {
       }
       assert.equal(seen.spends, scenario === 'file correction' || scenario === 'file continuation' ? 4 : before.length + 1);
       assert.equal(seen.launches.length, scenario === 'memory replacement' || scenario === 'file continuation' ? 2 : 1);
-      if (scenario === 'memory replacement' || scenario === 'Codex look') {
+      if (scenario === 'rejected tool') {
+        assert.equal(posts().length, 1);
+        assert.match(seen.toolResults[0]!, /not found/);
+        assert.equal(run().toolCallCount, 0);
+        assert.equal(run().sideEffects?.uncertainWrites, 0);
+      }
+      if (scenario === 'memory replacement' || scenario === 'Codex look' || scenario === 'rejected tool') {
         const first = JSON.parse(String(lane.db.get('SELECT engine_run_json FROM routine_runs WHERE id=?', occurrenceId)!.engine_run_json)).firstJobId;
         const ids = lane.db.all("SELECT request_id FROM usage_model_requests WHERE purpose='reply' ORDER BY rowid");
         assert.deepEqual(ids.map(row => row.request_id), seen.reports.map((_, i) => i ? first + ':' + (i + 1) : first));

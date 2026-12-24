@@ -42,6 +42,7 @@ const count = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const name = v.pipe(v.string(), v.regex(/^[\w-]{1,128}$/));
 
 export interface CodexBinding {
+  rejectedCallId?: string;
   placeholder: string;
   model: string;
   effort: string;
@@ -341,6 +342,11 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
       return { kind: 'deny', reason: 'body_shape' };
     }
     const { client_metadata, prompt_cache_key } = checked.output;
+    if (binding.rejectedCallId) {
+      const last = checked.output.input.at(-1);
+      if (last?.type !== 'function_call_output' || last.call_id !== binding.rejectedCallId ||
+          typeof last.output !== 'string' || !last.output.startsWith('unsupported call: ')) return { kind: 'deny', reason: 'tools' };
+    }
     const first = checked.output.input[0];
     const tools = 'tools' in checked.output ? checked.output.tools :
       first?.type === 'additional_tools' ? first.tools[0].tools : [];

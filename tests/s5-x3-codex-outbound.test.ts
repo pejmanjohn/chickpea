@@ -608,3 +608,13 @@ test('a legacy or stripped Codex grant reply cannot trigger an operator read', a
     assert.equal(reads, 0);
   }
 });
+
+test('a held Codex POST must end in the matching local rejection', async () => {
+  const check = (id: string, output: string) => decideCodexEgress(new Request(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ ...body, input: [message,
+      { ...body.input[1], name: 'missing' }, { ...body.input[2], output }] }),
+  }), { ...binding, rejectedCallId: id });
+  assert.equal((await check('call_1', 'unsupported call: missing')).kind, 'responses');
+  assert.equal((await check('call_2', 'unsupported call: missing')).kind, 'deny');
+  assert.equal((await check('call_1', 'ok')).kind, 'deny');
+});

@@ -10,6 +10,8 @@ import {
   createNativeEngineInterceptor, registerNativeEngineModel, TRANSCRIPT_OMITTED_NOTICE, withEngineTurn,
 } from '../src/agents/native-engine-provider.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
+import { EngineLinkRefused } from '../src/sandbox/native/engine-host.ts';
+import { opaqueTurnRef } from '../src/observability/runtime-latency.ts';
 import type { SlackHarnessStep } from '../src/agents/slack-harness.ts';
 import {
   configureModelRequestRecorder, createModelAccessInterceptor, resetModelAccessForTests, withDeploymentLane, withModelRequestPurpose,
@@ -66,9 +68,9 @@ function engineTurn(step: () => Promise<SlackHarnessStep>, report?: EngineReport
 }
 
 /** One model request of `purpose` through the registered provider, and the usage row it left. */
-async function request(purpose: ModelRequestPurpose, turn?: EngineTurn): Promise<{ message: AssistantMessage; row: ModelRequestRecord }> {
+async function request(purpose: ModelRequestPurpose, turn?: EngineTurn, signal = new AbortController().signal): Promise<{ message: AssistantMessage; row: ModelRequestRecord }> {
   const before = records.length;
-  const send = () => provider.streamSimple(model, context, { signal: new AbortController().signal }).result();
+  const send = () => provider.streamSimple(model, context, { signal }).result();
   const message = await withDeploymentLane(undefined, `run_${before}`, purpose, () => turn ? withEngineTurn(turn, send) : send());
   assert.equal(records.length, before + 1, 'one usage row for the request');
   return { message, row: records[before]! };
@@ -336,4 +338,35 @@ test('a plan refusal reaches the occurrence even when the CLI failed and its usa
   assert.equal(message.stopReason, 'error');
   assert.deepEqual(tokens(row), [0, 0, 0, 0]);
   assert.doesNotMatch(JSON.stringify(message), /plan_limit|CLI exited/);
+});
+
+test('a failed engine step reports one closed reason and only the opaque turn reference', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const job = 'unlogged-input';
+  for (const [detail, reason] of [
+    ['Slack worker ended or lost its place.', 'worker'], ['Unexpected Slack tool.', 'tool'],
+    ['Unexpected second Slack model request.', 'second_request'], ['Slack worker expired.', 'expired'],
+    ['Slack turn access ended.', 'access'], ['Missing or mismatched Slack tool result.', 'result'],
+    ['Unexpected Slack answer.', 'answer'], ['Unexpected Slack answer prefix.', 'prefix'],
+    ['Unexpected Slack follow-up receipt.', 'receipt'], ['Slack worker cleanup unconfirmed.', 'cleanup'],
+    ['Missing Slack usage report.', 'usage'], ['link', 'link'], ['untrusted error with content', 'other'],
+  ] as const) {
+    warn.mock.resetCalls();
+    const { turn } = engineTurn(async () => { throw detail === 'link' ? new EngineLinkRefused('lost') : new Error(detail); });
+    assert.equal((await request('reply', { ...turn, failureJobId: () => job })).message.stopReason, 'error');
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[{
+      event: 'chickpea.native_engine.step_failed', reason, turnRef: opaqueTurnRef(job),
+    }]]);
+  }
+  warn.mock.resetCalls();
+  for (const refusal of [
+    { v: 1, kind: 'plan_limit' }, { v: 1, kind: 'rejected', id: 'private' }, { v: 1, kind: 'renew', id: 'private' },
+  ] as const) {
+    const { turn } = engineTurn(async () => { throw new Error('failed'); }, { ...finalReport, state: 'unknown', refusal });
+    await request('reply', { ...turn, failureJobId: () => job });
+  }
+  const stop = new AbortController();
+  const stopped = engineTurn(async () => { stop.abort(); throw new Error('stopped'); });
+  await request('reply', { ...stopped.turn, failureJobId: () => job, stopped: () => true }, stop.signal);
+  assert.deepEqual(warn.mock.calls, []);
 });

@@ -196,7 +196,10 @@ for (const engine of ['claude-code', 'codex'] as const) {
       [520, fence === 'lost refusal' ? 1 : 2, 0, Number(fence === 'lost commit')]);
   });
 
-  test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', async t => {
+  test(engine + ' parks, claims, calls a tool, accounts twice and revokes on terminal erase', t => runTurn(t, false));
+  if (isCodex) test('codex holds a rejected continuation for its fresh permit', t => runTurn(t, true));
+
+  async function runTurn(t: TestContext, rejected: boolean) {
     const dir = mkdtempSync(join(tmpdir(), 'engine-wiring-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const binary = join(dir, 'fake');
@@ -207,6 +210,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       ...launch, ...fixtureLauncher, binary, home, sweep: () => true, fixtureMessagesUrl: url,
       uid: process.getuid!(), gid: process.getgid!(), caFile: '/fixture',
     }, entry));
+    const retry = Promise.withResolvers<void>();
     const sent: number[] = [];
     const reads: number[] = [];
     const env = {
@@ -253,7 +257,13 @@ for (const engine of ['claude-code', 'codex'] as const) {
         assert.deepEqual(await catalog.json(), { models: [{ slug: binding.model }] });
         assert.equal(f.grant()!.spent, 0);
       }
-      const response = await send(model(placeholder));
+      if (rejected && sent.length) retry.resolve();
+      const response = await send(rejected && sent.length ? new Request(endpoint, {
+        method: 'POST', headers: { ...headers, authorization: 'Bearer ' + placeholder },
+        body: JSON.stringify({ ...body, input: [body.input[0],
+          { ...body.input[1], call_id: 'call_missing', name: 'missing' },
+          { ...body.input[2], call_id: 'call_missing', output: 'unsupported call: missing' }] }),
+      }) : model(placeholder));
       res.writeHead(response.status).end(await response.text());
     });
     server.listen(0, '127.0.0.1');
@@ -262,7 +272,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
     const url = 'http://127.0.0.1:' + address.port;
-    writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' ${isCodex ? 'intercept' : 'observe'} '${log}' ${isCodex ? url : ''} "$@"\n`,
+    writeFileSync(binary, `#!/bin/sh\nexec '${process.execPath}' '${fake}' ${rejected ? 'slack-rejected' : isCodex ? 'intercept' : 'observe'} '${log}' ${isCodex ? url : ''} "$@"\n`,
       { mode: 0o755 });
     const host = engineHost(undefined, ref.turnJobId, { sandbox: { engineLink: f.link } });
     assert.ok(host.authorizeSource!(isCodex ? codexSource : claudeSource));
@@ -285,9 +295,17 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await link.exchange({ job: link.job, command });
     assert.equal((await send((isCodex ? anthropic : responses)(placeholder))).status, 520);
     const tool = await poll();
-    assert.ok(tool.kind === 'read' && tool.name === 'echo');
+    assert.ok(tool.kind === 'read' && tool.name === (rejected ? '!missing' : 'echo'));
+    if (rejected) {
+      const timer = setTimeout(() => retry.reject(new Error('Missing continuation request.')), 5000);
+      try { await retry.promise; } finally { clearTimeout(timer); }
+      assert.equal(f.grant()!.permittedSeq, 1);
+      assert.equal(tool.callId, 'call_missing');
+      assert.deepEqual(tool.args, { n: 1 });
+      assert.deepEqual(sent, [1]);
+    }
     assert.deepEqual(host.takeReport()?.usage, { input: 10, output: 3, cacheRead: 2, cacheWrite: 0 });
-    await link.exchange({ job: link.job, command: { kind: 'result', seq: tool.seq, output: 'OK' } });
+    await link.exchange({ job: link.job, command: { kind: 'result', seq: tool.seq, output: 'OK', ...(rejected ? { error: true } : {}) } });
     const permit = await poll();
     assert.ok(permit.kind === 'model');
     await link.exchange({ job: link.job, command: { kind: 'permit', seq: permit.seq } });
@@ -308,7 +326,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
     assert.deepEqual(reads, isCodex ? [0, 1, 2] : [1, 2]);
     assert.ok(!readFileSync(log, 'utf8').includes(accessToken));
     assert.doesNotMatch(readFileSync(log, 'utf8'), /fixture-account|Bearer fixture/);
-  });
+  }
 
   test(engine + ' binds the effective effort and refuses a mismatched request before spending', async t => {
     const f = setup(t);

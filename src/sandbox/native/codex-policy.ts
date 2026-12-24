@@ -64,6 +64,7 @@ export const responsesPolicy: OutboundPolicy = {
       const { binding } = arrival;
       if (!binding && request.method !== 'GET') return denied('denied_grant');
       const decision = await timing.measure('provider', 'body_read', () => decideCodexEgress(request, {
+        ...(binding?.rejectedCallId && { rejectedCallId: binding.rejectedCallId }),
         placeholder, model: arrival.seq && binding ? binding.model : '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
       }), result => result.kind === 'deny');
       if (decision.kind === 'local') return localReply(arrival.seq);

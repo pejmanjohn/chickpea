@@ -397,9 +397,44 @@ test('a mounted tool keeps its Flue name across reserved names, collisions and t
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
 });
 
-test('a worker cannot invoke a tool absent from the selected set', async () => {
+test('unbound calls, including unselected mounted names, can only return errors', async () => {
+  const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: 'write' },
+    { ...read, seq: 3, name: 'Read', callId: 'next' }, { kind: 'model', seq: 4 }, { kind: 'answer', text: 'Done' }]);
+  const messages: Message[] = [{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question];
+  for (const id of ['call', 'next']) {
+    const step = await turn.step(messages, signal);
+    assert.ok(step.kind === 'tool');
+    assert.equal(step.callId, id);
+    assert.equal(step.name, 'cp_rejected_tool');
+    messages.push(fauxAssistantMessage(fauxToolCall(step.name, { order: '42' }, { id }), { stopReason: 'toolUse' }),
+      { ...result, toolName: step.name, toolCallId: id, isError: true });
+  }
+  assert.deepEqual(await turn.step(messages, signal), { kind: 'answer', text: 'Done' });
+  assert.deepEqual(sent.map(c => c.kind), ['start', 'permit', 'result', 'result', 'permit']);
+  await turn.close();
+});
+
+test('an unbound call cannot claim success, invoke a tool without a permit or supply an unsafe name', async () => {
+  for (const mode of ['success', 'bound', 'spaces', 'long']) {
+    const { turn } = harness([{ kind: 'model', seq: 1 },
+      { ...read, name: mode === 'spaces' ? 'bad name' : mode === 'long' ? 'x'.repeat(129) : 'missing' },
+      { ...read, seq: 3, callId: 'next' }]);
+    const messages = [system, question];
+    if (mode === 'success' || mode === 'bound') {
+      const step = await turn.step(messages, signal);
+      assert.ok(step.kind === 'tool');
+      await assert.rejects(turn.step([...messages,
+        fauxAssistantMessage(fauxToolCall(step.name, { order: '42' }, { id: step.callId }), { stopReason: 'toolUse' }),
+        { ...result, toolName: step.name, isError: mode !== 'success' }], signal),
+        mode === 'success' ? /mismatched/ : /Unexpected Slack tool/);
+    } else await assert.rejects(turn.step(messages, signal), /Unexpected Slack tool/);
+    await turn.close();
+  }
+});
+
+test('a worker cannot invoke a tool when the rejected name is mounted', async () => {
   const { turn, sent } = harness([{ kind: 'model', seq: 1 }, { ...read, name: 'write' }]);
-  await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'write' }] }, question], signal), /Unexpected Slack tool/);
+  await assert.rejects(turn.step([{ ...system, toolsAdded: [tool, { ...tool, name: 'cp_rejected_tool' }] }, question], signal), /Unexpected Slack tool/);
   await turn.close();
   assert.deepEqual(sent.map(({ kind }) => kind), ['start', 'permit', 'stop', 'erase']);
 });
