@@ -40,6 +40,7 @@ import {
 } from '../src/config/platform-funding.ts';
 import { buildSemanticActivityContext, registerActivityContext } from '../src/activity/status.ts';
 import { readWebPage } from '../src/web/page.ts';
+import { reserveMonthlyWebSearch } from '../src/web/monthly-searches.ts';
 import { createWebTools, webRequest } from '../src/web/tools.ts';
 import type { WebSearchProvider } from '../src/web/search.ts';
 import { createWebTurn, WEB_READS_PER_TURN, WEB_SEARCHES_PER_TURN, type WebTurnState } from '../src/web/turn.ts';
@@ -353,6 +354,7 @@ let webTurnStart: WebTurnState = { turnKey: 'fees-web', reads: 0, searches: 0, s
 const searched: string[] = [];
 let searchAnswers = true;
 const searchService: WebSearchProvider = {
+  reserve: async () => undefined,
   async search(query) {
     searched.push(query);
     if (!searchAnswers) throw new Error('search service down');
@@ -362,6 +364,10 @@ const searchService: WebSearchProvider = {
 
 /** The web tools as a turn mounts them, over the synthetic web, answering the requester's message. */
 function WebProbe() {
+  return useWebProbe();
+}
+
+function useWebProbe(searchStore?: SqliteSettingsStore) {
   useModel(`${ANTHROPIC_COMPAT_PROVIDER_ID}/${SCRIPTED_MODEL}`);
   const turn = createWebTurn('fees-web', webTurnStart);
   for (const tool of createWebTools({
@@ -369,7 +375,13 @@ function WebProbe() {
     request: webRequest(DOCS_ASKED),
     agentSpaces: [],
     readPage: (url) => readWebPage(url, { cloudflare: true, fetch: docsWeb }),
-    searchProvider: async () => searchService,
+    searchProvider: async (turnKey, toolCallId) => ({
+      ...searchService,
+      ...(searchStore && { reserve: () => reserveMonthlyWebSearch({
+        env: { ...hostedEnv(), CHICKPEA_WEB_MONTHLY_SEARCH_CAP: '' }, store: () => searchStore,
+        turnKey, toolCallId, now: new Date('2026-10-21T12:00:00Z'),
+      }) }),
+    }),
   })) useTool(tool);
   return 'Read the docs.';
 }
@@ -813,6 +825,20 @@ test('a web_search refused before it goes out posts no task row', { timeout: 20_
     assert.deepEqual(tiers(posts.slice(before)), ['chat:posted'], `${query} posts no task row`);
   }
   assert.deepEqual(searched, [], 'nothing reached the search service');
+});
+
+test('search 2,001 is refused before the provider, the reply completes and posts no task', { timeout: 20_000 }, async (t) => {
+  const posts = hostedPort(t);
+  interceptors(t, replyRun(hostedEnv()));
+  const searchStore = new SqliteSettingsStore(':memory:');
+  t.after(() => searchStore.close());
+  await searchStore.setSetting('web.monthlySearches.2026-10', JSON.stringify({ count: 2_000, reservationIds: [] }));
+  webTurnStart = { turnKey: 'fees-web', reads: 0, searches: 0, sourced: [] };
+  searched.length = 0;
+  scriptedProvider([searches('fees api pagination'), answers]);
+  assert.deepEqual(await slackTurn('fees-search-monthly', () => useWebProbe(searchStore)), { text: 'done' });
+  assert.deepEqual(searched, []);
+  assert.deepEqual(tiers(posts), ['chat:posted']);
 });
 
 test('a web_search that went out posts its task row, even when the service failed', { timeout: 20_000 }, async (t) => {

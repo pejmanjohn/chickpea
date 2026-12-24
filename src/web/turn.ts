@@ -27,6 +27,7 @@ export interface WebTurnState {
 }
 
 export interface WebTurn {
+  readonly turnKey: string;
   /** Takes one of the turn's page reads; false when none are left. */
   takeRead(): boolean;
   /** Takes one of the turn's searches; false when none are left. */
@@ -51,6 +52,7 @@ export function createWebTurn(
     persist(next);
   };
   return {
+    turnKey: current.turnKey,
     takeRead() {
       if (current.reads >= WEB_READS_PER_TURN) return false;
       update({ ...current, reads: current.reads + 1 });

@@ -148,7 +148,7 @@ export async function workload(storage: FakeObjectStorage, turns: (stores: TagSt
       const { config, settings } = stores;
       const now = Date.now();
       mock.timers.setTime(SCENARIO_NOW);
-      writeConfigStorageScenario(() => ({ config, settings, workspaceConnections: false, memberConnections: false }), db);
+      writeConfigStorageScenario(() => ({ config, settings, workspaceConnections: false, memberConnections: false, monthlySearches: false }), db);
       mock.timers.setTime(now);
       const shared = config.listWorkspaceInstallations().flatMap(w => config.listConnectionAccounts(w.workspaceId))
         .find(account => account.id === 'connection_scenario_notes_shared')!;
@@ -240,7 +240,7 @@ export async function readWorkload(dir: string, storage: FakeObjectStorage, ids:
       assert.ok(definition.deletedAt && definition.workId && definition.bindingId);
       return {
         binding: readStagedCodingWorkerBindingFrom(sql, instance), run: readStagedCodingWorkerRunFrom(sql, submission),
-        config: await readConfigStorageScenario(() => ({ config, settings, memberConnections: false, workspaceConnections: false }), db),
+        config: await readConfigStorageScenario(() => ({ config, settings, memberConnections: false, workspaceConnections: false, monthlySearches: false }), db),
         user: identity.getUser(who.userId), membership: identity.getMembership(who.membershipId),
         auth: identity.getAuthControl(), operations: identity.listAuthOperations(), owner: identity.getOwnerClaim(),
         organization: identity.getOrganization(), external: identity.listExternalIdentities(),

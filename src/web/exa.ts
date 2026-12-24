@@ -32,12 +32,13 @@ export function webSearchConfigured(env: Record<string, unknown> | undefined): b
  */
 export function webSearchProvider(
   env: Record<string, unknown> | undefined,
-  options: { fetch?: typeof fetch } = {},
+  options: { reserve: WebSearchProvider['reserve']; fetch?: typeof fetch },
 ): WebSearchProvider | undefined {
   const apiKey = envValue(env, WEB_SEARCH_KEY_ENV);
   if (!apiKey) return undefined;
   const send = options.fetch ?? globalThis.fetch.bind(globalThis);
   return {
+    reserve: options.reserve,
     async search(query, signal): Promise<WebSearchHit[]> {
       const response = await send(EXA_SEARCH_URL, {
         method: 'POST',

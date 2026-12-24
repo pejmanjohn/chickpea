@@ -1,5 +1,5 @@
 {
-  "scenario": "9548eae51194314aa5aa7277215a59a4a4fbb3648f10183244b44fe513bd72c7",
+  "scenario": "c4f477c9e6644bb31123bec78dcb1463fc2e5686c0cd2838062ff47b706b668d",
   "contract": {
     "schemaVersion": 12,
     "schemaMarker": "agent-first-v1",
@@ -64,6 +64,7 @@
       "slack.gateway.binding.v1": 1,
       "slack.gateway.claim.v1": 1,
       "slack.gateway.deploymentIdentity.v1": 1,
+      "web.monthlySearches.*": 1,
       "website_login_state.*": 1
     },
     "credentialPurposes": {
@@ -1490,6 +1491,9 @@
       },
       "slack.gateway.deploymentIdentity.v1": {
         "\"slack.gateway.deploymentIdentity.v1\"": "{\"createdAt\":1791997200000,\"deploymentId\":\"deployment_scenario\",\"privateKeyEnvelope\":{\"algorithm\":\"AES-GCM-256\",\"ciphertext\":\"c2NlbmFyaW8tY2lwaGVydGV4dA\",\"keyId\":\"scenario-key\",\"nonce\":\"c2NlbmFyaW8tbm9uY2U\",\"version\":1},\"publicKey\":{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"c2NlbmFyaW8tcHVibGljLXg\",\"y\":\"c2NlbmFyaW8tcHVibGljLXk\"},\"version\":1}"
+      },
+      "web.monthlySearches.*": {
+        "\"web.monthlySearches.2026-10\"": "{\"count\":1,\"reservationIds\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}"
       },
       "website_login_state.*": {
         "\"website_login_state.wl_5ce4a2105ce4a2105ce4a2105ce4a210\"": "{\"contextId\":\"ctx_scenario_billing\",\"lastUsedAt\":1792080000000}",
