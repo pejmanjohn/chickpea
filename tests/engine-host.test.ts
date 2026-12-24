@@ -371,6 +371,30 @@ for (const prior of ['replacement', 'prediction']) {
   });
 }
 
+for (const relaunch of [false, true]) {
+  test('a scheduled run ' + (relaunch ? 'refused its relaunch' : 'refused at its first launch') + ' at the monthly limit is ' +
+      (relaunch ? 'never ' : '') + 'reported unspent', async t => {
+    const { occurrenceHost } = await import('../src/sandbox/native/engine-host.ts');
+    const reported = t.mock.fn(async (_unspent?: boolean) => {});
+    let claims = 0;
+    const host = occurrenceHost(undefined, {
+      occurrenceId: 'occ_1' as never, instanceId: turn.instanceId, submissionId: crypto.randomUUID(), firstJobId: crypto.randomUUID(),
+      agentId: turn.agentId, runsAsMembershipId: 'mem_1', engine: 'claude-code', model: 'anthropic/' + turn.apiModel,
+      expiresAt: Date.now() + 60_000,
+    }, { onPlanLimit: reported, sandbox: { engineLink: async call => call.op === 'claim' && ++claims > (relaunch ? 1 : 0)
+      ? { ok: false, reason: 'capacity', monthlyHours: 150 } : { ok: true, spent: 1, occurrenceReport: 1, sourceVersion: 1,
+        sourceRevision: claudeSource.revision, bindingDigest: claudeSource.bindingDigest } } });
+    const start = async () => {
+      assert.ok(host.authorizeSource(claudeSource));
+      const link = host.open();
+      await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
+    };
+    if (relaunch) await start();
+    await quiet(() => assert.rejects(start(), error => error instanceof EngineLinkRefused && error.monthlyHours === 150));
+    assert.deepEqual(reported.mock.calls.map(call => call.arguments), [[!relaunch]]);
+  });
+}
+
 test('a monthly refusal on reconnect cannot prove the first attempt went unspent', async () => {
   const calls: EngineLinkCall[] = [];
   const host = engineHost({
