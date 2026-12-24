@@ -7,8 +7,7 @@
  * holds one signed request can change any header its sender did not sign, so
  * the body is read by its own bytes and never by a header. Two things still
  * rest on unsigned headers, because their senders sign nothing better:
- * GitHub's and Sentry's event types, and Zendesk's and some of Attio's
- * delivery IDs.
+ * GitHub's and Sentry's event types, and Zendesk's delivery IDs.
  */
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
@@ -33,6 +32,11 @@ export const LINEAR_TIME_TOLERANCE_MS = 8 * 60 * 60_000;
  * is kept for longer than this. An event is worth no run after a day.
  */
 export const RESENT_TIME_TOLERANCE_MS = 24 * 60 * 60_000;
+/**
+ * Jira and PagerDuty sign no time for the request, but say when the event
+ * happened. One older than this is a copy: its key goes a day later.
+ */
+export const EVENT_AGE_LIMIT_MS = 6 * 24 * 60 * 60_000;
 
 export interface SignedRequest {
   headers: Pick<Headers, 'get'>;
@@ -68,11 +72,13 @@ interface Scheme {
   /** Where one request can carry several events: the list in its body. The rest of this then reads one of them. */
   events?(payload: Record<string, unknown>): unknown;
   type(headers: Pick<Headers, 'get'>, event: Record<string, unknown>): unknown;
-  /** The sender's own ID for the event, where it is signed. `at` is its place in the request. */
-  id?(headers: Pick<Headers, 'get'>, event: Record<string, unknown>, at: number): unknown;
+  /** The sender's own ID for the event, where it is signed. */
+  id?(headers: Pick<Headers, 'get'>, event: Record<string, unknown>): unknown;
   /** The time inside a signed body, where the headers carry none. */
   bodyTime?(payload: Record<string, unknown>): unknown;
   timeTolerance?: number;
+  /** When the event happened, where its body says so and nothing else is signed that would age. */
+  happenedAt?(payload: Record<string, unknown>): unknown;
   /** The sender's test of the address, or news of its own app. Told from the signed body. */
   ping?(payload: Record<string, unknown>): boolean;
   /** Whether it may send its JSON in a form's `payload` field. */
@@ -172,7 +178,7 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     id: (headers) => headers.get('x-zendesk-webhook-invocation-id')?.slice(0, 200),
   },
   // Its body holds the time to the millisecond, so no two events have the same one.
-  jira: { ...signsBody('x-hub-signature', 'sha256='), type: (_headers, payload) => payload.webhookEvent },
+  jira: { ...signsBody('x-hub-signature', 'sha256='), type: (_headers, payload) => payload.webhookEvent, happenedAt: (payload) => payload.timestamp },
   pagerduty: {
     header: 'x-pagerduty-signature',
     encoding: 'hex',
@@ -185,20 +191,17 @@ const SCHEMES: Record<EventScheme, Scheme> = {
     type: (_headers, payload) => within(payload.event).event_type,
     id: (_headers, payload) => within(payload.event).id,
     ping: (payload) => within(payload.event).event_type === 'pagey.ping',
+    happenedAt: (payload) => Date.parse(String(within(payload.event).occurred_at)),
   },
   // As its webhook sends an event unless somebody rewrites the body there. Its own events are named `$like_this`.
   posthog: { ...STANDARD_WEBHOOKS, type: (_headers, payload) => { const { event } = within(payload.event); return typeof event === 'string' ? event.replace(/^\$/, '') : event; } },
   granola: { ...STANDARD_WEBHOOKS, type: (_headers, payload) => payload.event_type },
   attio: {
     ...signsBody('attio-signature'),
-    events: (payload) => payload.events,
+    // It signs neither an ID nor a time, only which record it is about. Something is created once, so its body tells
+    // a repeat. The same field can change twice, and nothing signed tells that from a copy, so changes are not taken.
+    events: ({ events }) => Array.isArray(events) ? events.filter((event) => String(within(event).event_type).endsWith('.created')) : events,
     type: (_headers, event) => event.event_type,
-    // It signs neither an ID nor a time, only which record changed. Something is created once, so its body tells a
-    // repeat. The same field can change twice, and only an unsigned ID tells that from a repeat.
-    id: (headers, event, at) => {
-      const delivery = headers.get('idempotency-key')?.slice(0, 200);
-      return delivery && !String(event.event_type).endsWith('.created') ? `${delivery}:${at}` : undefined;
-    },
   },
   customer_io: {
     header: 'x-cio-signature',
@@ -254,11 +257,13 @@ export function readSignedEvent(scheme: EventScheme, secret: string, request: Si
 
   const payload = readBody(request.body, rules.form === true);
   if (rules.bodyTime && !recent(rules.bodyTime(within(payload)), now, tolerance)) return { kind: 'refused' };
+  const happenedAt = rules.happenedAt?.(within(payload));
+  if (typeof happenedAt === 'number' && now - happenedAt > EVENT_AGE_LIMIT_MS) return { kind: 'refused' };
   const told = whatItTells(rules, request.headers, payload);
   if (told.kind !== 'events') return told;
   const signed = createHash('sha256').update(claim.prefix ?? '').update('\0').update(request.body).digest('hex');
   return { kind: 'events', events: told.events.map(({ type, payload: event }, at) => {
-    const id = rules.id?.(request.headers, within(event), at);
+    const id = rules.id?.(request.headers, within(event));
     return { type, dedupeKey: typeof id === 'string' && id ? `id:${id}` : `body:${signed}${at ? `:${at}` : ''}`, payload: event };
   }) };
 }
@@ -271,15 +276,17 @@ type Told = { kind: 'events'; events: ToldEvent[] } | { kind: 'ping' } | { kind:
  * It is only ever told back to whoever typed it. `name` is what GitHub and
  * Sentry send in a header. A time in the body may be old, as in any event
  * copied from a log. `untimed`: it has none, so no signature would save it.
- * Of several events in one body, it is the first.
+ * Of several events in one body, it is the first. `empty`: there are none in it.
  */
 export function readSampleEvent(scheme: EventScheme, name: string | undefined, body: string):
-{ kind: 'event' } & ToldEvent | Exclude<Told, { kind: 'events' }> | { kind: 'untimed' } {
+{ kind: 'event' } & ToldEvent | Exclude<Told, { kind: 'events' }> | { kind: 'untimed' } | { kind: 'empty' } {
   const rules = SCHEMES[scheme];
   const payload = readBody(new TextEncoder().encode(body), rules.form === true);
   if (payload !== undefined && rules.bodyTime && !Number.isFinite(rules.bodyTime(within(payload)))) return { kind: 'untimed' };
   const told = whatItTells(rules, { get: () => name ?? null }, payload);
-  return told.kind === 'events' ? { kind: 'event', ...told.events[0] ?? { type: 'other', payload } } : told;
+  if (told.kind !== 'events') return told;
+  const [first] = told.events;
+  return first ? { kind: 'event', ...first } : { kind: 'empty' };
 }
 
 /** Whether this sender names its events in a header, so a body alone does not say what happened. */

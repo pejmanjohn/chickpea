@@ -16,9 +16,11 @@
   // `issued` senders sign with a secret that Chickpea makes. The others show their own once they have the address.
   // Those with a `nameHeader` say there what an event is called, and do not sign it.
   // `page` is where an app's webhooks are kept. GitHub has one for each repository, so it is made from its name.
-  // `logo` is its mark where Connections calls it something else. `first` is how its first message can be had at once.
+  // `logo` is its mark where Connections calls it something else. `first` is how its first message can be had at once,
+  // and `real` that it looks like any other event, so the Agent starts on it.
   // `reads`: it sends only IDs, so the Agent reads the rest through this connection, and a made-up id shows nothing.
-  // `unnamed`: its owner names its events with spaces and signs, so they are chosen there and not typed here.
+  // `unnamed`: no more of its events can be had by name. PostHog's hold spaces and signs, and are chosen there. Of
+  // Attio's, only what is created can be told from a copy.
   var ISSUE = { id: 2400000001, number: 1347, title: "Login button does nothing on Safari", state: "open", body: "I press Log in and the page stays as it is.",
     html_url: "https://github.com/octo-org/shop/issues/1347", user: { login: "octocat" }, labels: [{ name: "bug" }] };
   var PULL = { id: 2400000002, number: 42, title: "Fix the login button on Safari", state: "open", draft: false, merged: false, body: "Fixes #1347.",
@@ -235,7 +237,7 @@
       ]
     },
     posthog: {
-      label: "PostHog", issued: true, unnamed: true, types: "error_tracking_issue_created", first: " To have one now, press Test function there.",
+      label: "PostHog", issued: true, unnamed: true, types: "error_tracking_issue_created", first: " To have one now, press Test function there.", real: true,
       docs: "https://posthog.com/docs/cdp/destinations/webhook", sent: "",
       steps: function (tick, names, after) {
         return [[tick || "In PostHog, open <b>Data pipelines</b>, press <b>New</b> and <b>Destination</b>, and create an <b>HTTP Webhook</b>."], ["Paste this as the <b>Webhook URL</b>, and leave the JSON body as it is.", "address"],
@@ -256,7 +258,7 @@
       ]
     },
     granola: {
-      label: "Granola", reads: "granola", types: "note.edited, note.*", first: " To have one now, send a test event there.",
+      label: "Granola", reads: "granola", types: "note.edited, note.*", first: " To have one now, send a test event there.", real: true,
       docs: "https://docs.granola.ai/help-center/sharing/integrations/webhooks", page: "https://grano.la/app?path=%2Fsettings%2Fintegrations%2Fwebhooks", sent: "",
       steps: function (tick, names) {
         return [["In Granola, open <b>Connect</b>, then <b>Webhooks</b>, and press <b>Set up a webhook</b>. It needs a Business or Enterprise plan."],
@@ -272,13 +274,16 @@
       ]
     },
     attio: {
-      label: "Attio", reads: "attio", types: "list-entry.updated, record.*", first: " To have one now, send a test event there.",
+      label: "Attio", reads: "attio", unnamed: true, types: "task.created", first: " To have one now, send a test event there.", real: true,
       docs: "https://docs.attio.com/rest-api/guides/webhooks", sent: "",
       steps: function (tick, names) {
         return [["In Attio's <b>Workspace settings</b>, open <b>Developers</b>, and create an integration or open one."], ["Add a webhook to it, and paste this as its target URL.", "address"],
           ["Choose " + (tick ? "the event <b>" + tick + "</b>" : names || "the events to send") + ", and save it."], ["Bring its secret back here.", "secret"]];
       },
       happens: [
+        { id: "record_created", says: "a person, company or deal is created", gives: "says who it is and what you know about them", name: "New records", one: "record", many: "records", tick: "record.created", types: ["record.created"], groupBy: "id.record_id",
+          fields: [["the object's ID", "id.object_id"]], task: "Look up the record that was created. Say who or what it is and what we know about it.",
+          sample: { title: "a new record", event: attio("record.created", { object_id: "object-sample", record_id: "record-sample" }) } },
         { id: "list_added", says: "a record is added to a list", gives: "says who it is and what you know about them", name: "New list entries", one: "entry", many: "entries", tick: "list-entry.created", types: ["list-entry.created"], groupBy: "parent_record_id",
           fields: [["the list's ID", "id.list_id"]], task: "Look up the record that was added. Say who it is and what we know about them.",
           sample: { title: "a new entry", event: attio("list-entry.created", { list_id: "list-sample", entry_id: "entry-sample" }, RECORD) } },
@@ -298,9 +303,11 @@
           ["Choose " + (tick ? "the event <b>" + tick + "</b>" : names || "the events to send") + ", and press <b>Save and Enable Webhook</b>."], ["Bring the signing key on that page back here.", "secret"]];
       },
       happens: [
-        { id: "unsubscribed", says: "someone unsubscribes", gives: "says who it was", name: "Unsubscribes", one: "person", many: "people", tick: "customer_unsubscribed", types: ["customer_unsubscribed"], groupBy: "data.identifiers.id",
+        { id: "unsubscribed", says: "someone unsubscribes", gives: "says who it was", name: "Unsubscribes", one: "person", many: "people", tick: "customer_unsubscribed", types: [],
+          // One that a message led to is sent as that message's, such as an email's.
+          conditions: [{ path: "metric", op: "is", value: "unsubscribed" }], groupBy: "data.identifiers.id",
           fields: [["the email address", "data.identifiers.email"]], task: "Say who unsubscribed, in one line.",
-          sample: { title: "sam@example.com", event: customerio("customer", "unsubscribed", { email_address: "sam@example.com" }) } },
+          sample: { title: "sam@example.com", event: customerio("email", "unsubscribed", { action_id: 73, action_name: "Spring offer", campaign_id: 52, delivery_id: "delivery-sample", recipient: "sam@example.com", subject: "Book now!" }) } },
         { id: "spam", repeats: true, about: "email", says: "someone marks an email as spam", gives: "says which email and who it went to", name: "Spam reports", one: "report", many: "reports", tick: "email_spammed", types: ["email_spammed"], groupBy: "data.action_id",
           fields: [["the subject", "data.subject"], ["the email's name", "data.action_name"]], task: "Say which email was marked as spam and who it went to.",
           sample: { title: "\u201cBook now!\u201d to sam@example.com", event: customerio("email", "spammed", { action_id: 73, action_name: "Spring offer", campaign_id: 52, delivery_id: "delivery-sample", recipient: "sam@example.com", subject: "Book now!" }) } },
@@ -310,7 +317,7 @@
       ]
     },
     klaviyo: {
-      label: "Klaviyo", issued: true, types: "event:klaviyo.bounced_email", first: " To have one now, press Test connection there.",
+      label: "Klaviyo", issued: true, types: "event:klaviyo.bounced_email", first: " To have one now, press Test connection there.", real: true,
       docs: "https://help.klaviyo.com/hc/en-us/articles/17760478970907", sent: "",
       steps: function (tick, names) {
         return [["In Klaviyo, open <b>Data management</b>, then <b>Webhooks</b>, and press <b>Create webhook</b>. It needs Klaviyo's Advanced KDP add-on."], ["Name it, and paste this as the <b>Endpoint URL</b>.", "address"], ["Paste this as the <b>Secret key</b>.", "secret"],
@@ -545,7 +552,7 @@
         host.focus(wrong[0]);
         return;
       }
-      choose(form, names ? "other" : "any", names);
+      choose(form, names ? "other" : SENDERS[form.sender].happens.find(function (each) { return !each.types.length && !each.conditions.length; }).id, names);
       turn(form, "task");
     }
 
@@ -598,7 +605,17 @@
     function slip(form, body) {
       if (form.id && !form.name.trim()) return ["trigger-name", "Give this trigger a name."];
       if (!body.task) return ["trigger-task", "Say what " + agentName() + " should do."];
-      return channelSlip(form) || filterSlip(form, body);
+      return channelSlip(form) || readsSlip(form, body) || filterSlip(form, body);
+    }
+
+    // The task that comes with what was chosen looks things up. One in their own words may need no more than the ids.
+    function readsSlip(form, body) {
+      var sender = SENDERS[form.sender];
+      if (!sender.reads || !happening(form).gives || body.task !== happening(form).task) return null;
+      var read = readers(form.sender);
+      if (form.connections.some(function (id) { return read.some(function (account) { return account.id === id; }) || !state.connections.some(function (account) { return account.id === id; }); })) return null;
+      return read.length ? ["trigger-connection-" + read[0].id, "Choose the connection that " + agentName() + " looks things up through."]
+        : ["trigger-task", "Add " + sender.label + " to this Agent's Connections first, or give " + agentName() + " a task that needs only an ID."];
     }
 
     function channelSlip(form) {
@@ -1251,7 +1268,8 @@
           : ". From now on, " + agentName() + " starts when " + (event.id === "other" ? "one of your events comes" : event.says) + (rules ? " and your rules hold" : "") + ".")
         : setup.stopped ? "Nothing has come from " + app + " yet, and this page has stopped looking."
         : waits ? capital(app) + " can't get through until its secret is saved here."
-        : "Waiting for " + app + "'s first message\u2026" + (sender.first === undefined ? " It comes the first time something happens there." : sender.first);
+        : "Waiting for " + app + "'s first message\u2026" + (sender.first === undefined ? " It comes the first time something happens there."
+          : sender.first + (sender.real ? " " + capital(agentName()) + " can't tell it from a real one, and may post about it in #" + (trigger.channel && trigger.channel.name || "its Channel") + "." : ""));
       return questionHtml("Connect " + esc(app)) + '<ol class="trigger-steps">' + sender.steps(event.tick, names, event.after).map(function (step, at) {
         return "<li><p>" + step[0] + "</p>" + (at ? "" : pageHtml(setup, step)) +
           (step[1] === "address" ? copyRowHtml("trigger-address", "Address", trigger.address) : step[1] === "secret" ? secretHtml(setup) : "") + "</li>";

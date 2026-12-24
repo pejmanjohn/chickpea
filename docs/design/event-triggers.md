@@ -208,8 +208,9 @@ One request can carry several events. Klaviyo puts up to a thousand in a list,
 and Attio keeps the right to. Each is an event of its own: it has its own type and
 key, meets the filter by itself, and is stored without the rest. If the inbox fills
 on the way, those already stored stay and the answer is `429`. The sender then sends
-all of them again, and those are known. A Klaviyo batch over 256 KiB is refused, so a
-topic as busy as opened emails does not suit a trigger.
+all of them again, and those are known. More than a thousand in one request, or a
+batch over 256 KiB, is refused, so a topic as busy as opened emails does not suit a
+trigger.
 
 Each scheme is one row of a table: the headers, what is signed, the encoding,
 and where the event's ID and type are. An event is a duplicate by its ID only
@@ -226,13 +227,16 @@ the body without that time, and is kept for longer, so a repeat is known either
 way and no replay gets in. Customer.io and Klaviyo try again for days and do not say
 either. They sign each event's ID, so their window is a day by the same reasoning.
 
-Attio signs neither an ID nor a time, and says only which record changed. Something
-is created once, so its body is the key, as for GitHub. The same field can change
-twice, and then both bodies are the same bytes. For every event but a creation the key
-is therefore Attio's delivery ID, which it does not sign. Whoever holds one such
-request can start the trigger with it again, up to its 50 runs a day. The request
-holds only IDs, so it brings no text of theirs. The other choice was to drop real
-changes for a week without a word.
+Attio signs neither an ID nor a time, and says only which record an event is about.
+Something is created once, so its body is the key, as for GitHub. The same field can
+change twice, and then both bodies are the same bytes. Only Attio's delivery ID tells
+them apart, and it is not signed: whoever held one such request could start the
+trigger with it for as long as its secret lasts. So only creations are taken, and the
+dialog offers no other event of Attio's.
+
+Jira and PagerDuty sign no time for the request, but their bodies say when the event
+happened. One that says it is more than six days old is refused, so a copy is turned
+away before its key is forgotten. One that does not say is taken.
 
 Klaviyo signs the body and then the time, with nothing between them. The time is
 taken only in the one spelling that Klaviyo sends, so the same signed bytes cannot be
@@ -398,11 +402,14 @@ paused or needs attention. After a while it stops looking and offers to look aga
 Attio and Granola send only IDs, so the Agent has to read the rest through a
 connection. The page that asks for the task asks for that connection too, beside it
 and not among the options. If there is one, it is ticked already, in sight. If there
-are two, the person says which. If there is none, the page says to add one first. It
+are two, the person says which. If there is none, the page says to add one first. The
+suggested task cannot be saved without it, and a task in the person's own words can. It
 goes when another app is chosen, so no trigger keeps it unseen. Nothing can be shown
 for a made-up ID, so these apps offer no example, only a try with the person's own
 event. PostHog's owner names events with spaces and signs that a type filter cannot
-hold, and chooses in PostHog which are sent, so its events are not typed here.
+hold, and chooses in PostHog which are sent, so its events are not typed here. They
+can be sent by anyone who can load a page that PostHog watches, as anyone may open an
+issue in a public repository.
 
 ### Trying a trigger
 

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import * as v from 'valibot';
 
 import { correlationHash, eventFilterSchema, matchesEventFilter, type EventFilter } from '../src/events/filter.ts';
-import { EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
+import { EVENT_AGE_LIMIT_MS, EVENT_SCHEMES, LINEAR_TIME_TOLERANCE_MS, namesEventsInHeader, readSampleEvent, readSignedEvent, RESENT_TIME_TOLERANCE_MS, SIGNED_TIME_TOLERANCE_MS, usableSecret, type EventScheme } from '../src/events/schemes.ts';
 
 const NOW = Date.UTC(2026, 10, 30, 8, 0);
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -68,7 +68,7 @@ const SENT: Record<Exclude<EventScheme, 'standard_webhooks'>, { type: string; bo
   linear: { type: 'Issue.update', body: `{"type":"Issue","action":"update","webhookTimestamp":${NOW}}`, sign: (body) => ({ 'linear-signature': hmac(body) }) },
   zendesk: { type: 'zen:event-type:ticket.created', body: '{"type":"zen:event-type:ticket.created"}',
     sign: (body, at = NOW) => ({ 'x-zendesk-webhook-signature': hmac(new Date(at).toISOString() + body, 'base64'), 'x-zendesk-webhook-signature-timestamp': new Date(at).toISOString() }) },
-  jira: { type: 'jira:issue_created', body: '{"webhookEvent":"jira:issue_created","timestamp":1790000000000}', sign: (body) => ({ 'x-hub-signature': `sha256=${hmac(body)}` }) },
+  jira: { type: 'jira:issue_created', body: '{"webhookEvent":"jira:issue_created","timestamp":' + NOW + '}', sign: (body) => ({ 'x-hub-signature': `sha256=${hmac(body)}` }) },
   pagerduty: { type: 'incident.triggered', body: '{"event":{"id":"01A","event_type":"incident.triggered"}}',
     sign: (body) => ({ 'x-pagerduty-signature': `v1=${'0'.repeat(64)}, v1=${hmac(body)},v2=x` }) },
   posthog: { type: 'subscription_started', body: '{"event":{"event":"subscription_started"},"person":{}}', sign: standard('hog_1') },
@@ -326,21 +326,38 @@ test('one request can carry several events, each with its own type and key', () 
   assert.deepEqual(read('{"data":[]}'), []);
   assert.deepEqual(read('{"data":"none"}').map(({ type }) => type), ['other'], 'a body with no list is one event');
   assert.deepEqual(readSampleEvent('klaviyo', undefined, batch), { kind: 'event', type: 'event:klaviyo.sent_sms', payload: JSON.parse(batch).data[0] }, 'a sample is the first');
-  assert.equal(readSampleEvent('klaviyo', undefined, '{"data":[]}').kind, 'event');
+  assert.equal(readSampleEvent('klaviyo', undefined, '{"data":[]}').kind, 'empty', 'as the address, which starts nothing for it');
+  assert.equal(readSampleEvent('attio', undefined, '{"webhook_id":"w","events":[]}').kind, 'empty');
 });
 
-test('Attio changes one field twice as two events, and a repeat of either is known', () => {
-  const key = (type: string, delivery?: string, id = 'r1') => {
-    const body = JSON.stringify({ webhook_id: 'w', events: [{ event_type: type, id: { record_id: id } }] });
-    const result = read('attio', SECRET, { ...SENT.attio.sign(body), ...(delivery ? { 'idempotency-key': delivery } : {}) }, body);
-    assert.ok(result.kind === 'event', result.kind);
-    return result.event.dedupeKey;
+test('of Attio\'s events only what is created is taken, whatever the unsigned headers say', () => {
+  const read = (events: object[], delivery: string) => {
+    const body = JSON.stringify({ webhook_id: 'w', events });
+    const result = readAll('attio', SECRET, { ...SENT.attio.sign(body), 'idempotency-key': delivery }, body);
+    assert.ok(result.kind === 'events', result.kind);
+    return result.events;
   };
-  assert.equal(key('record.updated', 'one'), key('record.updated', 'one'));
-  assert.notEqual(key('record.updated', 'one'), key('record.updated', 'two'), 'its body says the same both times');
-  assert.equal(key('record.created', 'one'), key('record.created', 'two'), 'something is created once, whatever an unsigned header says');
-  assert.notEqual(key('record.created', 'one'), key('record.created', 'one', 'r2'));
-  assert.equal(key('record.updated'), key('record.updated'));
+  const event = (event_type: string, record_id = 'r1') => ({ event_type, id: { record_id } });
+  assert.deepEqual(read([event('record.updated'), event('comment.resolved'), event('record.deleted')], 'one'), []);
+  assert.deepEqual(read([event('record.updated'), event('record.created')], 'one').map(({ type }) => type), ['record.created']);
+  const key = (delivery: string, id?: string) => read([event('record.created', id)], delivery)[0]!.dedupeKey;
+  assert.equal(key('one'), key('two'), 'a copy is known, however it is relabelled');
+  assert.notEqual(key('one'), key('one', 'r2'));
+});
+
+test('a copy of a Jira or PagerDuty event is refused before its key is forgotten', () => {
+  const at = (scheme: 'jira' | 'pagerduty', happened: number) => {
+    const body = JSON.stringify(scheme === 'jira' ? { webhookEvent: 'jira:issue_created', timestamp: happened }
+      : { event: { id: 'e', event_type: 'incident.triggered', occurred_at: new Date(happened).toISOString() } });
+    return read(scheme, SECRET, SENT[scheme].sign(body), body).kind;
+  };
+  assert.ok(EVENT_AGE_LIMIT_MS < 7 * 24 * 60 * 60_000);
+  for (const scheme of ['jira', 'pagerduty'] as const) {
+    assert.deepEqual([at(scheme, NOW), at(scheme, NOW - EVENT_AGE_LIMIT_MS), at(scheme, NOW - EVENT_AGE_LIMIT_MS - 1_000)], ['event', 'event', 'refused'], scheme);
+  }
+  for (const body of ['{"webhookEvent":"jira:issue_created"}', '{"webhookEvent":"jira:issue_created","timestamp":"soon"}']) {
+    assert.equal(read('jira', SECRET, SENT.jira.sign(body), body).kind, 'event', 'one that does not say is not lost');
+  }
 });
 
 test('each new sender names its events as its own settings do, and its signed ID is the key', () => {
