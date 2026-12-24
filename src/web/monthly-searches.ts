@@ -7,6 +7,7 @@ import type { WebRefusal } from './page.ts';
 
 const DEFAULT_MONTHLY_SEARCH_CAP = 2_000;
 const MONTHLY_SEARCH_PREFIX = 'web.monthlySearches.';
+const CONTENDED = 'Could not reserve a web search after concurrent updates';
 
 function monthlySearchCap(raw: string | undefined): number {
   if (!raw || !/^\d+$/.test(raw)) return DEFAULT_MONTHLY_SEARCH_CAP;
@@ -27,10 +28,9 @@ export async function reserveMonthlyWebSearch(options: {
   try {
     const allowed = await updateMonthlyCounter<{ count: number }, boolean>(options.store(), {
       prefix: MONTHLY_SEARCH_PREFIX,
-      id: sha256HexNode(JSON.stringify([options.turnKey, options.toolCallId])),
+      id: sha256HexNode(JSON.stringify([options.turnKey, options.toolCallId])).slice(0, 16),
       ...(options.now ? { now: options.now } : {}),
       idsField: 'reservationIds',
-      maxCountedIds: cap,
       parse: (stored) => {
         const count = stored?.count;
         const ids = stored?.reservationIds;
@@ -44,16 +44,17 @@ export async function reserveMonthlyWebSearch(options: {
         if (count >= cap) return { result: false };
         return { counter: { count: count + 1 }, result: true };
       },
-      contendedMessage: 'Could not reserve a web search after concurrent updates',
+      contendedMessage: CONTENDED,
     });
     if (!allowed) {
       const searches = cap === 1 ? '1 web search' : `${cap.toLocaleString('en-US')} web searches`;
       return {
         outcome: 'refused',
-        message: `This workspace has used its ${searches} for this month. Search is back on the 1st.`,
+        message: `This workspace has used its ${searches} for this month. Search is back on the 1st at 00:00 UTC.`,
       };
     }
-  } catch {
-    console.warn({ event: 'chickpea.web.monthly_search_counter_unavailable' });
+  } catch (error) {
+    const reason = error instanceof Error && error.message === CONTENDED ? 'contended' : 'store_failed';
+    console.warn({ event: 'chickpea.web.monthly_search_uncounted', reason });
   }
 }

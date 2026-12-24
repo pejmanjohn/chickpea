@@ -16,8 +16,6 @@ export interface MonthlyCounterOptions<T extends object, R> {
   now?: Date;
   /** The row's field that holds the counted ids, written last. */
   idsField: string;
-  /** A capped counter may retain all its ids up to the cap for the whole month. */
-  maxCountedIds?: number;
   /**
    * Reads a stored row. Missing or unparseable JSON arrives as undefined, and
    * a malformed row must recover to the empty counter: the CAS still
@@ -36,7 +34,7 @@ export interface MonthlyCounterOptions<T extends object, R> {
 
 /**
  * Compare-and-set update of one month's counter row, idempotent per id. The
- * row keeps the last 1,000 counted ids by default, so a retried turn cannot
+ * row keeps a ring of the last 1,000 counted ids, so a retried turn cannot
  * count twice; concurrent writers retry on a lost race.
  */
 export async function updateMonthlyCounter<T extends object, R>(
@@ -50,7 +48,7 @@ export async function updateMonthlyCounter<T extends object, R>(
     const { counter, ids } = options.parse(parseRow(raw));
     const step = options.next(counter, { month, seen: ids.includes(options.id) });
     if (!step.counter) return step.result;
-    const row = { ...step.counter, [options.idsField]: [...ids, options.id].slice(-(options.maxCountedIds ?? MAX_COUNTED_IDS)) };
+    const row = { ...step.counter, [options.idsField]: [...ids, options.id].slice(-MAX_COUNTED_IDS) };
     const applied = await store.applySettingsPatch({
       expected: { key, value: raw ?? null },
       set: [{ key, value: JSON.stringify(row) }],

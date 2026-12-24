@@ -354,6 +354,7 @@ let webTurnStart: WebTurnState = { turnKey: 'fees-web', reads: 0, searches: 0, s
 const searched: string[] = [];
 let searchAnswers = true;
 const searchService: WebSearchProvider = {
+  reserve: async () => undefined,
   async search(query) {
     searched.push(query);
     if (!searchAnswers) throw new Error('search service down');

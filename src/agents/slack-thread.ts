@@ -931,12 +931,9 @@ async function resolveRuntimePlanApiConnections(plan: RuntimePlanV2, env?: Platf
 /** The deployment's search provider, keyed from its environment on each call. */
 async function resolveWebSearchProvider(turnKey: string, toolCallId: string): Promise<WebSearchProvider | undefined> {
   const env = await resolveAgentPlatformEnv();
-  const provider = webSearchProvider(env);
-  if (!provider) return undefined;
-  return {
-    ...provider,
+  return webSearchProvider(env, {
     reserve: () => reserveMonthlyWebSearch({ env, store: () => getSettingsStore(env), turnKey, toolCallId }),
-  };
+  });
 }
 
 /** Flue 2 hook-authored Slack agent. Every declaration comes from validated,

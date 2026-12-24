@@ -20,10 +20,13 @@ function freshTurn(turnKey = 'turn_search', saved?: WebTurnState[]): WebTurn {
   return createWebTurn(turnKey, { turnKey, reads: 0, searches: 0, sourced: [] }, (state) => saved?.push(state));
 }
 
+const uncounted = async () => undefined;
+
 /** A provider that records each query it is asked and answers with `hits`. */
 function stubProvider(hits: WebSearchHit[] = []) {
   const queries: string[] = [];
   const provider: WebSearchProvider = {
+    reserve: uncounted,
     async search(query) {
       queries.push(query);
       return hits;
@@ -41,7 +44,7 @@ const HIT: WebSearchHit = {
 test('without a key the deployment freezes no search, and web_search does not mount', async () => {
   await withEnv({ EXA_API_KEY: undefined }, () => {
     assert.equal(webSearchConfigured(undefined), false);
-    assert.equal(webSearchProvider(undefined), undefined);
+    assert.equal(webSearchProvider(undefined, { reserve: uncounted }), undefined);
     assert.equal(webSearchConfigured({ EXA_API_KEY: '  ' }), false, 'a blank binding is no key');
   });
   assert.equal(webSearchConfigured({ EXA_API_KEY: FAKE_EXA_KEY }), true);
@@ -87,6 +90,7 @@ test('a plan freezes web search only as a present-or-absent fact, never the key'
 test('Exa gets the query, five results with page text, and the key only in its header', async () => {
   const sent: Request[] = [];
   const provider = webSearchProvider({ EXA_API_KEY: FAKE_EXA_KEY }, {
+    reserve: uncounted,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       sent.push(new Request(input, init));
       return Response.json({
@@ -118,7 +122,7 @@ test('Exa gets the query, five results with page text, and the key only in its h
     () => new Response('rate limited', { status: 429 }),
     () => Response.json({ error: 'unexpected' }),
   ]) {
-    const failing = webSearchProvider({ EXA_API_KEY: FAKE_EXA_KEY }, { fetch: (async () => answer()) as typeof fetch })!;
+    const failing = webSearchProvider({ EXA_API_KEY: FAKE_EXA_KEY }, { reserve: uncounted, fetch: (async () => answer()) as typeof fetch })!;
     await assert.rejects(failing.search('statusboard', AbortSignal.timeout(1_000)));
   }
 });
@@ -138,7 +142,7 @@ test('a turn runs at most four searches, counted before each goes out and kept a
   assert.equal(createWebTurn('turn_five', saved.at(-1)!).takeSearch(), true, 'a new message starts a new budget');
 
   const failed = freshTurn('turn_failed');
-  const failing: WebSearchProvider = { search: async () => { throw new Error('down'); } };
+  const failing: WebSearchProvider = { reserve: uncounted, search: async () => { throw new Error('down'); } };
   assert.equal((await searchWebInTurn({ turn: failed, provider: async () => failing }, 'statusboard')).outcome, 'unavailable');
   assert.equal(failed.takeSearch() && failed.takeSearch() && failed.takeSearch() && failed.takeSearch(), false,
     'a search that went out and failed still counts');
@@ -208,6 +212,7 @@ test('a result URL may be read as given in the same turn; searching sets the pag
 
 test('a search that does not answer in time is reported, not waited on', async () => {
   const silent: WebSearchProvider = {
+    reserve: uncounted,
     search: (_query, signal) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     }),
@@ -271,12 +276,12 @@ test('the last monthly search works, the next is refused, linked pages still wor
   assert.equal((await october.search('last')).outcome, 'results');
   const row = JSON.parse((await store.getSetting(OCTOBER_KEY))!);
   assert.equal(row.count, 2_000);
-  assert.equal(row.reservationIds[0], ids[0], 'the earliest call can still be recognized on replay');
+  assert.equal(row.reservationIds.length, 1_000, 'the row stays small whatever the cap');
   assert.deepEqual(await october.search('over'), {
-    outcome: 'refused', message: 'This workspace has used its 2,000 web searches for this month. Search is back on the 1st.',
+    outcome: 'refused', message: 'This workspace has used its 2,000 web searches for this month. Search is back on the 1st at 00:00 UTC.',
   });
   assert.equal(queries.length, 1);
-  assert.equal(saved.at(-1)?.searches, 1, 'the refusal costs no per-turn search');
+  assert.equal(saved.at(-1)?.searches, 2, 'a refusal takes one of the turn\'s four, so a turn cannot ask forever');
   assert.equal((await october.read()).outcome, 'read');
   assert.equal((await tools(freshTurn(), new Date('2026-11-01T00:00:00Z')).search('first')).outcome, 'results');
   assert.equal(JSON.parse((await store.getSetting('web.monthlySearches.2026-11'))!).count, 1);
@@ -295,7 +300,7 @@ test('a redriven tool call reuses its reservation, distinct calls and turns spen
   assert.equal((await tools().search('one')).outcome, 'results');
   assert.equal((await tools().search('two')).outcome, 'results');
   assert.deepEqual(await tools(freshTurn('another')).search('one'), {
-    outcome: 'refused', message: 'This workspace has used its 2 web searches for this month. Search is back on the 1st.',
+    outcome: 'refused', message: 'This workspace has used its 2 web searches for this month. Search is back on the 1st at 00:00 UTC.',
   });
   assert.equal(JSON.parse((await store.getSetting(OCTOBER_KEY))!).count, 2);
   assert.equal((await tools().search('one')).outcome, 'results', 'a retry at the limit is still admitted');
@@ -330,6 +335,14 @@ for (const method of ['getSetting', 'applySettingsPatch'] as const) {
     assert.equal((await turn.search('fifth')).outcome, 'refused');
     assert.equal(queries.length, 4);
     assert.deepEqual(warnings.mock.calls.map(call => call.arguments),
-      Array(4).fill([{ event: 'chickpea.web.monthly_search_counter_unavailable' }]));
+      Array(4).fill([{ event: 'chickpea.web.monthly_search_uncounted', reason: 'store_failed' }]));
   });
 }
+
+test('searches that lose every race for the counter still go out, and say why they went uncounted', async (t) => {
+  const { store, tools } = monthlySearch(t, '2');
+  t.mock.method(store, 'applySettingsPatch', async () => false);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  assert.equal((await tools().search('one')).outcome, 'results');
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments), [[{ event: 'chickpea.web.monthly_search_uncounted', reason: 'contended' }]]);
+});

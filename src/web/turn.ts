@@ -32,8 +32,6 @@ export interface WebTurn {
   takeRead(): boolean;
   /** Takes one of the turn's searches; false when none are left. */
   takeSearch(): boolean;
-  /** Give back the slot held while the monthly check ran if it refused the search. */
-  releaseSearch(): void;
   sourced(): readonly string[];
   addSourced(urls: readonly string[]): void;
   markPageRead(): void;
@@ -64,9 +62,6 @@ export function createWebTurn(
       if (current.searches >= WEB_SEARCHES_PER_TURN) return false;
       update({ ...current, searches: current.searches + 1 });
       return true;
-    },
-    releaseSearch() {
-      update({ ...current, searches: current.searches - 1 });
     },
     sourced: () => current.sourced,
     addSourced(urls) {
