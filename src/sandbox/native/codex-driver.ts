@@ -429,6 +429,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       answer.resolve(text);
       return;
     }
+    // 0.179.0 announces injected history as raw items of a turn of its own. Only
+    // this turn's calls can need a permit, so another turn's items say nothing.
+    if (method === 'rawResponseItem/completed' && turn?.rejectedTool && p.turnId !== turnId) return;
     check(turn && turnId && !completed && p.turnId === turnId, 'turn');
     if (method === 'rawResponseItem/completed' && turn.rejectedTool) {
       const item = object(p.item, 'item');
