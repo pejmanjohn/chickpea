@@ -494,7 +494,7 @@ test('a failing record write leaves the model result unchanged and logs one cont
   let writes = 0;
   const { written } = recordingAccess(t, () => {
     writes += 1;
-    if (writes === 1) throw Object.assign(new Error('secret prompt text'), { code: 'usage_invalid_input' });
+    if (writes === 1) throw new UsageStateError('usage_invalid_input', 'secret prompt text');
     return Promise.reject(new TypeError('another secret'));
   });
   const warn = t.mock.method(console, 'warn', () => undefined);

@@ -85,3 +85,10 @@ test('error facts preserve recognized details, reject arbitrary names and codes 
   assert.equal(errorFacts(new Error('CHICKPEA_AUTH_SECRET must encode exactly 32 random bytes.')).code, 'auth_secret_invalid');
   assert.deepEqual(errorFacts('private'), { kind: 'unknown' });
 });
+
+test('a database code names the failure, and a code of no known kind does not', async () => {
+  const { errorKind } = await import('../src/observability/error-facts.ts');
+  const kind = (code: string) => errorKind(Object.assign(new Error('private'), { code }));
+  assert.deepEqual(['57P01', '40001', '23505', 'XX000', 'ECONNRESET'].map(kind), ['57P01', '40001', '23505', 'XX000', 'ECONNRESET']);
+  assert.deepEqual(['ledger_down', 'AB123', '57P01X', 'private'].map(kind), ['Error', 'Error', 'Error', 'Error']);
+});

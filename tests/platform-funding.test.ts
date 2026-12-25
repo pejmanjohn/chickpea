@@ -882,7 +882,7 @@ test('a failed charge is tried once more under the same request ID, and a charge
 test('a charge that fails twice is logged once without content, and the installation\'s next request asks the port again', async (t) => {
   const { env, recorded } = hostedProxy(t);
   const calls = fakePort({
-    charge: async () => { throw Object.assign(new Error('ledger write failed'), { code: 'ledger_down' }); },
+    charge: async () => { throw Object.assign(new Error('ledger write failed'), { code: '57P01' }); },
   });
   const warnings: unknown[][] = [];
   t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args); });
@@ -895,7 +895,7 @@ test('a charge that fails twice is logged once without content, and the installa
   assert.equal(calls.charge.length, 2);
   assert.equal(recorded.length, 1, 'the record is still written');
   assert.deepEqual(warnings, [['[chickpea] model request charge failed', {
-    route: ANTHROPIC_COMPAT_PROVIDER_ID, model: SONNET, requestId: recorded[0]!.requestId, error: 'ledger_down',
+    route: ANTHROPIC_COMPAT_PROVIDER_ID, model: SONNET, requestId: recorded[0]!.requestId, error: '57P01',
   }]]);
   await withModelAccess(platform, env, 'reply', () => modelCall(model));
   assert.equal(calls.admit.length, 2, 'the failed charge dropped the cached admission');
