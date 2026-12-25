@@ -390,14 +390,16 @@ const ENDING_COLUMNS = `id, run_id, attempts, enqueued_at, submission_id,
 
 function logStoredEnding(row: Record<string, unknown>, welcome = false) {
   if (row.stop_role === 'stopped') return;
-  const log = new TurnFailureRecord({
-    id: String(row.id), ...(row.run_id ? { runId: String(row.run_id) } : {}),
-    turn: row.surface ? JSON.parse(String(row.surface)) : undefined,
-    runtimePlan: row.route ? JSON.parse(String(row.route)) : undefined,
-    enqueuedAt: Number(row.enqueued_at), attempts: Number(row.attempts),
-  }, row.submission_id ? { earlySubmissionId: String(row.submission_id) } : {}, Number(row.attempts));
-  log.end(welcome ? { cause: 'delivery_failed', stage: 'delivery' }
-    : { cause: 'deadline_exceeded', stage: 'storage' }, 'unknown');
+  try {
+    const log = new TurnFailureRecord({
+      id: String(row.id), ...(row.run_id ? { runId: String(row.run_id) } : {}),
+      turn: row.surface ? JSON.parse(String(row.surface)) : undefined,
+      runtimePlan: row.route ? JSON.parse(String(row.route)) : undefined,
+      enqueuedAt: Number(row.enqueued_at), attempts: Number(row.attempts),
+    }, row.submission_id ? { earlySubmissionId: String(row.submission_id) } : {}, Number(row.attempts));
+    log.end(welcome ? { cause: 'delivery_failed', stage: 'delivery' }
+      : { cause: 'deadline_exceeded', stage: 'storage' }, 'unknown');
+  } catch { /* A log line cannot keep a turn from being marked. */ }
 }
 
 const PENDING_ROW = "delivered = 0 AND status != 'recovery_required'";
