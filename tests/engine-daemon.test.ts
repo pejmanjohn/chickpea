@@ -459,7 +459,7 @@ test('v6 HTTP readers keep their original timing and strict reply when the image
   const address = daemon.address();
   assert.ok(address && typeof address === 'object');
   for (const current of [false, true]) {
-    const response = await fetch('http://127.0.0.1:' + address.port + '/link', {
+    const response: Response = await fetch('http://127.0.0.1:' + address.port + '/link', {
       method: 'POST', headers: current ? { [EXIT_TIMING_HEADER]: '1' } : {},
     });
     assert.deepEqual(await response.json(), { ...body, timing: current ? body.timing : old });
