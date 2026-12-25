@@ -29,6 +29,7 @@ import { createSlackWebClient } from '../slack/run-turn.ts';
 import { slackAgentThreadKey, slackConversationKind, slackGuestThreadKey } from '../slack/thread-key.ts';
 import { mentionsSlackBot } from '../slack/turn-normalization.ts';
 import { hydrateSlackPublicHandoffFallback } from '../slack/web-client-context.ts';
+import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { createSlackReadGate, sharesSlackAppReadBudget } from '../slack/read-budget.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import {
@@ -569,6 +570,18 @@ export async function resolveAdmissionAssignment(input: {
     if (err instanceof ModelResolutionError) {
       if (!routedBaseAssignment) return;
       assignment = routedBaseAssignment;
+      const { agent } = assignment;
+      if (err.repair?.status === 'unsupported' && agent.kind === 'user' && agent.model) {
+        // The catalog rejected this pin before it could freeze its attribution.
+        assignment = { ...assignment, modelAttribution: { source: 'pinned', providerId: err.repair.providerId } };
+        if (isWebConversationId(turn.channelId) && input.admission.web?.send) {
+          // Web messages require a concrete model for canonical admission. Keep
+          // the rejected pin unavailable and out of the thread snapshot.
+          assignment.model = agent.model;
+          assignment.modelUnavailable = true;
+          agentSourceVisibility = 'private';
+        }
+      }
     } else if (isRetryableDependencyFailure(err)) {
       // A rate-limited or unreachable Slack/gateway lookup (users.info,
       // conversations.info, ...) or a transient store disconnect is not a
