@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { View } from '@slack/types';
 
 import type { WorkspaceInstallation } from '../../config/types.ts';
@@ -143,7 +144,7 @@ const RETRYABLE_SLACK_ERRORS = new Set([
 ]);
 
 /** Stable failure shape consumed by reconciliation and recovery UI. */
-export class SlackTransportError extends Error {
+export class SlackTransportError extends NamedError {
   readonly retryable: boolean;
   readonly effectOutcome: 'failed' | 'unknown';
   readonly retryAfterMs: number | undefined;
@@ -158,7 +159,6 @@ export class SlackTransportError extends Error {
     } = {},
   ) {
     super(`Slack ${operation} failed (${code})`);
-    this.name = 'SlackTransportError';
     this.retryable = options.retryable ?? RETRYABLE_SLACK_ERRORS.has(code);
     this.effectOutcome = options.effectOutcome ?? 'unknown';
     this.retryAfterMs = Number.isSafeInteger(options.retryAfterMs) &&

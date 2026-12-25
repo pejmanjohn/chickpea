@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { FrozenToolSelections } from './model-route-record.ts';
 import type { FrozenModelRoute, ModelConnection, Vendor } from './model-routing.ts';
 /**
@@ -49,7 +50,7 @@ import { nonEmpty, trimmedNonEmpty } from '../security/content-validation.ts';
 import type { CredentialKeyring } from '../slack/secret-envelope.ts';
 import type { ModelRequestPurpose } from '../usage/model-requests.ts';
 
-export class RuntimeModelReadinessError extends Error {
+export class RuntimeModelReadinessError extends CoreError {
   readonly repairPath = '/admin/settings#model-providers';
 
   constructor(

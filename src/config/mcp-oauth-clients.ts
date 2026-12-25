@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { validateMcpUrl } from './mcp-url.ts';
 import type { SettingsStore } from './settings-store.ts';
 
@@ -42,8 +43,7 @@ interface StoredConfiguredMcpOAuthClient {
   generation: string;
 }
 
-export class ConfiguredMcpOAuthClientError extends Error {
-  readonly name = 'ConfiguredMcpOAuthClientError';
+export class ConfiguredMcpOAuthClientError extends NamedError {
 
   constructor(
     readonly code: 'unsupported_server' | 'invalid_client_id' | 'invalid_scope' | 'invalid_storage' | 'write_conflict',

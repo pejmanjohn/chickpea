@@ -142,6 +142,7 @@ failures (`tool_failed`, `result_invalid`, `policy_denied`,
 | missed (deadline, platform failure), no uncertain writes | could not be delivered, nothing needed, next run time | active | `delivery_failed_after_recovery` |
 | customer blocker (including `credential_unavailable`) | the blocker, the action, what it unlocks | paused or disabled | none |
 | uncertain consequential write | what to check before resuming | paused | `uncertain_external_effect` |
+| provider, platform or unknown failure with no other incident | existing run notice, if any | unchanged | `run_failed` |
 | third task failure in a row | the error, paused, how to resume | paused | `platform_fault_paused` |
 
 No delayed-delivery heads-up is sent: it would break the one-notice and
@@ -171,12 +172,31 @@ run's observer and the heartbeat's sweep decide this with one rule
 ## Core to Cloud contract
 
 Incidents group by `incident_key`: `occ:<occurrenceId>` for every retry of
-one occurrence, `repeat:<routineId>:<UTC day>` for repeated recoveries. Each
-upsert raises `revision` and `attempt_count`. The store exposes
+one occurrence, `repeat:<routineId>:<UTC day>` for repeated recoveries. Both
+raise `revision` and `attempt_count` together.
+
+For a failed run without an existing incident, the store uses the same
+closed cause and stage as `run.failed`. Provider, platform and unknown
+failures open `run_failed`. Only `keyring_unavailable` and `event_not_kept`
+qualify on skips. The observer and heartbeat keep their existing incidents.
+Only a newly committed ending can schedule the best-effort local write.
+No network call or retry is needed.
+
+The key is `failed:<routineId>:<cause>:<UTC day>` on the day the run ended.
+`attempt_count` counts every matching ending. The first, third and tenth
+advance `revision`. The existing `resultStatus`, `failedStage` and
+`occurrenceId` fields carry the cause, stage and opaque `runRef` of the
+latest matching run. Older readers can display these fields and acknowledge
+the key and revision even when they have no specific headline for the kind.
+
+The store exposes
 `listUnreportedOperatorIncidents(limit)` (rows with `reported_revision`
 below `revision`), `markOperatorIncidentReported({ incidentKey, revision, at })`
 and `listRecoveryEvents({ routineId?, occurrenceId?, since?, limit? })`. A
 follow-up Cloud change drains them from `host/scheduled.ts` to the operator
 webhook. Core also logs `routine.recovery` (info) and
 `routine.operator_incident` (error) with the same content-free fields, so a
-standalone operator sees them in Workers logs. No customer UI shows them.
+standalone operator sees them in Workers logs. No customer UI shows them. A
+failure incident that could not be written logs `routine.operator_incident_lost`
+(warn) with the cause and `runRef`. A run that ends because its schedule was
+deleted opens none.

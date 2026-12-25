@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { AgentReply, ConversationStreamChunk, DispatchReceipt } from '@flue/runtime';
 import { AgentInstanceNotFoundError, AgentRunError } from '@flue/runtime';
 import { replyFromSnapshot } from '@flue/runtime/internal';
@@ -431,10 +432,9 @@ export function agentObjectBindingName(agentName: string): string {
 
 export const CHICKPEA_SLACK_AGENT_BINDING = agentObjectBindingName(CHICKPEA_SLACK_AGENT_NAME);
 
-export class AgentObjectBindingUnavailableError extends Error {
+export class AgentObjectBindingUnavailableError extends NamedError {
   constructor(binding: string) {
     super(`Durable Object binding "${binding}" is unavailable; the agent reply cannot be observed.`);
-    this.name = 'AgentObjectBindingUnavailableError';
   }
 }
 
@@ -497,10 +497,9 @@ export async function readAgentHistoryBounded(
 }
 
 /** An abort whose reason was not an Error; the reader never throws a bare value. */
-export class BoundedObservationAbortedError extends Error {
+export class BoundedObservationAbortedError extends NamedError {
   constructor() {
     super('Bounded agent observation aborted.');
-    this.name = 'BoundedObservationAbortedError';
   }
 }
 

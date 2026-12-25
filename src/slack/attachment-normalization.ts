@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { onDemand } from '../runtime/on-demand.ts';
 import { isTextMimeType, sniffFileKind } from '../files/magic.ts';
 import { ZipArchiveError } from '../files/zip.ts';
@@ -628,12 +629,11 @@ function safeRetryable(error: unknown): boolean | undefined {
   return typeof retryable === 'boolean' ? retryable : undefined;
 }
 
-class AttachmentNormalizationError extends Error {
+class AttachmentNormalizationError extends NamedError {
   constructor(
     readonly code: string,
     readonly nextAction: SlackAttachmentNextAction,
   ) {
     super(code);
-    this.name = 'AttachmentNormalizationError';
   }
 }

@@ -16,6 +16,7 @@
  *
  * Standalone keeps one installation and its own keyring file, and is refused.
  */
+import { NamedError } from '../core-error.ts';
 import { rewrapWebsiteLoginSecrets } from '../browser/logins.ts';
 import { InstallationContextError, requireInstallationScope } from './installation-scope.ts';
 import {
@@ -89,8 +90,7 @@ export interface InstallationRewrapResult {
 }
 
 /** The deployment keyring's current key is not the one the drive started with. */
-export class CredentialKeyringChangedError extends Error {
-  readonly name = 'CredentialKeyringChangedError';
+export class CredentialKeyringChangedError extends NamedError {
   readonly code = 'keyring_changed';
   constructor() {
     super('The deployment keyring\'s current key changed during the rewrap drive.');

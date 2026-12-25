@@ -1,3 +1,4 @@
+import { slackCode } from '../../observability/error-facts.ts';
 import type { SettingsStore } from '../../config/settings-store.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
 import type { CustomAgentConfig } from '../../config/types.ts';
@@ -127,7 +128,7 @@ async function joinUnlessIn(
     return (await joining.joinPublicChannel(channelId)).member ? 'heard_since_chickpea_joined' : 'need_mention';
   } catch (error) {
     console.warn('[chickpea] Chickpea could not join a Channel beside an Agent app:',
-      error instanceof SlackTransportError ? error.code : 'failed');
+      error instanceof SlackTransportError ? slackCode(error.code) : 'failed');
     return 'need_mention';
   }
 }

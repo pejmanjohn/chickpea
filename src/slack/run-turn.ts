@@ -1,5 +1,5 @@
 import { TurnFailureLog } from './turn-failure.ts';
-import { knownErrorKind } from './agent-failure-diagnostics.ts';
+import { errorFacts, errorKind, knownErrorKind } from '../observability/error-facts.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
@@ -644,8 +644,8 @@ export async function runTurn(
     }, followUps, receipts));
     tracker.emit(stopped ? 'stopped' : 'returned', answerRelease?.record());
   } catch (error) {
-    const name = error instanceof Error ? error.name : undefined;
-    tracker.emit('threw', answerRelease?.record(), attemptEndReason(error), knownErrorKind(name) ? name : 'unknown');
+    const kind = errorFacts(error).kind;
+    tracker.emit('threw', answerRelease?.record(), attemptEndReason(error), knownErrorKind(kind) ? kind : 'unknown');
     throw error;
   }
 }
@@ -1657,7 +1657,7 @@ async function runTurnAttempt(
       await options.onCodingTaskStarted();
     } catch (error) {
       console.warn(
-        `[chickpea] coding active-work hint skipped: ${error instanceof Error ? error.name : 'unknown'}`,
+        `[chickpea] coding active-work hint skipped: ${errorKind(error)}`,
       );
     }
   };
@@ -3695,9 +3695,4 @@ export async function deliverAgentFailureFinal(
 /** A setup's wake that fails before it replies still tells the person the setup finished. */
 function failureFinalText(turn: Pick<NormalizedSlackTurn, 'setupWake'>, text: string): string {
   return turn.setupWake ? `${turn.setupWake.notice}\n\n${text}` : text;
-}
-
-export function sanitizeError(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  return String(err);
 }

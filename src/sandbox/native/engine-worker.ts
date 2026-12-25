@@ -1,3 +1,4 @@
+import '../../observability/flue-console.ts';
 import { submissionFields } from '../../observability/engine-log.ts';
 import { companionCall, companionFailure, linkReference, linkStage, traceCompanionLink } from './engine-link-log.ts';
 import { collectPicture, deniedPicture, sendPicture } from './engine-policies.ts';

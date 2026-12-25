@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import {
   emitThreadRunnerAlarm,
   emitThreadRunnerSuperseded,
@@ -217,7 +218,6 @@ export const THREAD_RUNNER_SUPERSEDE_COOLDOWN_MS = 30_000;
 const STORAGE_LOST = 'storage_lost';
 
 const THREAD = 'thread';
-const TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 export async function runThreadRunnerAlarm(
   deps: ThreadRunnerLoopDeps,
@@ -338,7 +338,7 @@ export async function runThreadRunnerAlarm(
     // which would strand this thread until its next message. Jobs keep their
     // state; the next alarm reads the turn row again and reattaches.
     record.outcome = 'threw';
-    record.reason = error instanceof Error && TOKEN.test(error.name) ? error.name : 'unknown';
+    record.reason = errorKind(error);
     await deps.stops?.drain();
     return { record, nextAlarmAt: now() + failureBackoff(deps, isSandboxDisconnect(error)) };
   } finally {

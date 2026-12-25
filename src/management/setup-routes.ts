@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { Hono, type Context } from 'hono';
@@ -3383,7 +3384,7 @@ async function holdSetupKey(
   throw saved.kind === 'pending' ? new SetupKeyPendingError(host, saved.reason) : new SetupCheckFailedError(reason, true);
 }
 
-class SetupSaveRaceError extends Error {
+class SetupSaveRaceError extends CoreError {
   constructor() {
     super('setup_failed');
   }
@@ -3393,7 +3394,7 @@ class SetupSaveRaceError extends Error {
 type SetupMcpDiscoveryCode = 'mcp_connection_failed' | `mcp_${Exclude<McpErrorCode, 'mcp_connection_failed'>}`;
 
 /** Setup could not list an MCP server's tools. The code names the class of failure, never the server's words. */
-class SetupMcpDiscoveryError extends Error {
+class SetupMcpDiscoveryError extends CoreError {
   readonly code: SetupMcpDiscoveryCode;
 
   constructor(cause: unknown) {
@@ -4061,7 +4062,7 @@ function renderClientCredentialsPage(setup: ManagementSetupRecord, page: ClientC
 const CURRENT_SECRET_KEPT = 'Your current secret is still in use.';
 
 /** The token endpoint refused the app's client ID or secret (`invalid_client`). */
-class SetupOAuthClientRejectedError extends Error {
+class SetupOAuthClientRejectedError extends CoreError {
   constructor(readonly kept: boolean) {
     super([SIGN_IN_FAILURE_TEXT.oauth_client_rejected, kept ? CURRENT_SECRET_KEPT : undefined].filter(Boolean).join(' '));
   }
@@ -4796,7 +4797,7 @@ function setupFailureText(reason: ConnectionReason, kept: boolean): string {
  * summary and the person's fix, and the setup stores the reason's code.
  * `kept`: the connection had a working key, and keeps it.
  */
-export class SetupCheckFailedError extends Error {
+export class SetupCheckFailedError extends CoreError {
   constructor(readonly reason: ConnectionReason, readonly kept = false) {
     super(setupFailureText(reason, kept));
   }
@@ -5161,7 +5162,7 @@ function setupCredential(policy: KeyPolicy, fields: Record<string, string>, fiel
 }
 
 /** A key page's fields that can't be sent as typed: the page says why beside the form, and nothing is sent. */
-class SetupFieldsError extends Error {}
+class SetupFieldsError extends CoreError {}
 
 function requiredField(fields: Record<string, string>, name: string, max: number): string {
   const value = fields[name]?.trim() ?? '';

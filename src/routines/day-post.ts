@@ -4,6 +4,7 @@
  * thread, or nowhere when nothing changed or an earlier attempt that may
  * have posted cannot be settled.
  */
+import { NamedError } from '../core-error.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
@@ -80,10 +81,9 @@ export interface RoutinePostPlace {
 type ReportDay = ReturnType<typeof routineReportDay>;
 
 /** Another attempt of this run holds, or has finished, its delivery: this one posts nothing. */
-export class RoutineDeliverySupersededError extends Error {
+export class RoutineDeliverySupersededError extends NamedError {
   constructor() {
     super('Another attempt of this run holds its delivery.');
-    this.name = 'RoutineDeliverySupersededError';
   }
 }
 

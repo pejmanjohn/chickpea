@@ -1232,9 +1232,8 @@ for (const [reason, message, fields] of [
     [{ kind: 'schedule_action', transition: 'failed', code: 'invalid_request' }]);
 });
 
-test('a schedule refusal logs a digest and only exact public guidance reaches the Agent', async t => {
+test('only fixed schedule refusals get a failure code and only public guidance reaches the Agent', async t => {
   const { ManagementError } = await import('../src/management/types.ts');
-  const { createHash } = await import('node:crypto');
   const f = await saveSurfaceFixture(() => NOW);
   t.after(() => f.close());
   const info = t.mock.method(console, 'info', () => {});
@@ -1255,10 +1254,10 @@ test('a schedule refusal logs a digest and only exact public guidance reaches th
   const lines = info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome');
   assert.deepEqual(lines, messages.map(message => ({ component: 'management', event: 'operation.outcome',
     surface: 'slack', operation: 'save_routine', outcome: 'failed', reason: 'invalid_request',
-    messageDigest: createHash('sha256').update(message).digest('hex') })));
+    ...(!message.endsWith(' private input') ? { failureCode: message === guidance ? 'schedule_agent_inactive' : 'routine_not_found' } : {}) })));
 });
 
-test('only a schedule refusal logs a digest: another refusal can name what a person wrote', async t => {
+test('a non-schedule refusal can name what a person wrote and supplies no failure code', async t => {
   const f = await saveSurfaceFixture(() => NOW);
   t.after(() => f.close());
   const info = t.mock.method(console, 'info', () => {});
@@ -1281,17 +1280,16 @@ test('only a schedule refusal logs a digest: another refusal can name what a per
   const lines = info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome');
   assert.equal(lines.length, 1);
   assert.equal(lines[0].outcome, 'failed');
-  assert.equal(lines[0].messageDigest, undefined);
+  assert.equal(lines[0].failureCode, undefined);
 });
 
 test('routine error codes and guidance are checked independently before leaving management', async t => {
   const { RoutineStateError } = await import('../src/routines/types.ts');
-  const { createHash } = await import('node:crypto');
   const f = await saveSurfaceFixture(() => NOW);
   t.after(() => f.close());
   const info = t.mock.method(console, 'info', () => {});
   const message = 'Routine destination is invalid. ' + crypto.randomUUID();
-  for (const code of ['routine_invalid_destination', 'routine_private_' + crypto.randomUUID()]) {
+  for (const code of ['routine_invalid_destination', 'routine_new_case', 'routine_private_' + crypto.randomUUID()]) {
     const save = t.mock.method(f.routines, 'save', async () => { throw new RoutineStateError(code, message); });
     const result = await invokeSlackScheduleAction({
       signal: f.signal, operation: f.operation('Task ' + code),
@@ -1305,6 +1303,7 @@ test('routine error codes and guidance are checked independently before leaving 
     operation: 'save_routine', outcome: 'failed' };
   assert.deepEqual(info.mock.calls.map(({ arguments: [line] }) => line).filter(l => l.event === 'operation.outcome'), [
     { ...metric, reason: 'routine_invalid_destination' },
-    { ...metric, reason: 'invalid_request', messageDigest: createHash('sha256').update(message).digest('hex') },
+    { ...metric, reason: 'routine_new_case' },
+    { ...metric, reason: 'invalid_request' },
   ]);
 });

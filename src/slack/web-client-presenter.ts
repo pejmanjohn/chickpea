@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { ErrorCode, type KnownBlock, type WebClient } from '@slack/web-api';
 
 import { isRecord } from '../security/content-validation.ts';
@@ -301,13 +302,12 @@ export type SlackActivityReceiptCertainty = Exclude<
   'pending'
 >;
 
-export class PersistedSlackDeliveryError extends Error {
+export class PersistedSlackDeliveryError extends NamedError {
   constructor(
     readonly outcome: 'failed' | 'unknown',
     readonly safeFailureCode: string,
   ) {
     super(`Persisted Slack delivery ${outcome}.`);
-    this.name = 'PersistedSlackDeliveryError';
   }
 }
 

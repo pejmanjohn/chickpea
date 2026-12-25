@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import { randomUUID } from 'node:crypto';
 
 import { isCloudflareTarget } from '../config/runtime-target.ts';
@@ -238,8 +239,5 @@ function isProcessAlive(pid: number): boolean {
 }
 
 function boundedScheduledError(error: unknown): string {
-  const name = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name)
-    ? error.name
-    : 'Error';
-  return `Node scheduled duties failed (${name}).`;
+  return `Node scheduled duties failed (${errorKind(error)}).`;
 }

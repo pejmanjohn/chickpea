@@ -1,3 +1,5 @@
+import { CoreError } from '../core-error.ts';
+import { errorFacts } from '../observability/error-facts.ts';
 import { Hono, type Context } from 'hono';
 import * as v from 'valibot';
 
@@ -58,7 +60,7 @@ function appName(clientId: string, registeredName: string | null): { name: strin
   return claimed ? { name: claimed, nameFromApp: true } : { name: null };
 }
 
-class MissingPrincipalError extends Error {}
+class MissingPrincipalError extends CoreError {}
 
 function actorContext(c: Context): ManagementActorContext {
   const principal = requestPrincipal(c.req.raw);
@@ -78,6 +80,6 @@ function connectedAppsError(c: Context, error: unknown): Response {
     if (error.code === 'invalid_request') return c.json({ error: 'connected_apps_unavailable' }, 409);
     return c.json({ error: 'forbidden' }, 403);
   }
-  console.error('[chickpea] connected apps API failure:', error instanceof Error ? error.message : String(error));
+  console.error('[chickpea] connected apps API failure:', errorFacts(error));
   return c.json({ error: 'internal_error' }, 500);
 }

@@ -61,7 +61,7 @@ export function formatHygieneReport(result, { workingTree, revision }) {
 
 export function main(argv) {
   if (argv.includes('--help')) {
-    console.log('Usage: npm run verify:hygiene -- [--revision REV] [--working-tree] [--json]\nFast source hygiene for one commit (default HEAD) or the index plus working tree. No install or network.');
+    console.log('Usage: npm run verify:hygiene -- [--revision REV] [--working-tree] [--json]\nFast source hygiene for one commit (default HEAD) or the index plus working tree. No install or network.\nRuntime log checks are lexical. They cannot follow arbitrary data flow, computed loggers, cross-function aliases or custom sinks.');
     return 0;
   }
   let options;

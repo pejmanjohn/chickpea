@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * A change to passages of a long text, instead of the whole text sent again.
  * An Agent's instructions, its memory and a skill's text are each edited this
@@ -17,8 +18,7 @@ export interface PassageEdit {
  * An edit whose `find` is not in the text exactly once. `matches` is 0 or the
  * number of places it appears; `index` is the edit's place in the list sent.
  */
-export class PassageEditError extends Error {
-  readonly name = 'PassageEditError';
+export class PassageEditError extends NamedError {
   readonly index: number;
   readonly matches: number;
 

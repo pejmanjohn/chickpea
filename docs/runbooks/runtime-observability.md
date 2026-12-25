@@ -371,6 +371,74 @@ and screenshots outside the public repository and package. Redact before sharing
 Runtime observability is separate from [PostHog product analytics](../../TELEMETRY.md),
 whose closed, anonymous event contract must not receive operational logs or IDs.
 
+## Reading a failure without its message
+
+On Node and Workers, start with the operation named by the event or log
+prefix. Where Core used to print the exception, it now gives a recognized
+`kind` and any available failure facts. A single-word field such as
+`errorName` holds a known name or code. `unknown` means Core could not
+recognize it safely. Check `causes` for wrapped failures, up to five errors
+including the outer one.
+
+- For a Slack write, look for `operation`, `slackErrorCode` and
+  `slackEffectOutcome`. An unknown effect can mean Slack took the write.
+  Verify delivery before retrying. A presentation repair can also give
+  `repairCode`, such as `slack_presentation_repair_activity_clear`.
+- Check `status`, `providerHttpStatus`, `providerFailureKind` and
+  `providerErrorCode` for a refused request or interrupted stream.
+  `timeout` and `aborted` flag recognized timeouts and cancellations.
+  For a `platformReset` such as `code_updated`, check the serving version
+  and the next attempt on the same turn.
+- If the operation alone is too broad, use the request lookup above. Follow
+  the same trace to `state_rpc` for the store method, `model_step` for the
+  provider attempt or `chickpea.mcp.http` for the tool request. For a
+  scheduled run, start at `run.failed` and follow the submission references.
+- For storage failures, check `code` for a recognized SQLite result such as
+  `SQLITE_CONSTRAINT`. Worker limits can give `overloaded`, `subrequest_limit`,
+  `cpu_limit` or `memory_limit`. For a request, check the HTTP method
+  (`other` for an unrecognized verb) and the last matched route pattern
+  without a wildcard. When only wildcard routes match, the last one appears.
+  A scheduled duty gives the validated installation ID
+  when available. A registry failure names the `listActive` step.
+- Group failures by operation, class and code. Only recognized provider words
+  survive, including in a serialized HTTP body or stream error. An explicit
+  `Error Code` stream prefix with an unlisted token retains
+  `provider_stream_error` without the code. Serialized Core names are checked
+  against the same list on a fresh or warm isolate. A name alone cannot
+  authorize a Core code. An unrecognized message has no fingerprint. A failure
+  with only free text may leave just the operation and `Error` or `unknown`.
+
+Pinned Flue 2.3.1 writes directly to the console across submission processing,
+reconciliation, persistence, subscription callbacks, compaction, tracing,
+startup and HTTP error rendering. Some writes precede recovery notifications.
+Core installs a filter on the Node, Worker and native engine companion entries.
+For console calls starting with `[flue`, it projects Error arguments to
+failure facts and up to four frames, and removes appended exception text.
+A frame gives a hashed file reference, line and column. Match `fileRef` with
+`opaqueId('errorfile', basename)` on the deployed bundle. Slack intake errors
+use the same frames. For an already rendered Flue exception, look for the
+reference and recognized type when present. A compaction failure can retain
+only its label. For a Durable Object that failed to initialize SQLite, check
+`store` (execution or conversation), `agentClass` when recognized and any
+recognized SQLite `code`. Slack channel failures keep frame coordinates.
+For Flue errors, Flue renders the original status, headers and public envelope.
+The Core log includes the response's `flue-error-ref` when present.
+
+Better Auth's configured logger projects each argument separately. A free-text
+warning can have only its level and `unknown`. For Core client metadata
+warnings, group by `clientRef`. A lookup failure (`lookup_failed`) or a
+document unreachable for over a day (`expired`) prevents use of the stored
+client. With `unreachable` or `budget_spent`, the stored client stood in
+for the document. Keep captures private. These sources can still contain
+raw text outside the filter's scope.
+
+| Writer | When | What can appear |
+| --- | --- | --- |
+| Flue console | A call passes a separate argument that is not an Error | Submission metadata or a thrown string or plain object |
+| Flue Workers AI binding adapter | A server-sent event has unparseable data | Up to 200 characters of the payload under the separate `Workers AI` prefix |
+| Node launcher | Production startup rejects | The top-level error message or stringified thrown value |
+| Platform or another library | An exception escapes or the library logs independently | Its own messages, stacks or request details |
+
 ## Reading a bounded `wrangler tail`
 
 `npx wrangler tail <worker> --format json` prints pretty-printed JSON objects
@@ -519,9 +587,9 @@ A schedule request can fail before any run exists. Look for a management
 `operation.outcome` with `outcome=failed` and `operation` set to `save_routine`,
 `control_routine` or `run_routine`. A recognized routine code such as
 `routine_schedule_in_past` gives the `reason`. When only a general code
-survives, including on replay, compare `messageDigest` across failures to
-group the same explanation without logging its text. Other management
-refusals log no digest, since their sentences can name a handle or an account.
+survives, including on replay, recognized schedule guidance can still give
+a `failureCode` such as `schedule_agent_inactive`. Other instructions are
+discarded because they can name a handle or an account.
 
 ### Engine step causes
 
@@ -1289,7 +1357,7 @@ line is for the operator. It carries no token, secret, or URL.
 | `agentId`, `appId` | The Agent and its Slack app, or `null` before Slack names the app; `rotate` and `revoke` name neither |
 | `channelId` | `invite` only: the Channel |
 | `code` | Slack's error code, such as `invalid_manifest` or `ratelimited`. `invite` also logs `credentials_unavailable` when Chickpea's bot token cannot be read, so nothing was sent, and `failed` when Slack gave no answer |
-| `errors` | Slack's `{ message, pointer }` list, as sent with `invalid_manifest`: at most five entries of 200 characters each, any URL replaced by `<url>`. A message that quotes one of the manifest's own strings, such as the Agent's name or description, is left out and only its `pointer` is logged. Always `[]` for a call that sent no manifest, such as `rotate` and `revoke`, whose messages could quote the token sent |
+| `errors` | Up to five manifest pointers such as `/features/bot_user/display_name`. Unknown fields become `unknown`. Slack's explanations are omitted. Calls without a manifest give `[]`. |
 
 Filter a bounded capture with `wrangler tail --search agent_app.slack_refused`.
 
@@ -1349,9 +1417,7 @@ When Admin pauses, resumes, or deletes an Agent's schedule and the routine
 state refuses the action with a 400, the response carries only the error
 code. Core also logs one structured `console.warn` object with `event:
 "chickpea.admin.schedule_control_rejected"`, the `agentId`, `scheduleId`,
-`action`, `code`, and `message`. The message is the routine state's fixed
-explanation, such as `Routine confirmation is invalid.`, and never contains
-schedule content. Stale versions (409) and missing schedules (404) are not
+`action` and `code`. Stale versions (409) and missing schedules (404) are not
 logged. Filter with `wrangler tail --search schedule_control_rejected`.
 
 ## Connection logs

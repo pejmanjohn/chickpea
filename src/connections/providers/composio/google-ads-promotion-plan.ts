@@ -1,3 +1,4 @@
+import { NamedError } from '../../../core-error.ts';
 import { isRecord } from '../../../security/content-validation.ts';
 import { sha256Hex } from '../../../security/digest.ts';
 import { GOOGLE_ADS_PROMOTION_OCCASIONS } from '../../catalog/google-ads.ts';
@@ -138,9 +139,7 @@ export interface PlannedOperation {
 }
 
 /** A request that cannot be planned as given; nothing was written. */
-export class PromotionRefusal extends Error {
-  readonly name = 'PromotionRefusal';
-}
+export class PromotionRefusal extends NamedError {}
 
 export function normalizePlanRequest(input: Record<string, unknown>): PromotionPlanRequest {
   const customerId = googleAdsCustomerId(input.customerId);

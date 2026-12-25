@@ -12,6 +12,8 @@
  * refuses the request. A positive answer serves an installation for at most
  * 30 seconds; a refusal is never reused, so added credits apply at once.
  */
+import { NamedError } from '../core-error.ts';
+import { errorKind } from '../observability/error-facts.ts';
 import { errorChainIncludes } from './error-chain.ts';
 import { requireInstallationScope } from './installation-scope.ts';
 import type { ModelAccessGrant } from './model-access.ts';
@@ -207,8 +209,7 @@ export const DAILY_LIMIT_CODE = 'daily_limit';
  * sent. The message carries the code and the cause, since a Flue failure
  * keeps only its text (see outOfUsageOf).
  */
-export class CreditsExhaustedError extends Error {
-  readonly name = 'CreditsExhaustedError';
+export class CreditsExhaustedError extends NamedError {
   readonly code = CREDITS_EXHAUSTED_CODE;
   readonly refusal: OutOfUsage;
   constructor(cause?: OutOfUsageCause) {
@@ -223,8 +224,7 @@ export class CreditsExhaustedError extends Error {
  * the resume time in epoch seconds, since a Flue failure keeps only its text
  * (see dailyLimitOf).
  */
-export class DailyLimitError extends Error {
-  readonly name = 'DailyLimitError';
+export class DailyLimitError extends NamedError {
   readonly code = DAILY_LIMIT_CODE;
   readonly limit: DailyLimitAdmission;
   constructor(limit: Pick<DailyLimitAdmission, 'scope' | 'resumesAt'>) {
@@ -239,8 +239,7 @@ export function platformFundingRefusalError(refusal: PlatformFundingRefusal): Cr
 }
 
 /** The host could not say whether a platform-funded request may be sent or what it costs. */
-export class PlatformFundingUnavailableError extends Error {
-  readonly name = 'PlatformFundingUnavailableError';
+export class PlatformFundingUnavailableError extends NamedError {
   readonly code = 'credits_unavailable';
   constructor(cause?: unknown) {
     super('Chickpea credits could not be checked (credits_unavailable).', cause === undefined ? undefined : { cause });
@@ -523,26 +522,26 @@ async function askWithinBudget<T>(
     timer = setTimeout(() => resolve(UNANSWERED_IN_TIME), PORT_CALL_BUDGET_MS);
   });
   const startedAt = clock();
-  let error: string;
+  let failureKind: string;
   try {
     if (!port) throw new Error('No platform funding port is configured.');
     const asked = ask(port);
     const answer = await Promise.race([asked, budget]);
     if (answer !== UNANSWERED_IN_TIME) return answer;
-    error = 'timeout';
+    failureKind = 'timeout';
     const late = { component: 'platform_funding', ...failure, event: lateEvent };
     void asked.then(
       (settled) => console.info(JSON.stringify({ ...late, outcome: answerKind(settled), elapsedMs: clock() - startedAt })),
       (caught: unknown) => console.warn(JSON.stringify({
-        ...late, outcome: 'failed', error: errorName(caught), elapsedMs: clock() - startedAt,
+        ...late, outcome: 'failed', error: errorKind(caught), elapsedMs: clock() - startedAt,
       })),
     );
   } catch (caught) {
-    error = errorName(caught);
+    failureKind = errorKind(caught);
   } finally {
     clearTimeout(timer);
   }
-  console.warn(JSON.stringify({ component: 'platform_funding', ...failure, error }));
+  console.warn(JSON.stringify({ component: 'platform_funding', ...failure, error: failureKind }));
   return undefined;
 }
 
@@ -550,10 +549,6 @@ async function askWithinBudget<T>(
 function answerKind(answer: unknown): string {
   const kind = typeof answer === 'string' ? answer : (answer as { kind?: unknown } | null | undefined)?.kind;
   return typeof kind === 'string' && /^[a-z_]{1,32}$/.test(kind) ? kind : 'malformed';
-}
-
-function errorName(caught: unknown): string {
-  return caught instanceof Error ? caught.name : typeof caught;
 }
 
 function forgetAdmission(installationId: string): void {

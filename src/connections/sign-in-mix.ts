@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { ConnectionAccount, ConnectionAccountOwnerKind } from '../config/types.ts';
 import type { ManagedConnectorHeader } from './catalog/index.ts';
 
@@ -54,14 +55,10 @@ export function signInMix(
 }
 
 /** Chickpea refused a completed sign-in and saved nothing; the message is for the person who signed in. */
-export class ManagedSignInMixError extends Error {
-  readonly name = 'ManagedSignInMixError';
-}
+export class ManagedSignInMixError extends NamedError {}
 
 /** Chickpea stopped before the provider opened; the person may continue with a different account. */
-export class ManagedSignInOtherKindError extends Error {
-  readonly name = 'ManagedSignInOtherKindError';
-}
+export class ManagedSignInOtherKindError extends NamedError {}
 
 export function signInOtherKindNotice(
   connector: ManagedConnectorHeader,

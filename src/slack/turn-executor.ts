@@ -17,7 +17,7 @@ import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
 import type { UsageStore } from '../usage/types.ts';
 import type { WorkStore } from '../work/types.ts';
-import { isPlatformReset, attemptFailureFacts } from './agent-failure-diagnostics.ts';
+import { attemptFailureFacts, errorKind, isPlatformReset } from '../observability/error-facts.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
 import type { SlackPresentationStatePort } from './agent-view-presentation.ts';
 import { alarmYieldIsFree, type AlarmTurnJobControl } from './alarm-turn-drain.ts';
@@ -716,7 +716,7 @@ export async function executeTurnJob(
         if (outcome !== 'stopped' && !raced) await agentAsks.flush(outcome);
         if (outcome === 'succeeded' && !raced && frontDeskHandoff && ports.dispatchFrontDeskHandoff) {
           await ports.dispatchFrontDeskHandoff(frontDeskHandoff).catch((error: unknown) => {
-            console.warn('[chickpea] front desk hand-off dispatch failed:', error instanceof Error ? error.name : 'unknown');
+            console.warn('[chickpea] front desk hand-off dispatch failed:', errorKind(error));
           });
         }
         const scope = installationScopeOf(ports.env);

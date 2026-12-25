@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { RuntimePlanFrontDeskV1 } from '../agents/runtime-plan.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk, type FrontDeskHandoff } from './front-desk.ts';
@@ -52,7 +53,7 @@ import {
 } from '../usage/response-metadata.ts';
 import { opaqueId } from '../work/admission.ts';
 import { classifyTurnFailure, type RunFailure } from '../observability/run-failure.ts';
-import { attemptFailureFacts } from './agent-failure-diagnostics.ts';
+import { attemptFailureFacts } from '../observability/error-facts.ts';
 import type { WorkTraceCorrelation } from '../work/trace-correlation.ts';
 import type { TurnWork } from '../observability/runtime-latency.ts';
 import type {
@@ -155,7 +156,7 @@ export interface AgentDispatchResult {
   keySetupToolRan?: boolean;
 }
 
-export class AgentPromptFailure extends Error {
+export class AgentPromptFailure extends CoreError {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
   toolCallCount?: number;
   /** Live evidence only. Never persist the error or change the settlement. */

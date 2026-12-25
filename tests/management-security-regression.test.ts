@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createHash } from 'node:crypto';
 import { ToolInputValidationError, type FlueObservation } from '@flue/runtime';
 import { validateToolArguments } from '@earendil-works/pi-ai';
 import { toJsonSchema } from '@valibot/to-json-schema';
@@ -55,7 +54,7 @@ test('tool failure logs retain correlation and safe validation fields, not conte
   assert.equal(payload.component, 'management');
   assert.equal(payload.code, 'other');
   assert.equal(payload.toolCallId, 'call_123');
-  assert.equal(payload.messageDigest, createHash('sha256').update(SECRET_CORPUS.join(' ')).digest('hex'));
+  assert.equal(payload.messageDigest, undefined);
   emitManagementToolFailure({ ...event, isError: false }, { info: (line) => lines.push(JSON.stringify(line)) });
   assert.equal(lines.length, 1);
   assert.doesNotThrow(() => emitManagementToolFailure(event, { info: () => { throw new Error('sink'); } }));

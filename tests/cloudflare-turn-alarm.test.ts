@@ -1,3 +1,4 @@
+import { attemptFailureFacts, errorFacts, errorKind } from '../src/observability/error-facts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -20,6 +21,7 @@ import {
   turnJobRunSpeaker,
 } from '../src/slack/installation-execution.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
+import { TurnFailureLog } from '../src/slack/turn-failure.ts';
 import { removeEndedReceipts } from '../src/slack/turn-executor.ts';
 import {
   startRelayAlarmMetrics,
@@ -67,6 +69,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
+  errorKind,
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
   isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
@@ -555,7 +558,8 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     armUnfinishedAgentAppMoves: async () => undefined,
     localUsageStore: () => ({}),
     localSlackPresentationState: () => ({}),
-    settlementFailureFacts: () => [],
+    TurnFailureLog,
+    attemptFailureFacts,
     drainGatewayInbox: async (_stores: unknown, _env: unknown, onAdmitted?: () => void) => {
       inboxDrains += 1;
       await hooks.onInboxDrain?.(inboxDrains, jobs, onAdmitted);
@@ -1529,7 +1533,7 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
       closedInteractionCleanup, isWebTurnRefusal, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
       effectiveTurnSlackInstallationId: (turn: { workspaceId: string }) => turn.workspaceId,
       turnJobRunSpeaker: () => undefined,
-      sanitizeError: () => 'stopped',
+      errorFacts,
       console: { warn() {} },
     },
   );

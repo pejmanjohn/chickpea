@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * Which installation a request or Durable Object serves.
  *
@@ -41,12 +42,11 @@ export type InstallationContextErrorCode =
   | 'installation_context_mismatch'
   | 'installation_context_invalid';
 
-export class InstallationContextError extends Error {
+export class InstallationContextError extends NamedError {
   readonly code: InstallationContextErrorCode;
 
   constructor(code: InstallationContextErrorCode, message: string) {
     super(message);
-    this.name = 'InstallationContextError';
     this.code = code;
   }
 }

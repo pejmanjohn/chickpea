@@ -300,3 +300,42 @@ test('package hygiene rejects a nested Flue schema converter', t => {
   lock.packages['node_modules/@flue/runtime/node_modules/@valibot/to-json-schema'] = { version: '2.0.0' };
   assert.match(check().join(), /one root copy/);
 });
+
+test('hygiene rejects raw errors, messages, stacks and old sanitizer results in runtime logs', t => {
+  const root = fixtureRepository();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'src/clean.ts'), [
+    'try {} catch (problem) { console.error("failed", problem); }',
+    'console.warn("failed", err.message);',
+    'console.log(JSON.stringify({ trace: error?.stack }));',
+    'console.info("failed", sanitizeError(err));',
+    'console.error(new Error("private"));',
+    'logger.warn(`failed: ${error}`);',
+    'const detail = err.message; console.warn(detail);',
+    'const failure = new Error("private"); console.error(failure);',
+    'console.error({ failure: result.error });',
+    'console.error(error instanceof Error ? error : undefined);',
+    'console.warn(JSON.stringify({ ...caught }));',
+    'console.error((error as Error)["stack"]);',
+    'try {} catch (problem) { console.error(describe(problem)); }',
+    'const { message } = err; console.warn(message);',
+    'console.error(inspect(error));',
+    'emit({ detail: error.message });',
+    'const out = console; out.error(err);',
+    'const write = console.warn; write(err);',
+    'let why; why = err.message; console.warn(why);',
+    'try {} catch ({ message: reason }) { console.error(reason); }',
+    'console.info(items.filter((e) => e.ok).length);',
+    'console.info(rows.map((e) => e.id));',
+    'console.warn(safeErrorCode(err));',
+    'console.info({ status: (err as { status?: number }).status });',
+    'console.info({ handler: onError.name });',
+    'console.warn(posted.message.ts);',
+    'console.error("failed", errorFacts(err));',
+    'console.warn({ causes: attemptFailureFacts(err) });',
+    'console.info({ outcome: "error", error: errorKind(error) });',
+  ].join('\n'));
+  const report = inspectSource({ root, workingTree: true });
+  const findings = report.checks.find((check: { name: string }) => check.name === 'runtime error logs')?.findings;
+  assert.deepEqual(findings?.map((line: string) => line.split(':')[1]), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20']);
+});

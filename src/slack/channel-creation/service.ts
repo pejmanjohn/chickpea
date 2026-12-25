@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { isRecord } from '../../security/content-validation.ts';
@@ -139,13 +140,12 @@ const SINGLE_INVITEE_ERRORS = new Set([
   'org_user_not_in_team', 'invitee_cant_see_channel', 'no_external_invite_permission',
 ]);
 
-export class SlackChannelCreateRefusal extends Error {
+export class SlackChannelCreateRefusal extends NamedError {
   constructor(
     readonly code: ChannelCreateRefusalCode,
     readonly people?: readonly { id: string; reason: NamedPersonRefusal }[],
   ) {
     super(code);
-    this.name = 'SlackChannelCreateRefusal';
   }
 }
 

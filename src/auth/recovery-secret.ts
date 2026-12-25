@@ -1,10 +1,10 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 const SLACK_RECOVERY_GRANT_CONTEXT = 'chickpea/slack-recovery-grant/v1';
 const RECOVERY_BYTES = 32;
 
-export class RecoverySecretError extends Error {
-  readonly name = 'RecoverySecretError';
+export class RecoverySecretError extends NamedError {
 
   constructor() {
     super('The Chickpea recovery secret is invalid.');

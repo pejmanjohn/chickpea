@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import type { SlackWebAdmission } from '../channels/slack-admission-contract.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { WebChatAuthority, WebChatConversation, WebChatSend } from './types.ts';
@@ -111,7 +112,7 @@ export async function sendWebChatMessage(input: WebChatSendInput): Promise<WebCh
       return { outcome: 'unavailable' };
     }
   } catch (error) {
-    console.warn('[chickpea] web conversation send failed:', error instanceof Error ? error.name : typeof error);
+    console.warn('[chickpea] web conversation send failed:', errorFacts(error));
   }
   return { outcome: 'unavailable' };
 }

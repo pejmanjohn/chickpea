@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { randomBytes as nodeRandomBytes, timingSafeEqual } from 'node:crypto';
 
 import { readBoundedText } from '../http/bounded-body.ts';
@@ -78,8 +79,7 @@ type SlackCredentialRecoveryErrorCode =
   | 'events_unverified'
   | 'stale_revision';
 
-export class SlackCredentialRecoveryError extends Error {
-  readonly name = 'SlackCredentialRecoveryError';
+export class SlackCredentialRecoveryError extends NamedError {
   constructor(readonly code: SlackCredentialRecoveryErrorCode) {
     super('Slack credential recovery could not continue.');
   }

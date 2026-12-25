@@ -14,6 +14,7 @@
  * the caps on its logins, is not kept.
  */
 
+import { NamedError } from '../core-error.ts';
 import { BROWSER_HANDOFF_LINK_LABEL } from '../browser/requester.ts';
 import { CREDENTIAL_REPLACEMENT } from '../security/content-validation.ts';
 import { htmlNamedReference } from './html-references.ts';
@@ -56,10 +57,9 @@ export const SCRUB_BUDGET_STEPS = 20_000_000;
 const HOST_PARSE_STEPS = 80;
 
 /** A copy the scrub stopped: past its budget, or past the caps on its logins. `event` is its only log line. */
-export class RunReviewScrubLimit extends Error {
+export class RunReviewScrubLimit extends NamedError {
   constructor(readonly event: 'scrub_over_budget' | 'scrub_over_logins') {
     super('The copy is past the scrub\'s limits.');
-    this.name = 'RunReviewScrubLimit';
   }
 }
 

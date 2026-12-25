@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { McpConnectionConfig, McpToolPolicy } from './types.ts';
 
 export const BUGSNAG_MCP_SERVER_URL = 'https://bugsnag.mcp.smartbear.com/mcp';
@@ -12,7 +13,7 @@ export const BUGSNAG_ERROR_OPERATIONS = [
   'open', 'fix', 'ignore', 'discard', 'undiscard', 'snooze', 'link_issue', 'unlink_issue',
 ] as const;
 
-export class BugsnagAccessPolicyError extends Error {}
+export class BugsnagAccessPolicyError extends CoreError {}
 
 export function compileBugsnagToolAccess(input: {
   discoveredTools: McpConnectionConfig['discoveredTools'];

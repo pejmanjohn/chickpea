@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { CustomAgentConfig } from '../../config/types.ts';
 import { SlackTransportError } from '../transport/types.ts';
 import {
@@ -44,7 +45,7 @@ export const AGENT_PRESENCE_ISSUES: Readonly<Record<AgentPresenceErrorCode, stri
   agent_off: 'The Agent is off. Turn it on first, then try again.',
 };
 
-export class AgentPresenceError extends Error {
+export class AgentPresenceError extends NamedError {
   constructor(
     readonly code: AgentPresenceErrorCode,
     message: string,
@@ -55,7 +56,6 @@ export class AgentPresenceError extends Error {
     } = {},
   ) {
     super(message);
-    this.name = 'AgentPresenceError';
   }
 
   get retryable(): boolean { return this.options.retryable ?? false; }

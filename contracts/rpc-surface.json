@@ -19395,6 +19395,7 @@
         "\"delivery_failed_after_recovery\"",
         "\"platform_fault_paused\"",
         "\"repeated_recoveries\"",
+        "\"run_failed\"",
         "\"uncertain_external_effect\""
       ]
     },

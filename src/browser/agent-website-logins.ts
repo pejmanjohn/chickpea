@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import {
   AuthorizationError,
   canManageOwnedResource,
@@ -76,15 +77,13 @@ export async function updateAgentWebsiteLogins(
   return undefined;
 }
 
-export class WebsiteLoginGrantNotFoundError extends Error {
-  readonly name = 'WebsiteLoginGrantNotFoundError';
+export class WebsiteLoginGrantNotFoundError extends NamedError {
   constructor() {
     super('The website login is not granted to this Agent.');
   }
 }
 
-export class WebsiteLoginsUnavailableError extends Error {
-  readonly name = 'WebsiteLoginsUnavailableError';
+export class WebsiteLoginsUnavailableError extends NamedError {
   constructor() {
     super('Website logins are unavailable.');
   }
@@ -138,8 +137,7 @@ export async function removeAgentWebsiteLogin(input: {
   return { loginDeleted: await deleteWebsiteLogin(deps, input.loginId) };
 }
 
-export class WebsiteLoginNotRemovableError extends Error {
-  readonly name = 'WebsiteLoginNotRemovableError';
+export class WebsiteLoginNotRemovableError extends NamedError {
   constructor() {
     super('This Agent uses a website login you can\'t remove. Ask an Owner or Admin to remove it first.');
   }

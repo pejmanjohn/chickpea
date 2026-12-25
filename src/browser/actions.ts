@@ -9,6 +9,7 @@
  * starts claims it, which consumes it. Records sit in bounded settings rows
  * (a clone of the OAuth continuation pattern) and carry no secret.
  */
+import { NamedError } from '../core-error.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { StateDb } from '../state/state-db.ts';
 import {
@@ -106,8 +107,7 @@ export interface BrowserActionScope {
 
 export type BrowserActionErrorCode = 'not_found' | 'wrong_scope' | 'not_approved' | 'consumed' | 'expired' | 'outdated';
 
-export class BrowserActionError extends Error {
-  readonly name = 'BrowserActionError';
+export class BrowserActionError extends NamedError {
   constructor(readonly code: BrowserActionErrorCode) {
     super(`Browser action ${code.replace('_', ' ')}`);
   }

@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { decryptSlackSecretEnvelope, encryptSlackSecretEnvelope, type CredentialKeyring, type SlackSecretEnvelope } from '../secret-envelope.ts';
 import { GatewayProtocolError, parseGatewayFrameText, type GatewayInboundDelivery, type GatewayWorkspaceBinding } from './protocol.ts';
@@ -23,7 +24,7 @@ export interface HttpDeliveryEnvelope {
   routeRevision: number; keyId: string; issuedAt: number;
   delivery?: GatewayInboundDelivery; challengeId?: string; proof?: string;
 }
-export class HttpDeliveryError extends Error {
+export class HttpDeliveryError extends CoreError {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
 export function deliveryEndpoint(origin: string): string {

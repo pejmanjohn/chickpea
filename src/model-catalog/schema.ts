@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { materializeCatalogModel } from './bundled.ts';
 import { isCompiledModelProfileId } from './profiles.ts';
 import type {
@@ -28,10 +29,9 @@ export interface ModelCatalogDocumentV1 {
   entries: ExternalModelCatalogEntryV1[];
 }
 
-export class ModelCatalogValidationError extends Error {
+export class ModelCatalogValidationError extends NamedError {
   constructor(message: string) {
     super(`Model catalog ${message}`);
-    this.name = 'ModelCatalogValidationError';
   }
 }
 

@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { EngineLinkRefusal, EngineReport } from '../sandbox/native/engine-contract.ts';
 import { ENGINE_BLOCKS, ENGINE_STOPS, engineStop } from '../sandbox/native/engine-ending.ts';
 
@@ -36,7 +37,7 @@ export function knownStepCause(value: unknown) {
   return engineStepCauses.find(word => word === value);
 }
 
-export class EngineStepError extends Error {
+export class EngineStepError extends CoreError {
   constructor(readonly reason: Exclude<EngineStepCause, 'other'>) {
     super('Slack worker failed.');
   }

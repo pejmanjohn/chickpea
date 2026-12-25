@@ -1,4 +1,5 @@
-export class MemoryStateError extends Error {
+import { CoreError } from '../core-error.ts';
+export class MemoryStateError extends CoreError {
   override readonly name: string = 'MemoryStateError';
 
   constructor(

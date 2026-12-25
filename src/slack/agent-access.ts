@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import {
   unplacedDmAccessOf,
   type AgentChannelGrant,
@@ -393,8 +394,9 @@ export function logUnavailableFacts(
   category: 'placement' | 'directory' | 'member-channels' | 'transport',
   error: unknown,
 ): void {
+  const facts = errorFacts(error);
   const reason = error instanceof SlackTransportError
-    ? `${error.operation}:${error.code}`
+    ? `${facts.operation ?? 'unknown'}:${facts.slackErrorCode ?? 'unknown'}`
     : 'unexpected_error';
   console.warn(`[chickpea] Agent private-use ${category} facts unavailable (${reason})`);
 }

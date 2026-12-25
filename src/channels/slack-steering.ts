@@ -1,7 +1,8 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import { type SlackSteeringCommand, slackSteeringCommand } from '../slack/interaction-intent.ts';
-import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
+import { createSlackWebClient } from '../slack/run-turn.ts';
 import { wakeNodeTurnRelay } from '../slack/node-turn-relay.ts';
 import { agentSlackAddress } from '../slack/agent-app-bots.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
@@ -202,7 +203,7 @@ async function replyToSteering(
   try {
     await postSteeringReply(client, target, text);
   } catch (err) {
-    console.warn('[chickpea] steering reply failed:', sanitizeError(err));
+    console.warn('[chickpea] steering reply failed:', errorFacts(err));
   }
 }
 

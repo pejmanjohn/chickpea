@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { isRecord } from '../security/content-validation.ts';
 import { sha256Hex } from '../security/digest.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
@@ -155,17 +156,11 @@ export interface PageSummary {
   signerMembershipId?: string;
 }
 
-export class ManagedConnectionConflictError extends Error {
-  readonly name = 'ManagedConnectionConflictError';
-}
+export class ManagedConnectionConflictError extends NamedError {}
 
-export class ConnectionScheduleConflictError extends Error {
-  readonly name = 'ConnectionScheduleConflictError';
-}
+export class ConnectionScheduleConflictError extends NamedError {}
 
-export class ConnectionCredentialEntryUnavailableError extends Error {
-  readonly name = 'ConnectionCredentialEntryUnavailableError';
-}
+export class ConnectionCredentialEntryUnavailableError extends NamedError {}
 
 /**
  * Browser-safe projection shared by every Admin response carrying an account.
@@ -242,8 +237,7 @@ export function toAgentConnectionBindingView(binding: AgentConnectionBinding): A
   };
 }
 
-export class ManagedConnectionProviderUnavailableError extends Error {
-  readonly name = 'ManagedConnectionProviderUnavailableError';
+export class ManagedConnectionProviderUnavailableError extends NamedError {
 
   constructor(readonly adapterId: string) {
     super(`Managed connection provider ${adapterId} is unavailable`);
@@ -254,8 +248,7 @@ export class ManagedConnectionProviderUnavailableError extends Error {
  * The provider was asked to delete the remote account and did not confirm it.
  * It may have deleted it anyway, so the account stays closed until a retry.
  */
-export class ManagedConnectionRemoteRevokeError extends Error {
-  readonly name = 'ManagedConnectionRemoteRevokeError';
+export class ManagedConnectionRemoteRevokeError extends NamedError {
 
   constructor(readonly adapterId: string, cause: unknown) {
     super(`Managed connection provider ${adapterId} did not delete the remote account`, { cause });
@@ -270,8 +263,7 @@ export class ManagedConnectionRemoteRevokeError extends Error {
  */
 export type RevokeFailureMode = 'restore' | 'stay_closed';
 
-export class ManagedResourceSelectionError extends Error {
-  readonly name = 'ManagedResourceSelectionError';
+export class ManagedResourceSelectionError extends NamedError {
 
   constructor(readonly code: 'invalid' | 'stale' | 'unavailable', message: string) {
     super(message);
@@ -282,8 +274,7 @@ export class ManagedResourceSelectionError extends Error {
  * Why an Agent's choice of managed capabilities was refused. `read_sign_in`:
  * a write, on an account whose sign-in was issued to read only.
  */
-export class ManagedCapabilityChoiceError extends Error {
-  readonly name = 'ManagedCapabilityChoiceError';
+export class ManagedCapabilityChoiceError extends NamedError {
 
   constructor(readonly code: 'unavailable' | 'empty' | 'not_allowed' | 'read_sign_in') {
     super(`Managed capability choice refused: ${code}`);
@@ -291,8 +282,7 @@ export class ManagedCapabilityChoiceError extends Error {
 }
 
 /** The account is revoked, but its OAuth settings remain. Revoking again finishes the cleanup. */
-export class ConnectionOAuthCleanupError extends Error {
-  readonly name = 'ConnectionOAuthCleanupError';
+export class ConnectionOAuthCleanupError extends NamedError {
 
   constructor(cause: unknown) {
     super('The connection is disconnected, but its stored sign-in remains. Retry to finish cleanup.', { cause });

@@ -1,4 +1,5 @@
 import { EngineStepError } from '../../observability/engine-failure.ts';
+import { CoreError } from '../../core-error.ts';
 import * as v from 'valibot';
 
 import { engineSpec } from './engine-spec.ts';
@@ -133,7 +134,7 @@ export function readProgress(job: PracticeJob, raw: unknown): LinkProgress {
 }
 
 /** What a read's `call` rejects with for an error result. The text stays out of `message`, which a log may print. */
-export class ToolFailure extends Error {
+export class ToolFailure extends CoreError {
   constructor(readonly output: string) {
     super('The tool call failed.');
     this.name = 'ToolFailure';

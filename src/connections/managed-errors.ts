@@ -1,5 +1,5 @@
-export class ManagedAuthorizationExpiredError extends Error {
-  readonly name = 'ManagedAuthorizationExpiredError';
+import { CoreError, NamedError } from '../core-error.ts';
+export class ManagedAuthorizationExpiredError extends NamedError {
 
   constructor(readonly metadata?: ManagedProviderFailureMetadata) {
     super('Managed connection authorization expired; reconnect the account');
@@ -29,7 +29,7 @@ export interface ManagedProviderFailureMetadata {
   definiteFailure?: boolean;
 }
 
-export class ManagedProviderRequestError extends Error {
+export class ManagedProviderRequestError extends CoreError {
   readonly name = 'ManagedProviderRequestError';
 
   constructor(
@@ -42,8 +42,7 @@ export class ManagedProviderRequestError extends Error {
 }
 
 /** A provider allocated a deletable remote account before start validation failed. */
-export class ManagedAuthorizationAllocatedError extends Error {
-  readonly name = 'ManagedAuthorizationAllocatedError';
+export class ManagedAuthorizationAllocatedError extends NamedError {
 
   constructor(readonly authorizationRef: string) {
     super('Managed connection authorization allocated a remote account before failing');

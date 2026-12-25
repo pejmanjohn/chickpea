@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { decodeBase64Url, encodeBase64Url } from '../security/base64url.ts';
 import { isRecord } from '../security/content-validation.ts';
 import type { SettingsStore } from './settings-store.ts';
@@ -126,7 +127,7 @@ interface ApiOAuthErrorOptions extends ErrorOptions {
   callbackContext?: ApiOAuthCallbackContext;
 }
 
-export class ApiOAuthError extends Error {
+export class ApiOAuthError extends NamedError {
   readonly callbackContext?: ApiOAuthCallbackContext;
 
   constructor(
@@ -135,7 +136,6 @@ export class ApiOAuthError extends Error {
     options?: ApiOAuthErrorOptions,
   ) {
     super(message, options);
-    this.name = 'ApiOAuthError';
     if (options?.callbackContext) this.callbackContext = options.callbackContext;
   }
 }

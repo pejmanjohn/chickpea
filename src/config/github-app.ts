@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { encodeBase64Url } from '../security/base64url.ts';
 import { trimmedNonEmpty } from '../security/content-validation.ts';
 import {
@@ -113,8 +114,7 @@ export interface GithubPlatformScope {
 }
 
 /** A GitHub installation this connection may not use: unbound, not admitted, or a deployment serving many without its platform scope. */
-export class GithubInstallationNotMintableError extends Error {
-  readonly name = 'GithubInstallationNotMintableError';
+export class GithubInstallationNotMintableError extends NamedError {
   readonly code = 'github_installation_not_mintable';
   constructor() {
     super('This GitHub installation is not available to this installation (github_installation_not_mintable).');

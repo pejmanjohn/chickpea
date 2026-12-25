@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { emitDispatchDeferred, modelProblem, runFailure } from './execution-failure.ts';
 import type { RunFailure } from '../observability/run-failure.ts';
 import { SUBSCRIPTION_BUSY } from './recovery-window.ts';
@@ -1799,5 +1800,5 @@ function routineModelLabel(
   );
 }
 
-class RoutineSupersededError extends Error {}
+class RoutineSupersededError extends CoreError {}
 import { FILE_DELIVERY_DATA_NAME, resolveFileDeliveryText } from '../slack/file-delivery-completion.ts';

@@ -814,7 +814,7 @@ test('a stale grant is isolated per-repo instead of disabling its installation',
         assert.ok(prefixes.includes('/repos/Acme/Healthy'), String(prefixes));
         assert.ok(!prefixes.includes('/repos/Acme/Deleted'), String(prefixes));
         assert.ok(
-          warnings.some((line) => /Acme\/Deleted skipped/.test(line)),
+          warnings.some((line) => /repository_[a-f0-9]{40} skipped/.test(line)) && !warnings.join('').includes('Acme/Deleted'),
           warnings.join('\n'),
         );
 

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { timingSafeEqual } from 'node:crypto';
 
 import { sha256HexNode } from '../security/digest.ts';
@@ -20,8 +21,7 @@ export const OAUTH_CONTINUATION_KEY_PREFIX = 'connection-oauth-continuation.';
 export const OAUTH_PROVIDER_STATE_KEY_PREFIX = 'connection-oauth-provider-state.';
 export const OAUTH_RESUME_PENDING_KEY = 'connection-oauth-resume-pending';
 
-export class OAuthContinuationError extends Error {
-  readonly name = 'OAuthContinuationError';
+export class OAuthContinuationError extends NamedError {
   constructor(readonly code: 'invalid_state' | 'expired' | 'replayed' | 'wrong_actor' | 'wrong_agent') {
     super(`OAuth continuation ${code.replace('_', ' ')}`);
   }

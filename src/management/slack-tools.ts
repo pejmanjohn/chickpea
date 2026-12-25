@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import {
   type DeliveredMessage,
   useDelivery,
@@ -1334,7 +1335,7 @@ export async function invokeCloudflareSlackScheduleAction(input: {
       lastError = error;
       console.warn('[chickpea:schedules] state RPC transport failed', JSON.stringify({
         attempt: attempt + 1,
-        errorName: error instanceof Error ? error.name : typeof error,
+        errorName: errorKind(error),
       }));
     }
   }
@@ -1364,7 +1365,7 @@ export async function invokeCloudflareSlackWorkspaceManagementTool<
   } catch (error) {
     console.warn('[chickpea:management] state RPC transport failed', JSON.stringify({
       tool: input.name,
-      errorName: error instanceof Error ? error.name : typeof error,
+      errorName: errorKind(error),
     }));
     if (input.turnGuard && MUTATING_TOOLS.has(input.name)) {
       input.turnGuard.recordConfirmationFailure({

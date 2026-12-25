@@ -1,11 +1,14 @@
 // flue-blueprint: channel/slack@1
+import '../observability/flue-console.ts';
+import { errorFacts, errorKind, errorWithFrames, slackCode } from '../observability/error-facts.ts';
 import {
   createSlackChannel,
   type SlackChannel,
   type SlackChannelOptions,
   type SlackInteractionPayload,
 } from '@flue/slack';
-import { createChannelRouter } from '@flue/runtime';
+import { createChannelRouter, FlueError } from '@flue/runtime';
+import { toHttpResponse } from '@flue/runtime/internal';
 import type { Context } from 'hono';
 import {
   type AgentAppBotCredentials,
@@ -121,7 +124,6 @@ import {
 } from '../slack/message-format.ts';
 import {
   createSlackWebClient,
-  sanitizeError,
 } from '../slack/run-turn.ts';
 import {
   slackConversationKind,
@@ -592,7 +594,7 @@ async function finalizePendingWorkspaceInstallation(
       ...(productTelemetry ? { productTelemetry } : {}),
     }).finalizeWaitingInstallation(setup.id);
   } catch (error) {
-    console.error('[chickpea] Slack Events URL completion failed:', sanitizeError(error));
+    console.error('[chickpea] Slack Events URL completion failed:', errorFacts(error));
   }
 }
 
@@ -666,9 +668,33 @@ const verifiedInteractionsHandler: SlackRouteHandler = async (c, next) => {
   return route.handler(c, next);
 };
 
+function slackRoute(path: string, handle: SlackRouteHandler): SlackChannel['routes'][number] {
+  const handler: SlackRouteHandler = async (c, next) => {
+    try {
+      return await handle(c, next);
+    } catch (error) {
+      // Preserve Flue's public status, headers and envelope for its own errors.
+      const log = (ref: string | null) => console.error('[chickpea] Slack channel route failed:',
+        { ...(ref && { ref }), route: path, ...errorWithFrames(error) });
+      if (error instanceof FlueError) {
+        const response = toHttpResponse(error, { request: c.req.raw });
+        log(response.headers.get('flue-error-ref'));
+        return response;
+      }
+      const ref = 'err_' + crypto.randomUUID();
+      log(ref);
+      return c.json({ error: {
+        type: 'internal_error', message: 'An internal error occurred.',
+        details: 'The server encountered an unexpected error while handling this request.', ref,
+      } }, 500, { 'flue-error-ref': ref, 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin' });
+    }
+  };
+  return { method: 'POST', path, handler };
+}
+
 const routes: SlackChannel['routes'] = [
-  { method: 'POST', path: '/events', handler: verifiedEventsHandler },
-  { method: 'POST', path: '/interactions', handler: verifiedInteractionsHandler },
+  slackRoute('/events', verifiedEventsHandler),
+  slackRoute('/interactions', verifiedInteractionsHandler),
 ];
 
 export const channel: SlackChannel = {
@@ -723,7 +749,7 @@ async function serveAgentAppHomeAction(
     env: platformEnv,
     payload,
     detach: (work) => detach(c, work.catch((error) => {
-      console.error('[chickpea] Agent app press failed:', sanitizeError(error));
+      console.error('[chickpea] Agent app press failed:', errorFacts(error));
     })),
     viewer: async () => {
       const stores = resolveStores(platformEnv);
@@ -881,7 +907,7 @@ function handleAgentAppSlackInteractions(
     if (uiAction && opensModal(uiAction) && await openSlackUiModal(uiAction, context)) return;
     if (uiAction) {
       detach(c, handleSlackUiAction({ ...context, action: uiAction }).catch((error) => {
-        console.error('[chickpea] Slack click failed:', sanitizeError(error));
+        console.error('[chickpea] Slack click failed:', errorFacts(error));
       }));
       return;
     }
@@ -972,7 +998,7 @@ function handleDirectSlackEvents(
             platformEnv,
             credentialRevision,
           ).catch((error) => {
-            console.error('[chickpea] Slack membership event failed:', sanitizeError(error));
+            console.error('[chickpea] Slack membership event failed:', errorFacts(error));
           }),
         );
         return;
@@ -1001,7 +1027,7 @@ function handleDirectSlackEvents(
               ...(botUserId ? { botUserId } : {}),
               platformEnv,
             }).catch((error) => {
-              console.error('[chickpea] App Home publish failed:', sanitizeError(error));
+              console.error('[chickpea] App Home publish failed:', errorFacts(error));
             }),
           );
         }
@@ -1013,7 +1039,7 @@ function handleDirectSlackEvents(
         detach(
           c,
           processSlackStopButton(payload as unknown as SlackEventFixture, platformEnv).catch((error) => {
-            console.error('[chickpea] Slack Stop button intake failed:', sanitizeError(error));
+            console.error('[chickpea] Slack Stop button intake failed:', errorFacts(error));
           }),
         );
         return;
@@ -1022,7 +1048,7 @@ function handleDirectSlackEvents(
       detach(
         c,
         processSlackEvent(payload as unknown as SlackEventFixture, platformEnv, undefined, undefined, undefined, known).catch((error) => {
-          console.error('[chickpea] Slack event intake failed:', sanitizeError(error));
+          console.error('[chickpea] Slack event intake failed:', errorWithFrames(error));
         }).finally(() => stateRpcs.emit({ receivedAt, ...summary })),
       );
     };
@@ -1037,7 +1063,7 @@ function handleDirectSlackEvents(
         if (admission.outcome !== 'fallback') return stateRpcs.emit({ receivedAt, path: 'store' });
         await admitOnWorker(fallback = { path: 'fallback', reason: admission.reason });
       }).catch((error) => {
-        console.error('[chickpea] Slack event intake failed:', sanitizeError(error));
+        console.error('[chickpea] Slack event intake failed:', errorWithFrames(error));
         // Before a fallback, the Worker admits nothing: the store's admission failed, or the call was never sent.
         stateRpcs.emit({ receivedAt, ...fallback ?? { path: 'fallback', reason: 'store_failed' } });
       }));
@@ -1095,7 +1121,7 @@ function handleDirectSlackInteractions(): NonNullable<SlackChannelOptions['inter
       detach(c, processDirectSlackUiAction(
         uiAction, payload.api_app_id ?? '', c.env as PlatformEnv | undefined,
       ).catch((error) => {
-        console.error('[chickpea] Slack click failed:', sanitizeError(error));
+        console.error('[chickpea] Slack click failed:', errorFacts(error));
       }));
       return;
     }
@@ -1111,7 +1137,7 @@ function handleDirectSlackInteractions(): NonNullable<SlackChannelOptions['inter
         setupAction.workspaceId, payload.api_app_id, c.env as PlatformEnv | undefined,
         (execution) => completePrivateChannelSetupAction(setupAction, execution),
       ).catch((error) => {
-        console.error('[chickpea] private Channel setup action failed:', sanitizeError(error));
+        console.error('[chickpea] private Channel setup action failed:', errorFacts(error));
       }));
       return;
     }
@@ -1121,7 +1147,7 @@ function handleDirectSlackInteractions(): NonNullable<SlackChannelOptions['inter
         setupAgain.workspaceId, payload.api_app_id, c.env as PlatformEnv | undefined,
         (execution) => completePrivateChannelSetupAgain(setupAgain, execution),
       ).catch((error) => {
-        console.error('[chickpea] private Channel setup action failed:', sanitizeError(error));
+        console.error('[chickpea] private Channel setup action failed:', errorFacts(error));
       }));
       return;
     }
@@ -1130,7 +1156,7 @@ function handleDirectSlackInteractions(): NonNullable<SlackChannelOptions['inter
       detach(c, processDirectCreditsAsk(
         creditsAsk, payload.api_app_id ?? '', c.env as PlatformEnv | undefined,
       ).catch((error) => {
-        console.error('[chickpea] Ask an Owner click failed:', sanitizeError(error));
+        console.error('[chickpea] Ask an Owner click failed:', errorFacts(error));
       }));
       return;
     }
@@ -1161,7 +1187,7 @@ function handleDirectSlackInteractions(): NonNullable<SlackChannelOptions['inter
         ...(platformEnv ? { platformEnv } : {}),
         ...(botUserId ? { botUserId } : {}),
       }).catch((error) => {
-        console.error('[chickpea] App Home Agent seed failed:', sanitizeError(error));
+        console.error('[chickpea] App Home Agent seed failed:', errorFacts(error));
       }),
     );
   };
@@ -1234,7 +1260,7 @@ async function claimChickpeaIntroductionOnMessagesOpen(input: {
     ...(usable ? { usable } : {}),
     at: Date.now(),
   }).catch((error) => {
-    console.warn('[chickpea] Slack introduction claim failed:', sanitizeError(error));
+    console.warn('[chickpea] Slack introduction claim failed:', errorFacts(error));
   });
 }
 
@@ -1339,7 +1365,7 @@ async function offerSuggestedPrompts(
   } catch (error) {
     const code = slackPlatformErrorCode(error) ?? 'unknown';
     if (code !== PROMPTS_FIXED_BY_APP_MANIFEST) {
-      console.warn('[chickpea] Slack suggested prompts refused:', code);
+      console.warn('[chickpea] Slack suggested prompts refused:', slackCode(code));
     }
   }
 }
@@ -2036,7 +2062,7 @@ async function admitFrontDeskTakeover(input: {
   }, input.platformEnv, input.execution, admission);
   if (before && (admission.outcome === 'silent' || admission.outcome === 'refused' || admission.outcome === 'failed')) {
     await giveBackFrontDeskThread(config, turn, before, input.agentId).catch((err: unknown) => {
-      console.warn('[chickpea] front desk thread was not given back:', sanitizeError(err));
+      console.warn('[chickpea] front desk thread was not given back:', errorFacts(err));
     });
   }
   return admission.outcome;
@@ -2126,7 +2152,7 @@ async function admitHostAddressedTurn(
     } catch (error) {
       const retryable = error instanceof SlackDurableEnqueueError || isRetryableDependencyFailure(error);
       if (!retryable || attempt >= AGENT_ASK_ADMISSION_ATTEMPTS) {
-        console.error('[chickpea] agent turn was not admitted:', sanitizeError(error));
+        console.error('[chickpea] agent turn was not admitted:', errorFacts(error));
         if (admission.kind === 'takeover') admission.outcome = 'failed';
         return;
       }
@@ -2897,7 +2923,7 @@ async function openSlackUiModal(action: SlackUiAction, context: SlackUiContext):
     emitUiInteraction('received');
     return true;
   } catch (error) {
-    console.warn('[chickpea] Slack modal did not open:', sanitizeError(error));
+    console.warn('[chickpea] Slack modal did not open:', errorFacts(error));
     return false;
   }
 }
@@ -2928,7 +2954,7 @@ async function receiveSlackUiViewSubmission(
     const { answerKeyFormSubmission } = await import('../slack/key-form.ts');
     return answerKeyFormSubmission(submission, platformEnv, pendingContext, (context) => {
       detach(c, handleSlackUiViewSubmission({ ...context, submission }).catch((error) => {
-        console.error('[chickpea] Slack key form failed:', error instanceof Error ? error.name : 'unknown');
+        console.error('[chickpea] Slack key form failed:', errorKind(error));
       }));
     });
   }
@@ -2936,7 +2962,7 @@ async function receiveSlackUiViewSubmission(
     const { answerBoardFormSubmission } = await import('../slack/board-ask-modal.ts');
     return answerBoardFormSubmission(submission, platformEnv, pendingContext, (context) => {
       detach(c, handleSlackUiViewSubmission({ ...context, submission }).catch((error) => {
-        console.error('[chickpea] Work Board answer failed:', error instanceof Error ? error.name : 'unknown');
+        console.error('[chickpea] Work Board answer failed:', errorKind(error));
       }));
     });
   }
@@ -2950,7 +2976,7 @@ async function receiveSlackUiViewSubmission(
   if (!reading.ok && (!ack || ack.claim())) return Response.json(reading.responseAction);
   if (!context) return undefined;
   detach(c, handleSlackUiViewSubmission({ ...context, submission }).catch((error) => {
-    console.error('[chickpea] Slack form submission failed:', sanitizeError(error));
+    console.error('[chickpea] Slack form submission failed:', errorFacts(error));
   }));
   return undefined;
 }
@@ -3214,7 +3240,7 @@ async function answerPrivateChannelSetupClick(
     outcome = await settle();
   } catch (error) {
     if (!(error instanceof PrivateChannelSetupError)) {
-      console.warn('[chickpea] private Channel setup could not finish:', sanitizeError(error));
+      console.warn('[chickpea] private Channel setup could not finish:', errorFacts(error));
     }
     outcome = { kind: 'failed', error };
   }
@@ -3252,7 +3278,7 @@ async function steerWithSlackEdit(input: {
     admitted = await input.state.admitEdit?.(input.edit);
   } catch (err) {
     emitSlackEditAdmission({ outcome: 'failed' });
-    console.error('[chickpea] edit admission failed:', sanitizeError(err));
+    console.error('[chickpea] edit admission failed:', errorFacts(err));
     if (isCloudflareTarget() || execution?.durableIngress) {
       throw new SlackDurableEnqueueError('Edit admission failed.');
     }
@@ -3270,7 +3296,7 @@ async function steerWithSlackEdit(input: {
     return;
   }
   const wake = wakeNodeTurnRelay(platformEnv).catch((err) => {
-    console.error('[chickpea] node turn wake failed:', sanitizeError(err));
+    console.error('[chickpea] node turn wake failed:', errorFacts(err));
   });
   if (execution?.durableIngress) {
     void wake;
@@ -3661,7 +3687,7 @@ async function processSlackStopButton(
     // Nothing is claimed yet: a rate-limited or unreachable lookup is retried
     // by the durable gateway inbox, as for a message.
     if (isRetryableDependencyFailure(err)) throw err;
-    console.warn('[chickpea] Stop button admission failed:', sanitizeError(err));
+    console.warn('[chickpea] Stop button admission failed:', errorFacts(err));
     return;
   }
   const state = stores.slackState;
@@ -3831,7 +3857,7 @@ async function handleMemberJoinedChannel(
         chickpeaJoins: true,
       });
     } catch (error) {
-      console.warn('[chickpea] Agent app Channel add could not finish:', sanitizeError(error));
+      console.warn('[chickpea] Agent app Channel add could not finish:', errorFacts(error));
     }
     return;
   }
@@ -3874,7 +3900,7 @@ async function handleMemberJoinedChannel(
       });
       await client.chat.postEphemeral({ channel: event.channel, user: personInviter, ...card });
     } catch (error) {
-      console.warn('[chickpea] private Channel setup card unavailable:', sanitizeError(error));
+      console.warn('[chickpea] private Channel setup card unavailable:', errorFacts(error));
     }
     return;
   }
@@ -3907,7 +3933,7 @@ async function handleMemberJoinedChannel(
     // Best-effort courtesy: log and KEEP the claim so a Slack retry cannot
     // double-post the disclosure. Never rethrow — the events route turns a
     // throw into a 500, which is exactly what makes Slack redeliver the event.
-    console.error('[chickpea] channel onboarding post failed:', sanitizeError(err));
+    console.error('[chickpea] channel onboarding post failed:', errorFacts(err));
   }
 }
 

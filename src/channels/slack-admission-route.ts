@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
 import { effectiveSlackConfigFromAssignment } from '../config/effective-config.ts';
@@ -24,7 +25,7 @@ import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
 import { frontDeskConversation } from '../slack/front-desk.ts';
 import { readFrontDeskDirectory } from '../slack/front-desk-directory.ts';
 import { resolveSlackPublicUrl } from '../slack/credentials.ts';
-import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
+import { createSlackWebClient } from '../slack/run-turn.ts';
 import { slackAgentThreadKey, slackConversationKind, slackGuestThreadKey } from '../slack/thread-key.ts';
 import { mentionsSlackBot } from '../slack/turn-normalization.ts';
 import { hydrateSlackPublicHandoffFallback } from '../slack/web-client-context.ts';
@@ -446,7 +447,7 @@ export async function resolveAdmissionAssignment(input: {
           ...(platformEnv ? { platformEnv } : {}),
         }).catch((err: unknown) => {
           if (isRetryableDependencyFailure(err)) throw err;
-          console.warn('[chickpea] front desk list unavailable:', sanitizeError(err));
+          console.warn('[chickpea] front desk list unavailable:', errorFacts(err));
           return undefined;
         });
         if (frontDesk) routedAssignment = { ...routedAssignment, frontDesk };
@@ -575,10 +576,10 @@ export async function resolveAdmissionAssignment(input: {
       // durable gateway inbox retry this delivery with backoff instead of
       // completing it; a Slack retry would otherwise dedupe as a duplicate
       // and the mention would be lost.
-      console.warn('[chickpea] turn admission deferred:', sanitizeError(err));
+      console.warn('[chickpea] turn admission deferred:', errorFacts(err));
       throw err;
     } else {
-      console.error('[chickpea] no assignment for turn:', sanitizeError(err));
+      console.error('[chickpea] no assignment for turn:', errorFacts(err));
       // Fail-closed with feedback: the channel stays silent, but the person
       // who explicitly mentioned the bot gets an ephemeral pointer at /admin.
       // Detached so the events ack is not delayed by the Slack Web API call.

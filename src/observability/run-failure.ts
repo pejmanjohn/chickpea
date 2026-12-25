@@ -3,7 +3,7 @@ import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { OccurrenceRefusal } from '../routines/engine-report.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { RoutineAdmissionAttempt, RoutineFailureClass, RoutineRun } from '../routines/types.ts';
-import { closedProviderFacts, knownErrorKind, knownPlatformReset, settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
+import { closedProviderFacts, knownErrorKind, knownPlatformReset, settlementFailureFacts } from './error-facts.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { opaqueRunRef } from './runtime-latency.ts';
 
@@ -110,13 +110,16 @@ export async function classifyTurnFailure(
   }
 }
 
+export type RunFailureSignal = { cause: RunFailureCause; stage: RunStage; runRef: string };
+
 /** Called only for newly committed endings. A replay never reaches the sink. */
 export function emitRunFailed(
   run: RoutineRun,
   admissions: () => RoutineAdmissionAttempt[],
   diagnostic?: RunFailure,
   refusal?: OccurrenceRefusal,
-): void {
+): RunFailureSignal | undefined {
+  let signal: RunFailureSignal | undefined;
   try {
     const kind: RunKind = run.triggerSource === 'event' ? 'event' : 'scheduled';
     const engine = runEngine((run.flueAgentEnvelope?.initialData as RoutineExecutionInitialData | undefined)?.runtimePlan);
@@ -140,8 +143,11 @@ export function emitRunFailed(
       ? [opaqueId('fluesubmission', a.flueAgentReceipt.submissionId)] : []).slice(-8);
     const stage = original?.stage ?? (completed ? 'delivery'
       : run.flueAgentSettlement || flueSubmissionRefs.length ? 'model' : run.flueAgentEnvelope ? 'dispatch' : 'admission');
+    const runRef = opaqueRunRef(run.canonicalRunId ?? run.id);
+    // The operator incident uses exactly these checked values, even if logging throws.
+    if (runRef) signal = { cause, stage, runRef };
     console[run.status === 'failed' ? 'error' : 'warn']({
-      component: 'runtime', event: 'run.failed', kind, engine, runRef: opaqueRunRef(run.canonicalRunId ?? run.id),
+      component: 'runtime', event: 'run.failed', kind, engine, runRef,
       outcome: run.status, failureClass,
       ...(skipReason ? { skipReason } : {}),
       cause, stage, ...closedEnding(original?.ending), ...(engineRefusal ? { engineRefusal } : {}), ...closedProviderFacts(original?.detail ?? {}),
@@ -157,4 +163,5 @@ export function emitRunFailed(
   } catch {
     // Telemetry must never affect settlement.
   }
+  return signal;
 }

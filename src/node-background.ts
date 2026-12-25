@@ -1,3 +1,4 @@
+import './observability/flue-console.ts';
 import { preloadAllConnectorDetails } from './connections/catalog/index.ts';
 import { acquireNodeStateOwnership } from './routines/node-runtime.ts';
 import {

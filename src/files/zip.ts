@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * A bounded reader for the ZIP subset real tools write for small archives:
  * one disk, no Zip64, no encryption, entries stored (method 0) or deflated
@@ -18,11 +19,10 @@ export type ZipProblem =
 
 export type ZipErrorCode = ZipProblem['code'];
 
-export class ZipArchiveError extends Error {
+export class ZipArchiveError extends NamedError {
   readonly code: ZipErrorCode;
   constructor(readonly problem: ZipProblem) {
     super(neutralMessage(problem));
-    this.name = 'ZipArchiveError';
     this.code = problem.code;
   }
 }

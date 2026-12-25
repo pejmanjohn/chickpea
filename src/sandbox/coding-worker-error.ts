@@ -1,1 +1,2 @@
-export class CodingWorkerFailedError extends Error {}
+import { CoreError } from '../core-error.ts';
+export class CodingWorkerFailedError extends CoreError {}

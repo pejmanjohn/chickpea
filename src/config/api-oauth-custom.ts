@@ -8,6 +8,7 @@
  * token, and the renewal a connection's requests use are below. Every caller
  * loads this module on first use, so Worker startup never pays for it.
  */
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import { readBoundedText } from '../http/bounded-body.ts';
@@ -309,8 +310,7 @@ export type CustomTokenFailure =
   | 'not_usable' | 'sign_in_expired' | 'not_renewable';
 
 /** A token request that failed. Its message and evidence never hold a secret, a token or the service's own words. */
-export class CustomApiTokenError extends Error {
-  readonly name = 'CustomApiTokenError';
+export class CustomApiTokenError extends NamedError {
 
   constructor(
     readonly failure: CustomTokenFailure,
@@ -692,8 +692,7 @@ function clientCredentialsBundle(
 }
 
 /** A store write that found another value than it was compared against: another writer won. */
-export class CustomSignInWriteRaceError extends Error {
-  readonly name = 'CustomSignInWriteRaceError';
+export class CustomSignInWriteRaceError extends NamedError {
 
   constructor() {
     super('Another write changed the connection\'s app first, so nothing was saved.');
@@ -701,8 +700,7 @@ export class CustomSignInWriteRaceError extends Error {
 }
 
 /** The app was not saved: the connection now sends its token somewhere other than where the page showed. */
-export class CustomSignInDestinationChangedError extends Error {
-  readonly name = 'CustomSignInDestinationChangedError';
+export class CustomSignInDestinationChangedError extends NamedError {
 
   constructor() {
     super('The connection changed where its token goes, so the app was not saved.');
@@ -1156,8 +1154,7 @@ function postOnly(methods: readonly string[] | undefined): boolean {
 }
 
 /** A sign-in's return that can't finish: its state isn't live, its issuer is another, or an edit moved the connection. */
-export class CustomSignInReturnError extends Error {
-  readonly name = 'CustomSignInReturnError';
+export class CustomSignInReturnError extends NamedError {
 
   constructor(readonly code: 'invalid_state' | 'oauth_issuer_mismatch' | 'oauth_attempt_superseded') {
     super(code === 'oauth_issuer_mismatch'

@@ -1995,8 +1995,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         const missing = await say({ user: OWNER, text: 'Check the parcel.' });
         errors.mock.restore();
         const failures = errors.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'run.failed');
-        assert.deepEqual(failures.map(line => [line.stage, line.cause, line.notice]),
-          [['prepare', 'model_connection_missing', 'unknown']]);
+        assert.deepEqual(failures.map(line => [line.stage, line.cause, line.notice, line.errorKind]),
+          [['prepare', 'model_connection_missing', 'unknown', 'RuntimeModelReadinessError']]);
         assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
 
         const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },

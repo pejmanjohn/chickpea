@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { envValue } from '../config/env-value.ts';
 import { decodeBase64Url, encodeBase64Url } from '../security/base64url.ts';
@@ -21,10 +22,9 @@ interface StoredTelemetryIdentity {
   hmacKey: string;
 }
 
-export class TelemetryIdentityUnavailableError extends Error {
+export class TelemetryIdentityUnavailableError extends NamedError {
   constructor() {
     super('Product telemetry identity is unavailable.');
-    this.name = 'TelemetryIdentityUnavailableError';
   }
 }
 

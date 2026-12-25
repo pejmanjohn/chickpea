@@ -14,6 +14,7 @@
  *
  * Every other key passes through unchanged.
  */
+import { NamedError } from '../core-error.ts';
 import { toHex } from '../security/digest.ts';
 import { CREDENTIAL_KEYRING_UNAVAILABLE, loadCredentialKeyring } from '../slack/credential-keyring.ts';
 import {
@@ -78,8 +79,7 @@ export function connectionSecretCustody(
 }
 
 /** The deployment keyring would not load; transient, like every keyring failure. */
-export class ConnectionSecretKeyringUnavailableError extends Error {
-  readonly name = 'ConnectionSecretKeyringUnavailableError';
+export class ConnectionSecretKeyringUnavailableError extends NamedError {
   readonly code = CREDENTIAL_KEYRING_UNAVAILABLE;
   constructor(cause: unknown) {
     super(`Connection secrets cannot be read or saved while the credential keyring is unavailable (${CREDENTIAL_KEYRING_UNAVAILABLE}).`, { cause });
@@ -87,8 +87,7 @@ export class ConnectionSecretKeyringUnavailableError extends Error {
 }
 
 /** A stored connection secret will not open. Nothing about it is in the message. */
-export class ConnectionSecretUnreadableError extends Error {
-  readonly name = 'ConnectionSecretUnreadableError';
+export class ConnectionSecretUnreadableError extends NamedError {
   constructor() {
     super('A stored connection secret could not be read.');
   }

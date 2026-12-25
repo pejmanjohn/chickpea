@@ -688,3 +688,24 @@ test('a held plan with a retired route fails before dispatch', async t => {
   assert.equal(calls.prompted, false);
   assert.ok(visibleTexts(calls).some(text => text.includes('agent run failed before completion')));
 });
+
+test('a Slack turn keeps the provider cause out of the reply and the message out of every log', async t => {
+  await turnState(t);
+  const canary = crypto.randomUUID();
+  const logs: unknown[][] = [];
+  for (const level of ['info', 'warn', 'error', 'log', 'debug'] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => { logs.push(args); });
+  }
+  const cause = new Error('OpenAI API error (429): ' + canary);
+  const failure = new AgentPromptFailure('provider', 429, false, false, cause);
+  failure.message += canary;
+  const calls = await settledTurn(t, undefined, 'private_failure', failureEnding('provider', failure));
+  assert.ok(visibleTexts(calls).includes(STANDALONE_FAILURE));
+  const { inspect } = await import('node:util');
+  const lines = inspect(logs, { depth: null, maxStringLength: null, maxArrayLength: null });
+  assert.ok(!lines.includes(canary));
+  const failures = logs.flat().filter((line): line is Record<string, unknown> =>
+    !!line && typeof line === 'object' && 'event' in line && line.event === 'run.failed');
+  assert.deepEqual(failures.map(line => [line.stage, line.cause, line.providerHttpStatus, line.notice]),
+    [['model', 'provider_http', 429, 'posted']]);
+});

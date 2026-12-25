@@ -2,6 +2,8 @@
  * The Slack calls an Agent app's lifecycle makes, parsed into domain results.
  * Nothing here returns a raw payload, and no error carries a token.
  */
+import { NamedError } from '../../core-error.ts';
+import { slackCode } from '../../observability/error-facts.ts';
 import { readBoundedText } from '../../http/bounded-body.ts';
 import { createdSlackApp, safeSlackError } from '../app-creation.ts';
 import type { SlackAppCreateManifest, SlackAppManifest } from '../app-manifest.ts';
@@ -35,14 +37,24 @@ export interface SlackManifestProblem {
 }
 
 /** Slack answered the request and said no. */
-export class SlackRefused extends Error {
-  readonly name = 'SlackRefused';
+export class SlackRefused extends NamedError {
   constructor(readonly method: string, readonly code: string, readonly errors: readonly SlackManifestProblem[] = []) {
     super(`Slack refused ${method}: ${code}`);
   }
 }
 
 export type AgentAppSlackStep = 'rotate' | 'revoke' | 'release_handle' | 'create' | 'export' | 'update' | 'icon' | 'exchange' | 'uninstall' | 'delete' | 'invite' | 'join' | 'restore_handle';
+
+// Slack controls both the explanation and the JSON pointer. Keep only
+// locations in the manifest we send, never arbitrary field names or values.
+const MANIFEST_FIELDS = new Set([
+  'display_information', 'name', 'description', 'background_color', 'features', 'app_home',
+  'home_tab_enabled', 'messages_tab_enabled', 'messages_tab_read_only_enabled', 'bot_user',
+  'display_name', 'always_online', 'agent_view', 'agent_description', 'suggested_prompts',
+  'title', 'message', 'oauth_config', 'redirect_urls', 'scopes', 'bot', 'user', 'settings',
+  'org_deploy_enabled', 'socket_mode_enabled', 'token_rotation_enabled', 'is_mcp_enabled',
+  'event_subscriptions', 'request_url', 'bot_events', 'interactivity', 'is_enabled',
+]);
 
 /** One structured line per Slack refusal in an Agent app's lifecycle; for the operator, never the customer. */
 export function logSlackRefusal(
@@ -56,22 +68,24 @@ export function logSlackRefusal(
     agentId: ids.agentId ?? null,
     appId: ids.appId ?? null,
     ...(ids.channelId ? { channelId: ids.channelId } : {}),
-    code: refusal.code,
-    errors: refusal.errors ?? [],
+    code: slackCode(refusal.code),
+    errors: (refusal.errors ?? []).slice(0, MAX_PROBLEMS).map(({ pointer }) => ({
+      pointer: pointer.startsWith('/') && pointer.length <= MAX_PROBLEM_TEXT &&
+        pointer.slice(1).split('/').every(key => MANIFEST_FIELDS.has(key) || /^\d{1,2}$/.test(key))
+        ? pointer : 'unknown',
+    })),
   });
 }
 
 /** Slack may or may not have done it; nothing repeats this call by itself. */
-export class AmbiguousEffect extends Error {
-  readonly name = 'AmbiguousEffect';
+export class AmbiguousEffect extends NamedError {
   constructor(readonly method: string, readonly reason: string) {
     super(`Slack's answer to ${method} is unknown: ${reason}`);
   }
 }
 
 /** Slack did not answer, or answered with an outage. */
-export class SlackUnavailable extends Error {
-  readonly name = 'SlackUnavailable';
+export class SlackUnavailable extends NamedError {
   constructor(readonly method: string, readonly reason: string) {
     super(`Slack did not answer ${method}: ${reason}`);
   }

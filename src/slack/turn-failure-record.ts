@@ -3,7 +3,7 @@ import { closedEnding } from '../observability/engine-failure.ts';
 import { runCount, runEngine, type RunFailure } from '../observability/run-failure.ts';
 import { opaqueRunRef, type TurnWork } from '../observability/runtime-latency.ts';
 import { opaqueId } from '../work/opaque-id.ts';
-import { closedProviderFacts, knownErrorKind, knownPlatformReset, knownTurnSlackCode } from './agent-failure-diagnostics.ts';
+import { closedProviderFacts, knownErrorKind, knownPlatformReset, knownTurnSlackCode } from '../observability/error-facts.ts';
 import type { SlackFlueDispatchState } from './flue-dispatch.ts';
 import { slackTurnSurface } from './thread-key.ts';
 import type { PendingTurnJob } from './turn-jobs.ts';

@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from '../observability/error-facts.ts';
 import type { WorkspaceManagementService } from './service.ts';
 import { AgentPresenceError } from '../slack/agent-presence/errors.ts';
 import {
@@ -233,8 +234,8 @@ export async function invokeWorkspaceManagementTool<TName extends WorkspaceManag
     if (!(error instanceof ManagementError) && !(error instanceof AgentPresenceError)) {
       console.warn('[chickpea:management] unexpected tool failure', JSON.stringify({
         tool: name,
-        errorName: error instanceof Error ? error.name : typeof error,
-        message: safeUnexpectedErrorMessage(error),
+        errorName: errorKind(error),
+        failure: errorFacts(error),
       }));
     }
     emitManagementMetric('tool.call', {
@@ -248,14 +249,6 @@ export async function invokeWorkspaceManagementTool<TName extends WorkspaceManag
     });
     return result;
   }
-}
-
-function safeUnexpectedErrorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message : 'Unknown error';
-  return message
-    .replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
-    .replace(/(?:xox[a-z]-|sk-|gh[opusr]_)[^\s"']+/gi, '[credential]')
-    .slice(0, 240);
 }
 
 async function executeWorkspaceManagementTool<TName extends WorkspaceManagementToolName>(

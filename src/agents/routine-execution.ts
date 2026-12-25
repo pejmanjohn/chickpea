@@ -1,5 +1,6 @@
 'use agent';
 
+import '../observability/flue-console.ts';
 import {
   useDataWriter,
   useDelivery,

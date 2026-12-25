@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import type { ConversationStreamChunk } from '@flue/runtime';
 
 import {
@@ -46,7 +47,7 @@ export function createWorkspaceMilestoneRelay(
     seen.add(key);
     chain = chain.then(() => apply(record)).catch((error: unknown) => {
       console.warn(
-        `[chickpea] workspace progress update skipped: ${error instanceof Error ? error.name : 'unknown'}`,
+        `[chickpea] workspace progress update skipped: ${errorKind(error)}`,
       );
     });
   };
