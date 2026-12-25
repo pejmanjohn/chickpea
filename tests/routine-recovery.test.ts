@@ -1290,6 +1290,11 @@ test("the heartbeat backstop opens no operator incident for a customer's blocker
   assert.deepEqual(await blocked.store.listUnreportedOperatorIncidents(), []);
   assert.deepEqual(logged, []);
 
+  const task = await settleAfterInterruption('backstop_task', failedSettlement('tool_failed'));
+  assert.deepEqual((await task.store.listUnreportedOperatorIncidents()).map(i => [i.kind, i.incidentKey]),
+    [['delivery_failed_after_recovery', 'occ:' + task.run.id]]);
+  logged.length = 0;
+
   const uncertain = await settleAfterInterruption('backstop_uncertain', {
     ...completed, sideEffects: { confirmedWrites: 0, uncertainWrites: 1, categories: ['mcp'], uncertainCategories: ['mcp'] },
   });
