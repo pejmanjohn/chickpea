@@ -1,5 +1,6 @@
 'use agent';
 
+import '../observability/flue-console.ts';
 import { useDataWriter, useInitialData, useModel, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 

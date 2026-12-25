@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { timingSafeEqual } from 'node:crypto';
 
 import type { AuthPrincipal } from '../auth/types.ts';
@@ -150,7 +151,7 @@ export async function environmentSeedResponse(input: {
     } catch (error) {
       // A concurrent seed may have created it; the re-read below decides.
       console.error('[chickpea] environment seed fixtures Agent creation failed', JSON.stringify({
-        error: describeError(error, undefined),
+        error: errorFacts(error),
       }));
     }
     agentState = await input.dependencies.agentState(request.agentId);
@@ -245,11 +246,14 @@ async function seedOne(
     await dependencies.recordFingerprint({ connectionId, fingerprint });
     return { ...base, status: 'created', connectionId };
   } catch (error) {
+    const code = safeErrorCode(error);
     console.error('[chickpea] environment seed connection failed', JSON.stringify({
       presetId: preset.id,
-      error: describeError(error, connection.credential),
+      code: ['target_changed', 'credential_required', 'invalid_access', 'blocked_url', 'invalid_form',
+        'invalid_subdomain', 'invalid_host_template'].includes(code) ? code : 'connection_failed',
+      error: errorFacts(error),
     }));
-    return { ...base, status: 'failed', error: safeErrorCode(error) };
+    return { ...base, status: 'failed', error: code };
   }
 }
 
@@ -267,19 +271,6 @@ export function seedFingerprint(presetId: string, fields: Record<string, string>
 /** Settings key for a seeded connection's fingerprint. The value is not secret. */
 export function seedFingerprintSettingKey(connectionId: string): string {
   return `environment-seed.connection.${connectionId}.fingerprint`;
-}
-
-/** Operator log detail: error names and bounded messages, with the credential removed. */
-function describeError(error: unknown, credential: string | undefined, depth = 0): unknown {
-  if (!(error instanceof Error)) return { type: typeof error };
-  const scrub = (text: string) => (credential ? text.split(credential).join('[credential]') : text).slice(0, 300);
-  return {
-    name: error.name,
-    message: scrub(error.message),
-    ...(error instanceof AggregateError && depth < 2
-      ? { errors: error.errors.slice(0, 3).map((inner) => describeError(inner, credential, depth + 1)) }
-      : {}),
-  };
 }
 
 export function authorizedSeed(authorization: string | undefined, env: PlatformEnv): boolean {

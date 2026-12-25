@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 
@@ -309,10 +310,9 @@ const META_ADS_SENDABLE_ARGUMENTS = {
   ],
 } as const satisfies Readonly<Record<keyof typeof META_ADS_REVIEWED_TOOL_EFFECTS, readonly string[]>>;
 
-export class MetaAdsAccessPolicyError extends Error {
+export class MetaAdsAccessPolicyError extends NamedError {
   constructor(message: string) {
     super(message);
-    this.name = 'MetaAdsAccessPolicyError';
   }
 }
 

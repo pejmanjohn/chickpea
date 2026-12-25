@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import type { ManagedAccessLane } from '../connections/catalog/index.ts';
@@ -133,15 +134,13 @@ export interface ComposioConfigurationOptions extends Partial<ComposioConfigurat
   }) => Promise<ComposioInspectedAuthConfig>;
 }
 
-export class ComposioConfigurationMutationError extends Error {
-  readonly name = 'ComposioConfigurationMutationError';
+export class ComposioConfigurationMutationError extends NamedError {
   constructor(message = 'Composio configuration is managed by the deployment.') {
     super(message);
   }
 }
 
-export class ComposioConfigurationStateError extends Error {
-  readonly name = 'ComposioConfigurationStateError';
+export class ComposioConfigurationStateError extends NamedError {
   constructor() {
     super('Stored Composio configuration is unavailable.');
   }

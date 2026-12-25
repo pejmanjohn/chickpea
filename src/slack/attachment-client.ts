@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { GatewayAttachmentClient, GatewayAttachmentRead } from './gateway/client.ts';
 import { DEFAULT_ATTACHMENT_ACCEPT, type GatewayAttachmentRepresentation } from './gateway/protocol.ts';
 import { createGatewayDeploymentClient, type GatewayClientStores } from './gateway/runtime.ts';
@@ -10,7 +11,7 @@ import { readBoundedBytes } from '../http/bounded-body.ts';
 const OFFICE_TYPES = new Set(['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx']);
 /** Download types Slack serves for many files whatever files.info declared. */
 const GENERIC_DOWNLOAD_TYPES = new Set(['application/octet-stream', 'binary/octet-stream', 'application/force-download']);
-export class AttachmentReadError extends Error {
+export class AttachmentReadError extends CoreError {
   constructor(public readonly code: string, _status?: number) { super(code); }
 }
 function record(value: unknown): Record<string, unknown> {

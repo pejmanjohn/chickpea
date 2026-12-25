@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from '../src/observability/error-facts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -67,6 +68,7 @@ import { givenUpRecoveryText } from '../src/usage/run-settlement.ts';
 
 // What the transplanted turn executor imports for stop records.
 const stopGlobals = {
+  errorKind,
   isTurnJobStopRefusal, TURN_STOP_HOLD_RETRY_MS, turnJobGate, removeEndedReceipts,
   webTurnSupport, WEB_CONVERSATION_SUPPORT_RETRY_MS, logWebTurnNotRunnable, webWaitOpen, WebTurnUnstaged,
   isWebTurnRefusal, logWebTurnRefused, isWebConversationId,
@@ -1529,7 +1531,7 @@ test("the state store's interaction cleanup drain leaves a settled web turn alon
       closedInteractionCleanup, isWebTurnRefusal, MAX_TURN_DRAIN_BATCH: 8, Set, Date: { now: () => clock },
       effectiveTurnSlackInstallationId: (turn: { workspaceId: string }) => turn.workspaceId,
       turnJobRunSpeaker: () => undefined,
-      sanitizeError: () => 'stopped',
+      errorFacts,
       console: { warn() {} },
     },
   );

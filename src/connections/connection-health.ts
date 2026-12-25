@@ -9,6 +9,7 @@
  * The runtime loads this module only after a 401, so Worker startup never
  * pays for it.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { resolveConnectionAccountSecret } from '../config/connector-secrets.ts';
 import { envValue } from '../config/env-value.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
@@ -145,7 +146,7 @@ export class CredentialRejectionMonitor {
         console.warn(JSON.stringify({
           event: 'chickpea.connection_health.failed',
           connectionAccountId: rejection.connectionAccountId,
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorKind(error),
         }));
         return { kind: 'unconfirmed' };
       });

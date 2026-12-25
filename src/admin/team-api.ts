@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import * as v from 'valibot';
 
@@ -310,6 +311,6 @@ function teamError(c: Context, error: unknown) {
     }
     return c.json({ error: 'invalid_request' }, 400);
   }
-  console.error('[chickpea] team API failure:', error instanceof Error ? error.message : String(error));
+  console.error('[chickpea] team API failure:', errorFacts(error));
   return c.json({ error: 'internal_error' }, 500);
 }

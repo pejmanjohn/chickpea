@@ -5,6 +5,7 @@
  * their live view and recordings. The page itself is driven over raw Chrome
  * DevTools Protocol (see cdp.ts / page.ts), so providers only own lifecycle.
  */
+import { CoreError, NamedError } from '../core-error.ts';
 import {
   HOSTED_BROWSER_BUSY_MESSAGE,
   HOSTED_BROWSER_CONTEXT_IN_USE_MESSAGE,
@@ -83,7 +84,7 @@ export interface BrowserProvider {
 /** The shape of a context or session id this code stores or queues. */
 export const BROWSER_PROVIDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,200}$/;
 
-export class BrowserProviderError extends Error {
+export class BrowserProviderError extends CoreError {
   constructor(
     message: string,
     readonly status?: number,
@@ -99,10 +100,9 @@ export class BrowserProviderError extends Error {
  * The provider no longer has a context a login recorded: deleted outside
  * Chickpea, or an old id brought back by a restore.
  */
-export class BrowserContextGoneError extends Error {
+export class BrowserContextGoneError extends NamedError {
   constructor() {
     super('The saved browser context is gone.');
-    this.name = 'BrowserContextGoneError';
   }
 }
 
@@ -131,10 +131,9 @@ const HOSTED_BROWSER_REFUSALS: Record<HostedBrowserRefusalReason, string> = {
  * the provider. Its message is the fixed text for the model. Not a provider
  * error, so nothing reads it as one of the provider's answers.
  */
-export class HostedBrowserRefusal extends Error {
+export class HostedBrowserRefusal extends NamedError {
   constructor(readonly reason: HostedBrowserRefusalReason) {
     super(HOSTED_BROWSER_REFUSALS[reason]);
-    this.name = 'HostedBrowserRefusal';
   }
 }
 

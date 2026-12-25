@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { SandboxPolicyStorage } from './cloudflare-policy.ts';
 import { WORKSPACE_CHECKPOINT_TTL_SECONDS } from './workspace-lifecycle.ts';
 
@@ -29,23 +30,21 @@ const OPEN_WORKSPACE_IDLE_MS = WORKSPACE_CHECKPOINT_TTL_SECONDS * 1000;
 const LAST_USED_RESOLUTION_MS = 60_000;
 
 /** A model-supplied workspace name that is not a valid name. */
-export class WorkspaceNameError extends Error {
+export class WorkspaceNameError extends NamedError {
   constructor() {
     super(
       `A workspace name is 1 to ${MAX_WORKSPACE_NAME_CHARS} lowercase letters, digits, "-" or "_", starting with a letter or digit.`,
     );
-    this.name = 'WorkspaceNameError';
   }
 }
 
 /** Opening another workspace would exceed {@link MAX_OPEN_WORKSPACES}. */
-export class WorkspaceLimitError extends Error {
+export class WorkspaceLimitError extends NamedError {
   constructor(readonly open: readonly string[], message?: string) {
     super(
       message ??
         `At most ${MAX_OPEN_WORKSPACES} coding workspaces can be open in this thread (open: ${open.join(', ')}). Close one you no longer need with workspace_close, or use an open one.`,
     );
-    this.name = 'WorkspaceLimitError';
   }
 
   /** A plan that has only the default workspace. */

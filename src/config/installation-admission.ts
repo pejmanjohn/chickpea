@@ -14,6 +14,7 @@
  * check configured refuses, as the model resolver does, and says so loudly:
  * the host installs one once, at module scope, and proves it is there.
  */
+import { NamedError } from '../core-error.ts';
 import { subscriptionProviders } from '../sandbox/native/engine-spec.ts';
 import { nativeEnginesConfigured, type EngineRoute } from '../sandbox/native/engine-routes.ts';
 import type { PlatformEnv } from './state-backend.ts';
@@ -31,8 +32,7 @@ export type InstallationAdmission = 'admitted' | 'refused';
 export type InstallationAdmissionCheck = (installationId: string) => Promise<InstallationAdmission>;
 
 /** The installation is not admitted to start work: suspended, ended, or unknown. */
-export class InstallationNotAdmittedError extends Error {
-  readonly name = 'InstallationNotAdmittedError';
+export class InstallationNotAdmittedError extends NamedError {
   readonly code = 'installation_not_admitted';
   constructor() {
     super('This installation is not admitted to start work (installation_not_admitted).');
@@ -45,8 +45,7 @@ const MAX_CACHED_INSTALLATIONS = 1_024;
 const LOG_INTERVAL_MS = 60_000;
 
 /** A deployment serving many installations has no admission check installed. */
-export class InstallationAdmissionNotConfiguredError extends Error {
-  readonly name = 'InstallationAdmissionNotConfiguredError';
+export class InstallationAdmissionNotConfiguredError extends NamedError {
   constructor() {
     super('This deployment serves many installations and has no admission check configured.');
   }

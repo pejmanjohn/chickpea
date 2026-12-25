@@ -713,7 +713,7 @@ test('a refused create logs its step, Agent, code and pointers for the operator;
   f.slack.refuseCreate = new SlackRefused('apps.manifest.create', 'invalid_manifest', [problem]);
   await f.service.start('agent_support', OWNER);
   assert.deepEqual(refusals, [{
-    event: 'chickpea.agent_app.slack_refused', step: 'create', agentId: 'agent_support', appId: null, code: 'invalid_manifest', errors: [problem],
+    event: 'chickpea.agent_app.slack_refused', step: 'create', agentId: 'agent_support', appId: null, code: 'invalid_manifest', errors: [{ pointer: problem.pointer }],
   }]);
   assert.deepEqual(f.transport.posted.map((message) => message.text), [
     "Slack didn't finish Support's app. Choose Try again. If it keeps happening, check that your workspace allows new apps.",
@@ -746,7 +746,7 @@ test("a refusal whose message quotes the Agent's own name, description or handle
     { step: 'create', errors: [
       { pointer: '/display_information/name' },
       { pointer: '/display_information/description' },
-      { message: 'Must be a valid bot display name', pointer: '/features/bot_user/display_name' },
+      { pointer: '/features/bot_user/display_name' },
       { pointer: '/features/agent_view/agent_description' },
     ] },
     { step: 'update', errors: [{ pointer: '/settings/interactivity' }] },
@@ -772,7 +772,7 @@ test('refusals at the other steps log too, each with the app it concerns', async
   assert.equal(await spent.service.pasteConfigurationToken('xoxe-1-pasted-again-0000', OWNER), 'rejected');
 
   assert.deepEqual(refusals.map(({ step, agentId, appId, code, errors }) => ({ step, agentId, appId, code, errors })), [
-    { step: 'update', agentId: 'agent_support', appId: 'A0APP1', code: 'invalid_manifest', errors: [{ message: 'Invalid URL', pointer: '/settings/event_subscriptions/request_url' }] },
+    { step: 'update', agentId: 'agent_support', appId: 'A0APP1', code: 'invalid_manifest', errors: [{ pointer: '/settings/event_subscriptions/request_url' }] },
     { step: 'icon', agentId: 'agent_support', appId: 'A0APP1', code: 'invalid_dimensions', errors: [] },
     { step: 'release_handle', agentId: 'agent_support', appId: null, code: 'permission_denied', errors: [] },
     { step: 'rotate', agentId: null, appId: null, code: 'invalid_refresh_token', errors: [] },

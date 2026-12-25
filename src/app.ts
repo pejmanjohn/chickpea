@@ -1,3 +1,4 @@
+import './observability/flue-console.ts';
 import { GATEWAY_HTTP_PATH, handleHttpDeliveryRequest } from './slack/gateway/http-delivery.ts';
 import { createAgentSlackAppRoutes } from './slack/agent-apps/index.ts';
 import { deploymentTenancy } from './config/installation-scope.ts';
@@ -23,7 +24,7 @@ import type { OAuthContinuation, OAuthResumeOutcome } from './connections/types.
 import { isWebConversationId } from './slack/web-conversation-id.ts';
 import { BETTER_AUTH_PUBLIC_PATHS, MCP_OAUTH_PATHS } from './auth/public-auth-paths.ts';
 import { EVENT_INGRESS_PATHS } from './events/route-paths.ts';
-import { lazyRoutes } from './http/lazy-routes.ts';
+import { lazyRoutes, requestError } from './http/lazy-routes.ts';
 import { AGENT_RECIPE_PATHS, agentRecipeHandoffOf } from './management/agent-recipe-handoff.ts';
 import { recoveryOnlyGate } from './auth/request-auth-control.ts';
 import { activityStatusForObservation } from './activity/status.ts';
@@ -256,7 +257,7 @@ instrument({
   dispose() {},
 });
 
-const app = new Hono();
+const app = new Hono().onError(requestError);
 app.post(GATEWAY_HTTP_PATH, (c) => {
   // No installation of a deployment serving many takes gateway deliveries.
   if (!isCloudflareTarget() || deploymentTenancy(c.env as PlatformEnv | undefined) === 'installation') return c.notFound();

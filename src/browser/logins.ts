@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import {
   isEncryptedCredentialListingStore,
   type EncryptedCredentialStore,
@@ -142,23 +143,20 @@ export type WebsiteLoginInputErrorCode =
   | 'invalid_context';
 
 /** The caller supplied an invalid field. Carries a field code, never a value. */
-export class WebsiteLoginInputError extends Error {
-  readonly name = 'WebsiteLoginInputError';
+export class WebsiteLoginInputError extends NamedError {
   constructor(readonly code: WebsiteLoginInputErrorCode) {
     super(`Website login input is invalid: ${code}.`);
   }
 }
 
-export class WebsiteLoginLimitError extends Error {
-  readonly name = 'WebsiteLoginLimitError';
+export class WebsiteLoginLimitError extends NamedError {
   constructor() {
     super(`At most ${MAX_WEBSITE_LOGINS} website logins can be saved.`);
   }
 }
 
 /** Concurrent writers kept winning, or stored state is inconsistent. */
-export class WebsiteLoginStateError extends Error {
-  readonly name = 'WebsiteLoginStateError';
+export class WebsiteLoginStateError extends NamedError {
   constructor() {
     super('Website login state could not be updated.');
   }

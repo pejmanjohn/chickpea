@@ -30,6 +30,8 @@ export default defineConfig({
   ],
   build: {
     outDir: 'dist',
+    // Core error kinds use the declaring class name, as in the Worker build.
+    rolldownOptions: { output: { keepNames: true } },
   },
   server: {
     watch: {

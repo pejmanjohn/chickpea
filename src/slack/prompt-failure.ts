@@ -1,6 +1,7 @@
 import { agentObjectEnv } from '../agents/turn-input.ts';
 import { getSlackStateStore, type PlatformEnv } from '../config/state-backend.ts';
-import { opaqueId } from '../work/admission.ts';
+import { coreErrorKind } from '../core-error.ts';
+import { errorFrames, knownErrorKind } from '../observability/error-facts.ts';
 
 // Diagnostics cannot hold up settlement on a disconnected state store.
 async function recorded(read: () => Promise<boolean>) {
@@ -32,7 +33,7 @@ interface FailureDiagnostic {
 }
 
 /** Local operator logs only: no error prose, paths, payloads, or credentials. */
-export function failureDiagnostics(error: unknown, ERROR_KINDS: Set<string>): FailureDiagnostic[] {
+export function failureDiagnostics(error: unknown): FailureDiagnostic[] {
   const causes: FailureDiagnostic[] = [];
   const seen = new Set<unknown>();
   let current = error;
@@ -43,23 +44,11 @@ export function failureDiagnostics(error: unknown, ERROR_KINDS: Set<string>): Fa
       break;
     }
     const status: unknown = Object.getOwnPropertyDescriptor(current, 'status')?.value;
-    const frames: FailureDiagnostic['frames'] = [];
-    // Fingerprint basenames so operators can match the deployed bundle locally
-    // without copying filesystem paths, function names, or arbitrary stack text.
-    for (const line of (current.stack ?? '').slice(0, 16_384).split('\n').slice(1, 33)) {
-      const match = /(?:^|[/\\( ])([^/\\():\s]+):(\d{1,9}):(\d{1,9})\)?$/.exec(line);
-      if (match) frames.push({
-        fileRef: opaqueId('errorfile', match[1]!),
-        line: Number(match[2]),
-        column: Number(match[3]),
-      });
-      if (frames.length === 4) break;
-    }
     causes.push({
-      kind: ERROR_KINDS.has(current.name) ? current.name : 'unknown',
+      kind: coreErrorKind(current) ?? (knownErrorKind(current.name) ? current.name : 'unknown'),
       ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
         ? { status } : {}),
-      frames,
+      frames: errorFrames(current),
     });
     current = Object.getOwnPropertyDescriptor(current, 'cause')?.value;
   }

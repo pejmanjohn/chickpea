@@ -2,6 +2,7 @@
 // repository, and the fast checks that prove a commit is release-clean before
 // anything is installed or built. Shared by `verify:hygiene` (seconds, before
 // every merge) and `verify:oss-export` (the immutable archive gate).
+import { runtimeErrorLogFindings } from './runtime-error-logs.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -1156,6 +1157,7 @@ export function inspectSource({ root, revision = 'HEAD', workingTree = false, ke
       if (!archiveOk) return finish(state, checks, keepScratch);
     }
     check('leak scan', () => leakScanFindings(state.entries, state.contents));
+    check('runtime error logs', () => runtimeErrorLogFindings(state.contents));
     check('docs references', () => docsReferenceFindings(state.entries, state.contents));
     check('repository MCP config', () => repositoryMcpConfigFindings(state.entries, state.contents));
     check('release manifest', () => { validateReleaseManifest(state.treeRoot); });

@@ -8,6 +8,7 @@
  * installation's own providers.
  */
 
+import { NamedError } from '../core-error.ts';
 import type { UsageMicros } from '../usage/usage-display.ts';
 
 export type { UsageMicros };
@@ -272,10 +273,9 @@ export type BillingRefusalReason =
   | 'past_due';
 
 /** A billing action the host refused for a reason the Owner can fix, which Admin shows instead of an outage. */
-export class BillingRefusal extends Error {
+export class BillingRefusal extends NamedError {
   constructor(readonly reason: BillingRefusalReason) {
     super(`The host refused the billing action: ${reason}.`);
-    this.name = 'BillingRefusal';
   }
 }
 

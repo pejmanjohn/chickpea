@@ -1,3 +1,4 @@
+import { CoreError, NamedError } from '../core-error.ts';
 import type { ConfigAgentPatch } from '../config/store.ts';
 import type { WorkspaceModelChoiceRefusal } from '../config/model-choices.ts';
 import type { ModelEffortRejection } from '../config/model-effort-capability.ts';
@@ -1803,7 +1804,7 @@ export interface ManagementUndoRecord {
   updatedAt: number;
 }
 
-export class ManagementError extends Error {
+export class ManagementError extends CoreError {
   readonly name = 'ManagementError';
 
   constructor(
@@ -1855,8 +1856,7 @@ export class AgentWriteRuleError extends ManagementError {
 }
 
 /** A successful, non-mutating transfer instruction for a user Agent. */
-export class ChickpeaHandoffRequired extends Error {
-  readonly name = 'ChickpeaHandoffRequired';
+export class ChickpeaHandoffRequired extends NamedError {
 
   constructor(readonly handoff: ChickpeaManagementHandoff) {
     super('Address Chickpea to continue this workspace-management request.');

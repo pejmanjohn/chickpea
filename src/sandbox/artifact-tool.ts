@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { defineTool, type Sandbox } from '@flue/runtime';
 import * as v from 'valibot';
 
@@ -380,10 +381,9 @@ export async function freezeWorkspaceArtifact(
   }
 }
 
-export class ArtifactSizeError extends Error {
+export class ArtifactSizeError extends NamedError {
   constructor(readonly maxBytes: number) {
     super(maxBytes === MAX_ARTIFACT_BYTES ? 'artifact exceeds the 8 MB upload limit' : 'artifact exceeds its upload limit');
-    this.name = 'ArtifactSizeError';
   }
 }
 

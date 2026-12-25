@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import {
   agentAppIsLive,
   type CustomAgentConfig,
@@ -216,7 +217,7 @@ export function createAgentAskCollector(input: {
           ...(answer ? { answer } : {}),
         });
       } catch (error) {
-        console.warn('[chickpea] agent ask dispatch failed:', error instanceof Error ? error.name : 'unknown');
+        console.warn('[chickpea] agent ask dispatch failed:', errorKind(error));
       }
     },
   };

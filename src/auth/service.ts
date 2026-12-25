@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { randomUUID } from 'node:crypto';
 
 import { IdentityStateError } from '../identity/errors.ts';
@@ -9,14 +10,12 @@ import type {
   PrincipalAuthenticator,
 } from './types.ts';
 
-export class AuthDeniedError extends Error {
-  readonly name = 'AuthDeniedError';
+export class AuthDeniedError extends NamedError {
   constructor() { super('Authentication unavailable.'); }
 }
 
 /** The identity store cannot serve this request's operations: unavailable, not denied. */
-export class AuthUnavailableError extends Error {
-  readonly name = 'AuthUnavailableError';
+export class AuthUnavailableError extends NamedError {
   constructor() { super('Authentication unavailable.'); }
 }
 

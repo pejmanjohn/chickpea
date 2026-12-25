@@ -7,23 +7,22 @@
 // the args and reconstruct the identical error on the other side — never by
 // parsing them back out of the message.
 
+import { CoreError, NamedError } from '../core-error.ts';
 import type { AgentIdentityField } from './agent-id.ts';
 
-export class UnknownAgentError extends Error {
+export class UnknownAgentError extends NamedError {
   constructor(readonly agentId: string) {
     super(`Unknown agent ${agentId}`);
-    this.name = 'UnknownAgentError';
   }
 }
 
-export class AgentExistsError extends Error {
+export class AgentExistsError extends NamedError {
   constructor(readonly agentId: string) {
     super(`Agent ${agentId} already exists`);
-    this.name = 'AgentExistsError';
   }
 }
 
-export class AgentRevisionConflictError extends Error {
+export class AgentRevisionConflictError extends NamedError {
   constructor(
     readonly agentId: string,
     readonly expectedRevision: number,
@@ -32,29 +31,26 @@ export class AgentRevisionConflictError extends Error {
     super(
       `Agent ${agentId} changed (expected revision ${expectedRevision}, actual ${actualRevision})`,
     );
-    this.name = 'AgentRevisionConflictError';
   }
 }
 
-export class AgentConnectionCredentialConflictError extends Error {
+export class AgentConnectionCredentialConflictError extends NamedError {
   constructor(
     readonly agentId: string,
     readonly lane: 'mcp' | 'api',
     readonly connectionId: string,
   ) {
     super(`Agent ${agentId} ${lane} connection ${connectionId} changed`);
-    this.name = 'AgentConnectionCredentialConflictError';
   }
 }
 
-export class ReservedAgentIdentityError extends Error {
+export class ReservedAgentIdentityError extends NamedError {
   constructor(readonly field: AgentIdentityField) {
     super(`The Agent ${field} is reserved for Chickpea`);
-    this.name = 'ReservedAgentIdentityError';
   }
 }
 
-export class WorkspaceModelDefaultRevisionConflictError extends Error {
+export class WorkspaceModelDefaultRevisionConflictError extends NamedError {
   constructor(
     readonly workspaceId: string,
     readonly expectedRevision: number,
@@ -64,7 +60,6 @@ export class WorkspaceModelDefaultRevisionConflictError extends Error {
       `Workspace default ${workspaceId} changed ` +
       `(expected revision ${expectedRevision}, actual ${actualRevision})`,
     );
-    this.name = 'WorkspaceModelDefaultRevisionConflictError';
   }
 }
 
@@ -73,7 +68,7 @@ export class WorkspaceModelDefaultRevisionConflictError extends Error {
  * own revision (one per role), so a Workspace image-role write never conflicts
  * with a chat-default write.
  */
-export class ModelRoleRevisionConflictError extends Error {
+export class ModelRoleRevisionConflictError extends NamedError {
   constructor(
     readonly scope: 'workspace' | 'agent',
     readonly targetId: string,
@@ -85,28 +80,25 @@ export class ModelRoleRevisionConflictError extends Error {
       `${scope === 'workspace' ? 'Workspace' : 'Agent'} ${targetId} ${role} model role changed ` +
       `(expected revision ${expectedRevision}, actual ${actualRevision})`,
     );
-    this.name = 'ModelRoleRevisionConflictError';
   }
 }
 
-export class AgentStillAssignedError extends Error {
+export class AgentStillAssignedError extends NamedError {
   constructor(
     readonly agentId: string,
     readonly keys: string,
   ) {
     super(`Agent ${agentId} is still assigned to ${keys}`);
-    this.name = 'AgentStillAssignedError';
   }
 }
 
-export class AgentStillReferencedError extends Error {
+export class AgentStillReferencedError extends NamedError {
   constructor(readonly agentId: string, readonly references: string) {
     super(`Agent ${agentId} is still referenced by ${references}`);
-    this.name = 'AgentStillReferencedError';
   }
 }
 
-export class ChannelRevisionConflictError extends Error {
+export class ChannelRevisionConflictError extends NamedError {
   constructor(
     readonly workspaceId: string,
     readonly channelId: string,
@@ -116,11 +108,10 @@ export class ChannelRevisionConflictError extends Error {
     super(
       `Channel ${workspaceId}/${channelId} changed (expected revision ${expectedRevision}, actual ${actualRevision})`,
     );
-    this.name = 'ChannelRevisionConflictError';
   }
 }
 
-export class ConnectionAccountRevisionConflictError extends Error {
+export class ConnectionAccountRevisionConflictError extends CoreError {
   constructor(
     readonly accountId: string,
     readonly expectedRevision: number,
@@ -133,39 +124,36 @@ export class ConnectionAccountRevisionConflictError extends Error {
   }
 }
 
-export class ConnectionAccountAlreadyBoundError extends Error {
+export class ConnectionAccountAlreadyBoundError extends NamedError {
   constructor(
     readonly accountId: string,
     readonly agentId: string,
   ) {
     super(`Connection account ${accountId} already belongs to Agent ${agentId}`);
-    this.name = 'ConnectionAccountAlreadyBoundError';
   }
 }
 
-export class ManagedRemoteAccountAlreadyUsedError extends Error {
+export class ManagedRemoteAccountAlreadyUsedError extends NamedError {
   constructor(
     readonly adapterId: string,
     readonly accountRef: string,
   ) {
     super(`Managed account ${accountRef} is already committed to another connection`);
-    this.name = 'ManagedRemoteAccountAlreadyUsedError';
   }
 }
 
 /** A write would leave the accounts sharing one remote account unequal, or the group changed. */
-export class ManagedSignInGroupConflictError extends Error {
+export class ManagedSignInGroupConflictError extends NamedError {
   constructor(
     readonly adapterId: string,
     readonly accountRef: string,
   ) {
     super(`Connections sharing managed account ${accountRef} must change together`);
-    this.name = 'ManagedSignInGroupConflictError';
   }
 }
 
 // "Nothing enabled answers in this channel" — the resolver's not-found family.
-export class NoAssignmentError extends Error {
+export class NoAssignmentError extends CoreError {
   constructor(message: string) {
     super(message);
     this.name = 'NoAssignmentError';
@@ -181,7 +169,7 @@ export class DisabledAgentError extends NoAssignmentError {
   }
 }
 
-export class ModelResolutionError extends Error {
+export class ModelResolutionError extends NamedError {
   constructor(
     message: string,
     readonly repair?: {
@@ -191,6 +179,5 @@ export class ModelResolutionError extends Error {
     },
   ) {
     super(message);
-    this.name = 'ModelResolutionError';
   }
 }

@@ -193,7 +193,7 @@ test('an HTTP provider failure keeps only the fixed error type and code from its
 
 // Defects caught: only three stream codes recognized, so a policy code read
 // as `errorCode other` with no provider fact (#775's activity log).
-test('a failed response keeps any provider code token, never its message', (t) => {
+test('a failed response keeps only recognized provider codes, never its message', (t) => {
   const logs: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
   const facts = (message: string) => {
@@ -207,10 +207,11 @@ test('a failed response keeps any provider code token, never its message', (t) =
     assert.deepEqual(facts(`${code}: private policy prose`), ['provider_stream_error', code, 'other'], code);
     assert.deepEqual(facts(`Error Code ${code}: private`), ['provider_stream_error', code, 'other'], code);
   }
+  assert.deepEqual(facts('Error Code private_word: prose'), ['provider_stream_error', undefined, 'other']);
   assert.deepEqual(facts('Error Code overloaded: private'), ['provider_stream_error', 'overloaded', 'other'],
     'after pi-ai\'s prefix, a one-word code too');
   for (const prose of [
-    'private: prose', 'Private prose: x', 'two words: private', `a_${'x'.repeat(39)}: private`,
+    'private_word: prose', 'private: prose', 'Private prose: x', 'two words: private', `a_${'x'.repeat(39)}: private`,
     'invalid_prompt private', '_leading: private', 'trailing_: private',
   ]) {
     assert.deepEqual(facts(prose), [undefined, undefined, 'other'], prose);
@@ -238,7 +239,8 @@ test('an error OpenAI sends inside the stream reaches the failure line with its 
     requests += 1;
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
-        for (let at = 0; at < body.length; at += 37) controller.enqueue(encoder.encode(body.slice(at, at + 37)));
+        const payload = requests === 3 ? body.replace('misalignment_policy_violation', 'private_word') : body;
+        for (let at = 0; at < payload.length; at += 37) controller.enqueue(encoder.encode(payload.slice(at, at + 37)));
         controller.close();
       },
     }), { headers: { 'content-type': 'text/event-stream' } });
@@ -277,6 +279,8 @@ test('an error OpenAI sends inside the stream reaches the failure line with its 
   // Outside a model turn, the stream is left alone and nothing is kept.
   assert.equal(await step(), 'private policy prose');
   assert.equal(requests, 2);
+  const unknown = await providerStreamErrorTurnInterceptor({ type: 'model', turnId: 'unlisted' }, {}, step);
+  assert.deepEqual(failed('unlisted', unknown), ['provider_stream_error', undefined]);
   assert.doesNotMatch(JSON.stringify(logs), /private/);
 });
 

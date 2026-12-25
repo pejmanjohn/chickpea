@@ -7,6 +7,7 @@
  * Channel are read again on every request; nothing is taken from the session
  * beyond who is signed in.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { Hono, type Context } from 'hono';
 import * as v from 'valibot';
 
@@ -60,7 +61,7 @@ export function createAgentPendingSetupAdminApi(options: AgentPendingSetupAdminA
     if (error instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
     if (error instanceof UnknownAgentError) return c.json({ error: 'not_found' }, 404);
     if (error instanceof AgentPendingSetupError) return c.json({ error: error.code }, STATUS[error.code]);
-    console.error('[chickpea] Agent pending setup request failed', error instanceof Error ? error.name : typeof error);
+    console.error('[chickpea] Agent pending setup request failed', errorKind(error));
     return c.json({ error: 'internal_error' }, 500);
   };
 

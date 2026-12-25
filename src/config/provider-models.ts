@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { GEMINI_MODELS } from './gemini-models.ts';
 import { installationCacheKey } from './installation-scope.ts';
 import { ModelCredentialUnavailableError } from './model-credential-refs.ts';
@@ -28,7 +29,7 @@ interface ProviderModelsResult {
   cached: boolean;
 }
 
-export class ProviderKeyRejectedError extends Error {
+export class ProviderKeyRejectedError extends CoreError {
   constructor(
     readonly provider: ProviderKeyId,
     readonly status: number,
@@ -38,7 +39,7 @@ export class ProviderKeyRejectedError extends Error {
   }
 }
 
-export class ProviderUnreachableError extends Error {
+export class ProviderUnreachableError extends CoreError {
   constructor(
     readonly provider: AdminProviderId,
     message: string,
@@ -47,7 +48,7 @@ export class ProviderUnreachableError extends Error {
   }
 }
 
-export class ProviderModelsUnavailableError extends Error {
+export class ProviderModelsUnavailableError extends CoreError {
   constructor(
     readonly provider: AdminProviderId,
     readonly code: string,

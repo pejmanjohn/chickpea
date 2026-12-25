@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 /**
  * Transport-agnostic Chrome DevTools Protocol client.
  *
@@ -17,10 +18,9 @@ export interface CdpEvent {
   sessionId?: string;
 }
 
-export class CdpError extends Error {
+export class CdpError extends NamedError {
   constructor(message: string, readonly method: string, readonly code?: number) {
     super(message);
-    this.name = 'CdpError';
   }
 }
 

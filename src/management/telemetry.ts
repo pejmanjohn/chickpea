@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { FlueObservation } from '@flue/runtime';
 import { MCP_CLIENT_REGISTRATION_DENIALS } from '../auth/mcp-oauth.ts';
 import type { SetupFailureCode } from './setup-routes.ts';
@@ -223,18 +222,17 @@ const REASON_TOKENS = new Set([
   ...MCP_CLIENT_REGISTRATION_DENIALS,
 ]);
 
-const ROUTINE_REASONS = new Set([
-  'routine_connections_invalid', 'routine_connections_required', 'routine_invalid_destination', 'routine_access_denied',
-  'routine_schedule_in_past', 'routine_invalid_schedule', 'routine_invalid_timezone', 'routine_nonexistent_local_time',
-  'routine_schedule_too_frequent', 'routine_schedule_out_of_range', 'routine_schedule_exhausted', 'routine_scheduled_capacity',
-  'routine_one_time_elapsed', 'routine_one_time_run_unsupported', 'routine_version_required', 'routine_version_conflict',
-  'routine_not_found', 'routine_exists', 'routine_run_conflict', 'routine_state_ineligible', 'routine_transition_invalid',
-  'routine_active_limit', 'routine_channel_limit', 'routine_cluster_capacity', 'routine_concurrent_capacity',
-  'routine_total_start_limit', 'routine_run_now_limit', 'routine_invalid_definition', 'routine_content_too_large',
-  'routine_invalid_control_character', 'routine_credential_rejected', 'routine_invalid_scope', 'routine_trigger_kind_fixed',
-  'routine_save_invalid', 'routine_draft_invalid', 'routine_control_invalid', 'routine_action_unavailable',
-  'routine_authority_binding_invalid', 'routine_authority_pending', 'routine_revision_not_found', 'routine_invalid_id',
-  'routine_confirmation_invalid', 'routine_confirmation_required', 'routine_confirmation_consumed', 'routine_confirmation_expired',
+// Only a code projected from a local RoutineStateError travels under this
+// symbol. It survives outcome spreads but cannot come from JSON or an RPC.
+export const routineReason = Symbol('routineReason');
+
+const scheduleFailures = new Map([
+  ['The schedule Agent is not active in this Channel.', 'schedule_agent_inactive'],
+  ['The schedule Agent is not available.', 'schedule_agent_unavailable'],
+  ['The routine was not found.', 'routine_not_found'],
+  ['Routine destination is invalid.', 'routine_invalid_destination'],
+  ['Routine confirmation is invalid.', 'routine_invalid_confirmation'],
+  ['Routine scheduling is unavailable on this deployment.', 'routines_unavailable_on_target'],
 ]);
 
 interface ManagementTelemetrySink {
@@ -248,7 +246,7 @@ interface ManagementTelemetrySink {
  */
 export function emitManagementMetric(
   event: string,
-  fields: Readonly<Record<string, ManagementMetricValue>> = {},
+  fields: Readonly<Record<string, ManagementMetricValue> & { [routineReason]?: string }> = {},
   sink: ManagementTelemetrySink = console,
 ): void {
   const eventToken = safeToken(event);
@@ -264,10 +262,11 @@ export function emitManagementMetric(
   }
   try {
     if (payload.event === 'operation.outcome' && payload.outcome === 'failed') {
-      if (typeof fields.routineReason === 'string' && ROUTINE_REASONS.has(fields.routineReason)) {
-        payload.reason = fields.routineReason;
+      if (fields[routineReason]) {
+        payload.reason = fields[routineReason];
       } else if (typeof fields.failureMessage === 'string') {
-        payload.messageDigest = createHash('sha256').update(fields.failureMessage).digest('hex');
+        const code = scheduleFailures.get(fields.failureMessage);
+        if (code) payload.failureCode = code;
       }
     }
     sink.info(payload);
@@ -369,8 +368,6 @@ function safeFieldToken(key: string, value: string): string {
 
 /** Tool failures, including schema rejection before the tool handler runs.
  * Keep correlation IDs and known field names, never arguments or error text.
- * The digest identifies repeated failures/static throw sites without publishing
- * messages that can contain requester-authored values.
  */
 export function emitManagementToolFailure(
   observation: FlueObservation,
@@ -390,6 +387,8 @@ export function emitManagementToolFailure(
       'expectedRevision', 'patch', 'instructions', 'proposalId',
       'agent', 'clientRef', 'duplicateResolution', 'allowedTools',
     ]);
+    const errorType = ['ManagementError', 'ToolInputValidationError', 'ToolOutputValidationError']
+      .find(kind => kind === error?.name) ?? 'other';
     const issues = error?.meta?.issues;
     const fields = new Set<string>(Array.isArray(issues) ? issues.flatMap((issue) =>
       issue && Array.isArray(issue.path)
@@ -418,12 +417,9 @@ export function emitManagementToolFailure(
       component: 'management',
       event: 'tool.validation_failure', tool: observation.toolName,
       ...diagnosticCorrelation(observation),
-      errorType: validation ? 'schema_validation' : ['ManagementError', 'ToolInputValidationError', 'ToolOutputValidationError']
-        .includes(error?.name ?? '') ? error!.name : 'other',
+      errorType: validation ? 'schema_validation' : errorType,
       code: validation ? 'validation_failed' : safeFieldToken('reason', error?.code ?? 'other'),
       fields: [...fields].sort(), validationCodes: [...validationCodes].sort(),
-      messageDigest: typeof (validation ?? error?.message) === 'string'
-        ? createHash('sha256').update((validation ?? error!.message)!).digest('hex') : undefined,
     });
   } catch {
     // A diagnostic cannot change the tool's outcome.

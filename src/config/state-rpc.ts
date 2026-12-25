@@ -217,7 +217,7 @@ export type StateRpcErrorCode =
 
 interface StateRpcError {
   code: StateRpcErrorCode;
-  /** Human-readable failure text (safe to log; never shown to Slack users). */
+  /** For the caller only. Log the closed error code and keep this text out of logs and Slack. */
   message: string;
   /** Typed-error constructor args, keyed per code (e.g. agentId, keys). */
   details?: Record<string, string>;

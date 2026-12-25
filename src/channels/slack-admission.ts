@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
@@ -23,7 +24,7 @@ import {
   resolveSlackAdmissionTruth,
   slackAdmissionTruthReader,
 } from '../slack/work-admission.ts';
-import { createSlackWebClient, sanitizeError } from '../slack/run-turn.ts';
+import { createSlackWebClient } from '../slack/run-turn.ts';
 import { slackAgentThreadKey, slackConversationKind, slackThreadKey, slackTurnSurface } from '../slack/thread-key.ts';
 import { agentSlackAddress } from '../slack/agent-app-bots.ts';
 import { turnStopThreadKey } from '../slack/turn-jobs.ts';
@@ -158,7 +159,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     conversation = await resolveTurnConversation(turn, runtimeTransport);
   } catch (err) {
     if (isRetryableDependencyFailure(err)) throw err;
-    console.warn('[chickpea] turn conversation unavailable:', sanitizeError(err));
+    console.warn('[chickpea] turn conversation unavailable:', errorFacts(err));
     return NOT_ADMITTED;
   }
   const surface = slackTurnSurface(turn);
@@ -453,7 +454,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       }).catch((err: unknown) => {
         // An exact approval fails the turn as before; other wording stays conversation.
         if (shouldResolveSlackManagementApproval(addressed.text)) throw err;
-        console.warn('[chickpea] typed approval was not judged:', sanitizeError(err));
+        console.warn('[chickpea] typed approval was not judged:', errorFacts(err));
         return undefined;
       })
     : undefined;

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { canEditAgent } from '../auth/permissions.ts';
@@ -28,13 +29,12 @@ type RoutineAuthorityFailure =
   | 'creator_ineligible'
   | 'connection_unavailable';
 
-export class RoutineAuthorityError extends Error {
+export class RoutineAuthorityError extends NamedError {
   constructor(
     readonly reason: RoutineAuthorityFailure,
     message: string,
   ) {
     super(message);
-    this.name = 'RoutineAuthorityError';
   }
 }
 

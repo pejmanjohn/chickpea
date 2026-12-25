@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { permissionForRole } from '../auth/permissions.ts';
@@ -50,7 +51,7 @@ export type ConnectionResult =
     attemptId?: string; userCode?: string; verificationUri?: string;
   } };
 
-class Refused extends Error {
+class Refused extends CoreError {
   constructor(readonly code: Failure) { super(code); }
 }
 

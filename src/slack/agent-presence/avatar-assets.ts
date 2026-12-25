@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import { requireInstallationScope } from '../../config/installation-scope.ts';
 import type { SettingsStore } from '../../config/settings-store.ts';
 import type { PlatformEnv } from '../../config/state-backend.ts';
@@ -29,10 +30,9 @@ interface StoredAvatarAsset {
   base64: string;
 }
 
-export class AgentAvatarError extends Error {
+export class AgentAvatarError extends NamedError {
   constructor(readonly code: 'unsupported_type' | 'invalid_image' | 'too_large') {
     super(code);
-    this.name = 'AgentAvatarError';
   }
 }
 

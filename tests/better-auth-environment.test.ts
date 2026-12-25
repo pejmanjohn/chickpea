@@ -151,7 +151,9 @@ test('work no request carries gets the host factory\'s backend under tenancy, cl
   }));
   const logged = t.mock.method(console, 'error', () => {});
   assert.equal(await withBetterAuthAccessRevoker({ control: ACTIVE_CONTROL, platformEnv: alarmEnv }, async () => 'kept'), 'kept');
-  assert.match(String(logged.mock.calls[0]?.arguments.join(' ')), /Closing a Better Auth backend failed: close failed/);
+  assert.deepEqual(logged.mock.calls[0]?.arguments, [
+    '[chickpea] Closing a Better Auth backend failed:', { kind: 'Error' },
+  ]);
 });
 
 test('the factory stands in only for a missing request backend on a deployment serving many installations', async (t) => {

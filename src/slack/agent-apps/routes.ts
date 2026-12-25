@@ -3,6 +3,7 @@
  * served only with the matching handoff and an installed port, and answers
  * 404 otherwise, so nothing here exists on a deployment without the feature.
  */
+import { errorKind } from '../../observability/error-facts.ts';
 import { type Context, Hono } from 'hono';
 
 import { type PlatformEnv, resolveStores } from '../../config/state-backend.ts';
@@ -78,7 +79,7 @@ export function createAgentSlackAppRoutes(deps: AgentSlackAppRoutesDeps = {}): H
     } catch (error) {
       // What was done is recorded, so the page's Try again picks it up where it stopped.
       console.error(JSON.stringify({
-        component: 'agent_apps', event: 'add_press_failed', agentId, error: error instanceof Error ? error.name : 'unknown',
+        component: 'agent_apps', event: 'add_press_failed', agentId, error: errorKind(error),
       }));
       return apps.addPressFailedPage(agentId);
     }

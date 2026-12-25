@@ -5,6 +5,7 @@
  * are kept so the approved turn, which runs in a new browser session, can
  * replay them first.
  */
+import { errorFacts, errorKind } from '../observability/error-facts.ts';
 import type { FlueLogger } from '@flue/runtime';
 
 import { artifactFilename } from '../sandbox/artifact-tool.ts';
@@ -296,7 +297,7 @@ export function createBrowserApprovalSteps(context: BrowserApprovalContext) {
         });
       }
     } catch (error) {
-      context.log?.warn('browser_act could not attach the approval screenshot', { error: context.errorMessage(error) });
+      context.log?.warn('browser_act could not attach the approval screenshot', { error: errorFacts(error) });
     }
     approvals.onAwaitingApproval?.();
     return {
@@ -341,7 +342,7 @@ export function createBrowserApprovalSteps(context: BrowserApprovalContext) {
       try {
         return await work();
       } catch (error) {
-        context.log?.warn('browser_act approved step failed', { stage, error: error instanceof Error ? error.name : typeof error });
+        context.log?.warn('browser_act approved step failed', { stage, error: errorKind(error) });
         throw new Error(browserApprovedStepFailedMessage(record.description));
       }
     };

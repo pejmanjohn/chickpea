@@ -1,3 +1,5 @@
+import { errorFacts } from '../observability/error-facts.ts';
+import { NamedError } from '../core-error.ts';
 import type { betterAuth, BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import type { APIError, createAuthEndpoint, createAuthMiddleware } from 'better-auth/api';
 import type { setSessionCookie } from 'better-auth/cookies';
@@ -62,10 +64,9 @@ export interface ReconciledSlackIdentity {
   membershipRole: 'member';
 }
 
-export class BetterAuthIdentityConflictError extends Error {
+export class BetterAuthIdentityConflictError extends NamedError {
   constructor(message = 'The Slack identity conflicts with existing Better Auth authority.') {
     super(message);
-    this.name = 'BetterAuthIdentityConflictError';
   }
 }
 
@@ -241,6 +242,11 @@ function createOptions(
   const secureCookies = new URL(input.baseURL).protocol === 'https:';
   return {
     appName: 'Chickpea',
+    logger: {
+      log(level, ...args) {
+        console[level]('[chickpea] Better Auth', ...args.map(errorFacts));
+      },
+    },
     baseURL: input.baseURL,
     basePath: BETTER_AUTH_BASE_PATH,
     secret: input.secret,

@@ -101,27 +101,26 @@ test('creates token connectors, reports present ones, and returns setup links fo
   assert.doesNotMatch(JSON.stringify(result.body), /asana-secret-token|sk_test_x/);
 });
 
-test('reports failures as codes without echoing provider text or credentials', async () => {
+test('reports failures as codes without echoing provider text or credentials', async t => {
   const { deps } = dependencies({
     createConnection: async () => { throw new Error('upstream said: token sk_live_leak is invalid'); },
   });
   const coded = dependencies({ createConnection: async () => { throw new Error('credential_required'); } });
   const logged: string[] = [];
-  const originalError = console.error;
-  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
-  let leaked: Awaited<ReturnType<typeof seed>>;
-  try {
-    leaked = await seed({ agentId: 'qa-agent', connections: [{ connector: 'asana', credential: 'sk_live_leak' }] }, { deps });
-  } finally {
-    console.error = originalError;
-  }
-  assert.match(logged.join('\n'), /environment seed connection failed.*"presetId":"asana".*token \[credential\] is invalid/);
+  t.mock.method(console, 'error', (...args: unknown[]) => { logged.push(args.map(String).join(' ')); });
+  const leaked = await seed({ agentId: 'qa-agent', connections: [{ connector: 'asana', credential: 'sk_live_leak' }] }, { deps });
+  assert.match(logged.join('\n'), /environment seed connection failed.*"presetId":"asana".*"kind":"Error"/);
+  assert.match(logged.join('\n'), /"code":"connection_failed"/);
   assert.doesNotMatch(logged.join('\n'), /sk_live_leak/);
   assert.equal(leaked.body.connections[0].status, 'failed');
   assert.equal(leaked.body.connections[0].error, 'connection_failed');
   assert.doesNotMatch(JSON.stringify(leaked.body), /sk_live_leak/);
   const code = await seed({ agentId: 'qa-agent', connections: [{ connector: 'asana', credential: 'x' }] }, { deps: coded.deps });
   assert.equal(code.body.connections[0].error, 'credential_required');
+  assert.match(logged.at(-1)!, /"code":"credential_required"/);
+  const token = dependencies({ createConnection: async () => { throw new Error('private_word'); } });
+  await seed({ agentId: 'qa-agent', connections: [{ connector: 'asana', credential: 'x' }] }, { deps: token.deps });
+  assert.doesNotMatch(logged.join('\n'), /private_word/);
 });
 
 test('refuses malformed requests, an unknown Agent, and a missing owner', async () => {

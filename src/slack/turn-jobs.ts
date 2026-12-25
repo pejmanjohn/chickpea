@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { engineEnv } from '../config/installation-admission.ts';
 import { legacySettlement } from './legacy-turn-store.ts';
 import { ENGINE_TURN_MAX_MS } from '../sandbox/native/engine-clock.ts';
@@ -149,10 +150,9 @@ const TURN_JOB_STOP_REFUSAL_MESSAGE = 'TurnJob dispatch refused: its run was sto
  * state store's RPC it arrives as a plain Error with this fixed, content-free
  * message (see isTurnJobStopRefusal).
  */
-export class TurnJobStopRefusal extends Error {
+export class TurnJobStopRefusal extends NamedError {
   constructor() {
     super(TURN_JOB_STOP_REFUSAL_MESSAGE);
-    this.name = 'TurnJobStopRefusal';
   }
 }
 

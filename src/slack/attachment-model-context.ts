@@ -1,3 +1,4 @@
+import { CoreError, NamedError } from '../core-error.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { normalizeContext } from '@earendil-works/pi-ai';
@@ -76,27 +77,25 @@ export interface AttachmentNativePdfRequest {
 const attachmentModelState = new AsyncLocalStorage<AttachmentModelState>();
 const nativePdfRequests = new WeakMap<object, AttachmentNativePdfRequest>();
 
-export class AttachmentModelInputLimitError extends Error {
+export class AttachmentModelInputLimitError extends NamedError {
   readonly code = 'attachment_model_input_limit_exceeded';
 
   constructor() {
     super('The complete attachment analysis request exceeds this model input limit.');
-    this.name = 'AttachmentModelInputLimitError';
   }
 }
 
-export class AttachmentImageModelUnsupportedError extends Error {
+export class AttachmentImageModelUnsupportedError extends CoreError {
   readonly code = 'attachment_image_model_unsupported';
   constructor() { super('This model does not support image input.'); this.name = 'AttachmentImageModelUnsupportedError'; }
 }
 
-export class AttachmentNativePdfRequiredError extends Error {
+export class AttachmentNativePdfRequiredError extends NamedError {
   readonly code = 'attachment_native_pdf_required_failed';
   readonly label: string;
 
   constructor(label: string) {
     super(`${label} requires native PDF analysis, but this model provider rejected the file.`);
-    this.name = 'AttachmentNativePdfRequiredError';
     this.label = label;
   }
 }
