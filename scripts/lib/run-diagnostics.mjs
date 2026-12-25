@@ -93,7 +93,8 @@ export async function diagnoseRun(flags, io) {
   const from = flags.from === undefined ? end - 30 * 60_000 : parse(flags.from);
   const to = flags.to === undefined ? Math.min(end, from + max) : end;
   if (!(from >= 0 && to > from && to - from <= max)) throw new Error('Provide a UTC window ending in Z, at most 24 hours.');
-  const runRefs = [opaqueRunRef(runId)];
+  // A logged reference has 24 hexadecimal digits, a Sessions Run ID 40. An operator alert carries the reference.
+  const runRefs = [/^run_[0-9a-f]{24}$/.test(runId) ? runId : opaqueRunRef(runId)];
   // The routine store may have admitted the occurrence to Sessions before it failed.
   if (runId.startsWith('rrun_')) runRefs.push(opaqueRunRef(opaqueId('run', `routine:${runId}`)));
   const telemetry = runTelemetry({ from, to }, io);

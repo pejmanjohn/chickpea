@@ -14,6 +14,10 @@ Cloudflare CLI session for that account. Copy the Run ID from Sessions.
 npm run diagnose -- run --run-id <id> --worker <main-worker>
 ```
 
+An operator alert about a failed job shows the run as `run_` and 24
+hexadecimal digits. Pass that as `--run-id`: it is the reference the log lines
+carry.
+
 For a scheduled or event run without a Session, use its occurrence ID
 (`rrun_...`). For a shared schedule, find `runs[].id` in the authenticated
 Admin response to `GET /admin/api/audit/scheduled_work/routines/<routineId>`.

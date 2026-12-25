@@ -327,6 +327,9 @@ test('emitRunFailed joins scheduled and event occurrences both before and after 
       [opaqueRunRef(occurrence), opaqueRunRef(canonical)]);
     assert.equal(report.timeline[0].engineRefusal, 'capacity');
     assert.equal(report.timeline[0].skipReason, 'overlap');
+    // An operator alert shows the reference itself.
+    const alerted = await diagnose(read, ['--run-id', opaqueRunRef(canonicalRunId ?? occurrence)!]);
+    assert.equal(alerted.report.summary, report.summary);
     assert.doesNotMatch(report.summary, /notice/);
     assert.match((await diagnose(read, args, false)).out, /engineRefusal=capacity skipReason=overlap modelSteps=1 toolCalls=2/);
   }

@@ -13,7 +13,8 @@ const HELP = `Usage: npm run diagnose -- <run|prepare|query> [options]
 
 run --worker NAME (--run-id ID | --slack-url URL --workspace ID)
     [--companion NAME] [--from UTC] [--to UTC] [--json]
-  Use the Sessions Run ID or the Slack request permalink. Without a Session,
+  Use the Sessions Run ID, the Slack request permalink, or the reference an
+  operator alert or a log line shows (run_ and 24 digits). Without a Session,
   use the occurrence ID (rrun_...) from runs[].id in the authenticated Admin
   /admin/api/audit/scheduled_work/routines/<routineId> response or routine_runs.id.
   Explain one Run through the current Cloudflare CLI session, read only.
