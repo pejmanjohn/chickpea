@@ -45,14 +45,14 @@ function describe(failure, timeline, gaps) {
     row.event === 'chickpea.codex.failure' && row.errorCode === 'codex_protocol'
     && row.flueSubmissionRef === lastRef && row.time <= failure.time);
   if (protocol) detail.push('ChatGPT reported a protocol error');
-  const why = guide.meaning.replace(/^[A-Z](?=[a-z])/, letter => letter.toLowerCase());
+  const why = guide.meaning.replace(/^(?!(?:Chickpea|Slack|Claude|ChatGPT|Cloudflare)\b)[A-Z](?=[a-z])/, letter => letter.toLowerCase());
   const reason = guide === guidance.get('unknown') ? `, but ${why}` : ` because ${why}`;
   const parts = [`The ${subject} ${action} ${when}${reason}` + (detail.length ? ` (${detail.join(', ')})` : '')];
   if (kind !== 'scheduled' && kind !== 'event' && outcome !== 'unconfirmed') {
     parts.push(notice === 'posted' ? 'and a notice was posted' : notice === 'not_posted' ? 'and no notice was posted'
       : 'and notice delivery is unknown');
   }
-  if (timeline.at(-1).time > failure.time) parts.push('but later activity leaves the final outcome uncertain');
+  if (timeline.some(row => row.time > failure.time && MOVED_ON.has(row.event))) parts.push('but later activity leaves the final outcome uncertain');
   if (gaps.length) parts.push('with incomplete logs for this window');
   return {
     state: outcome === 'unconfirmed' ? 'unconfirmed' : 'failure_recorded',
@@ -119,9 +119,25 @@ export async function diagnoseRun(flags, io) {
     gaps: telemetry.gaps, droppedCount: dropped.count, droppedFields: [...dropped.names].sort(), queries };
 }
 
+// Cleanup and bookkeeping follow every ending. These mean the run did more.
+const MOVED_ON = new Set(['model_step', 'answer_release', 'presentation.finalized', 'turn_latency']);
+
+/** The engine link's ordinary traffic. A refused, failed or slow call still shows. */
+function routine(row) {
+  const status = row.providerHttpStatus ?? row.status;
+  switch (row.event) {
+    case 'chickpea.native_engine.link_entry': case 'chickpea.native_engine.trace': return true;
+    case 'chickpea.native_engine.link_exit': case 'chickpea.native_engine.link_attempt': return row.outcome === 'returned';
+    case 'request': return row.decision === 'local' || row.decision === 'models' && status < 400 || row.decision === 'forwarded' && status < 400;
+    default: return false;
+  }
+}
+
 export function formatRun(report) {
+  const hidden = report.timeline.filter(routine).length;
   const rows = [['Time (UTC)', 'Worker', 'Event', 'Stage', 'Cause or outcome', 'Status or class', 'ms', 'Details']];
   for (const row of report.timeline) {
+    if (routine(row)) continue;
     const details = ['engineRefusal', 'skipReason', 'stopReason', 'blocks', 'modelSteps', 'toolCalls',
       'providerErrorCode', 'slackErrorCode', 'swallowedAt', 'platformReset', 'releaseMs', 'method']
       .filter(key => row[key] !== undefined).map(key => `${key}=${row[key]}`);
@@ -138,6 +154,7 @@ export function formatRun(report) {
   for (const { worker, key, from, to, reason } of report.gaps) {
     lines.push(`Gap in ${worker} ${key} from ${new Date(from).toISOString()} to ${new Date(to).toISOString()} (${reason}).`);
   }
+  if (hidden) lines.push(`${hidden} ordinary engine ${hidden === 1 ? 'line is' : 'lines are'} not shown. --json lists them.`);
   if (report.droppedCount) lines.push(`Discarded ${report.droppedCount} ${report.droppedCount === 1 ? 'field' : 'fields'}.`);
   return [...lines, ...report.queries].join('\n');
 }

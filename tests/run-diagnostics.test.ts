@@ -293,6 +293,21 @@ test('the opening sentence marks a missing companion slice and later activity on
   assert.match(out.split('\n')[0]!, /later activity.*uncertain.*incomplete logs/);
 });
 
+test('ordinary engine traffic and cleanup neither cast doubt on the ending nor fill the table', async () => {
+  const line = (at: number, fields: Record<string, unknown>, service = companion) => event(at, { flueSubmissionRef: sub, ...fields }, service);
+  const { out } = await diagnose(body => result(body.parameters.filters[0].value === companion ? [
+    line(110, { event: 'chickpea.native_engine.link_entry' }),
+    line(120, { component: 'engine_egress', event: 'request', decision: 'local', status: 404 }),
+    line(130, { component: 'engine_egress', event: 'request', decision: 'forwarded', status: 429 }),
+    line(140, { event: 'chickpea.native_engine.link_exit', stage: 'route', outcome: 'returned' }),
+    line(900, { event: 'chickpea.native_engine.trace' }),
+  ] : [failed({ cause: 'result_invalid', stage: 'result' }), line(850, { event: 'chickpea.native_engine.closed' }, main)]), [], false);
+  assert.match(out.split('\n')[0]!, /because the Agent ended its run without handing in a usable result/);
+  assert.doesNotMatch(out, /uncertain|link_entry|link_exit|native_engine\.trace/);
+  assert.match(out, /429/);
+  assert.match(out, /4 ordinary engine lines are not shown/);
+});
+
 test('out-of-range facts are discarded, while null and intentionally omitted fields stay quiet', async () => {
   const { report } = await diagnose(() => result([failed({ cause: 'provider_http', errorKind: null, turnRef: null,
     providerHttpStatus: 600, status: 99, elapsedMs: 86_400_001, attempt: 10001, modelSteps: -1, toolCalls: 0.5 }),

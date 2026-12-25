@@ -647,7 +647,7 @@ For subscription failures, long conversations and installation refusals, see
 | `cancelled` | The request was stopped | Check Sessions for a stop or an interrupted attempt. |
 | `superseded` | A newer request replaced this one | Find the replacement run in Sessions. |
 | `uncertain_write` | Chickpea could not confirm whether a change took effect | Confirm the external write before retrying. |
-| `result_invalid` | Chickpea could not use the saved request or its result | Check the saved request and last completed step. |
+| `result_invalid` | The Agent ended its run without handing in a usable result | Read the schedule's task: it may tell the Agent not to use its tools. Then check the last completed step. |
 | `delivery_failed` | Chickpea could not confirm delivery of the answer | Check the destination and delivery receipt before retrying. |
 | `unknown` | The logs do not say why | Check swallowedAt and the last model_step and agent.execution_failed for this submission. |
 | `storage_failed` | Chickpea could not confirm that it saved the result | Check the saved settlement and platform reset before treating the outcome as final. |
