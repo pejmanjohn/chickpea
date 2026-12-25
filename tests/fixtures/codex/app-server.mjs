@@ -140,6 +140,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
       }
       case 'slack-page':
       case 'slack-refuse-steer':
+      case 'slack-context':
       case 'slack-tool': {
         const call = tool(0, slackRead);
         call.params.arguments = { order: '43' };
@@ -150,6 +151,10 @@ createInterface({ input: process.stdin }).on('line', async line => {
           '/opt/chickpea/engine/codex/bin/codex-code-mode-host: host executable was not found. Code mode will fail closed; ' +
           'enable `features.code_mode_host` and install `codex-code-mode-host`.' });
         return finish();
+      case 'context-error':
+        return notify('error', { willRetry: false, error: { codexErrorInfo: 'contextWindowExceeded', message: 'sensitive' } });
+      case 'foreign-compaction':
+        return notify('item/started', { turnId: 'foreign', item: { type: 'contextCompaction', id: 'compact' } });
       case 'term-during-request': return process.kill(process.pid, 'SIGTERM');
       case 'warning': return notify('warning', { message: 'sensitive' });
       case 'turn-error':
@@ -229,6 +234,13 @@ createInterface({ input: process.stdin }).on('line', async line => {
     if (calls.length) return nextPictureCall();
     finish(answer);
   } else if (mode !== 'double' || id === 1) {
+    if (mode === 'slack-context') {
+      // 0.179.0 adds the unreported result and its call ID to last.totalTokens.
+      // It announces the item before making the compaction request.
+      const last = { ...usage, inputTokens: 449_996, totalTokens: 449_999 };
+      notify('thread/tokenUsage/updated', { tokenUsage: { total: last, last, modelContextWindow: 475_000 } });
+      return notify('item/started', { item: { type: 'contextCompaction', id: 'compact', startedAtMs: 1, completedAtMs: null } });
+    }
     reportUsage();
     await model();
     if (mode === 'slack-page') return finish('The page describes apples.\nThere are several varieties.');

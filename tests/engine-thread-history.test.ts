@@ -23,13 +23,15 @@ function pair(name: string, output: string, args = {}) {
   return [fauxAssistantMessage(fauxToolCall(name, args, { id: 'same' }), { stopReason: 'toolUse' }), result(name, output)];
 }
 
-async function launch(prior: Message[], harness = 'codex', reads = false) {
+async function launch(prior: Message[], harness = 'codex', reads = false, hostedChat = false) {
+  const model = harness === 'codex' ? 'openai/gpt-6-astra' : 'fixture';
   const sent: LinkRequest['command'][] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId: 'now', tools: 'mounted', history: true,
+    turnJobId: 'now', tools: 'mounted', history: true, hostedChat,
+    ...(hostedChat && { compaction: { harness, model } }),
     authorize: async () => true,
     open: () => ({
-      job: { hostId: 'test', instanceId: 'thread', submissionId: randomUUID(), generation: 1, model: 'fixture',
+      job: { hostId: 'test', instanceId: 'thread', submissionId: randomUUID(), generation: 1, model,
         fundingId: 'offline', harness, expiresAt: Date.now() + 30_000 },
       firstPermit: true,
       async exchange({ job, command }) {
@@ -118,4 +120,22 @@ test('a real memory block removed between turns invalidates earlier copies but k
   assert.match(JSON.stringify(history), /fresh result/);
   assert.doesNotMatch(JSON.stringify(history), /EXPIRED_VALUE/);
   assert.equal(history.omitted, 1);
+});
+
+test('Codex keeps ordinary exchanges intact and drops the oldest dense results as whole exchanges', async () => {
+  const ordinary = Array.from({ length: 20 }, (_, i) => [
+    request('Check ' + i, 'turn' + i), ...pair('lookup', 'In transit. '.repeat(200)), fauxAssistantMessage('In transit.'),
+  ]).flat();
+  const history = await launch(ordinary);
+  assert.equal(history.omitted, 0);
+  assert.equal(history.items.length, 60);
+  for (const pattern of ['文', '1+2=', 'x[i]++;']) {
+    const dense = pattern.repeat(Math.floor(260_000 / Buffer.byteLength(pattern)));
+    const prior = [request('old', 'old'), ...pair('code', dense), ...ordinary];
+    for (const hosted of [false, true]) {
+      const fitted = await launch(prior, 'codex', false, hosted);
+      assert.equal(fitted.omitted, 1);
+      assert.deepEqual(fitted.items, history.items);
+    }
+  }
 });

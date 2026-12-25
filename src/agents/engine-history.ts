@@ -141,14 +141,18 @@ export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, hi
   const wire = codex ? MAX_RESPONSES_TEXT_BYTES - Math.max(0, MAX_ENGINE_HISTORY_BYTES - replay)
     : MAX_ENGINE_MESSAGES_BYTES - MAX_MESSAGES_PICTURE_HISTORY_BYTES;
   const room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
-  const tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
-  return { room, tokens };
+  const input = Math.floor(window * (codex ? 0.9 : 1)) - Math.ceil(fixed / 3);
+  // Codex estimates unreported text at four bytes/token, but its next
+  // check uses actual usage. Dense restored text can cost a token per byte.
+  // Bound that separately from the normal estimate with its output reserve.
+  const historyRoom = codex ? Math.min(room, input - 1) : room;
+  return { room, tokens: input - output, historyRoom };
 }
 
 function fitHistory(exchanges: Exchange[], job: HistoryRoute, turn: Start,
   restored?: Replay): ThreadHistory | undefined {
   if (!exchanges.length) return;
-  let { room, tokens } = engineRoom(job, turn, restored);
+  let { historyRoom: room, tokens } = engineRoom(job, turn, restored);
   const codex = job.harness === 'codex';
   let omitted = exchanges.length;
   for (; omitted > 0; omitted--) {

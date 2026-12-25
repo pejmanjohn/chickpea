@@ -274,13 +274,15 @@ test('Codex refusals log the safe code and parameter independently, never provid
     } });
     const response = await send(new Request(endpoint, { method: 'POST', headers, body: JSON.stringify(body) }),
       env, { engine: 'codex', containerId: 'a'.repeat(64) });
-    assert.deepEqual(await response.json(), { type: 'error', error: { type: 'api_error', message: 'The model request failed.' } });
+    assert.deepEqual(await response.json(), { type: 'error', error: { type: 'api_error', message: 'The model request failed.',
+      ...('code' in error && error.code === 'context_length_exceeded' && { code: 'context_length_exceeded' }) } });
     assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])), {
       component: 'engine_egress', event: 'request', decision: 'upstream_refused', path: 'responses', method: 'POST',
       status: 400, ms: 0, seq: 1, errorType: 'invalid_request_error', ...expected,
     });
   }
   await check({ code, param }, { errorCode: code, errorParam: param });
+  await check({ code: 'context_length_exceeded' }, { errorCode: 'context_length_exceeded' });
   await check({ code: 'model_not_found' }, { errorCode: 'model_not_found' });
   for (const field of ['model', 'instructions', 'reasoning.effort', 'input[0].content[2].type',
     'session_id', 'tools.0.function.name', 'client_metadata.x-codex-turn-metadata']) {

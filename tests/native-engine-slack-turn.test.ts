@@ -1746,6 +1746,19 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             assert.equal(resolutions, 0);
           });
         }
+        await t.test('Codex stops at compaction after a tool and explains the context limit once', async t => {
+          orders.answers.push('parcel-in-transit');
+          const errors = t.mock.method(console, 'error', () => {});
+          const turn = await say({ user: OWNER, text: 'Check order 43.', mode: 'context' });
+          const endings = errors.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'run.failed');
+          assert.deepEqual(endings.map(line => [line.engine, line.stage, line.cause, line.notice]),
+            [['chatgpt_subscription', 'model', 'context_too_long', 'posted']]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root,
+            'This conversation is too long for the selected model. Start a new thread with a shorter request.']]);
+          assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
+          assert.equal(turn.launches.length, 1);
+          assert.equal(turn.reports.length, 1);
+        });
         for (const path of ['parallel calls', 'serial calls', 'Stop', 'revocation']) {
           await t.test('Codex three-call batch with ' + path, async () => {
             const serial = path === 'serial calls';

@@ -403,8 +403,9 @@ export class SlackHarnessTurn {
       const withdrawn = history.withdrawn;
       const updating = history.items[0]?.role === 'summary';
       const fitted = history.fit(route, turn);
-      if (this.submission.hostedChat && (room < 0 || tokens < 0 || fitted && fitted.omitted > withdrawn)) {
-        throw new EngineStepError('engine_history_limit');
+      if (this.submission.hostedChat && (room < 0 || tokens < 0 ||
+          route.harness !== 'codex' && fitted && fitted.omitted > withdrawn)) {
+        throw new EngineStepError(route.harness === 'codex' ? 'codex_context' : 'engine_history_limit');
       }
       // Trimming can still launch a large current request. A summary
       // cannot make the fixed prompt, uploads or mounted tools smaller.
@@ -412,7 +413,7 @@ export class SlackHarnessTurn {
         this.logSummary(updating ? 'update' : 'history', 'fixed_over');
       } else if (fitted && fitted.omitted > withdrawn && this.summaries?.complete) {
         this.logSummary(this.summaries.kind, 'still_over');
-      } else if (fitted && fitted.omitted > withdrawn && !this.summaries) {
+      } else if (fitted && fitted.omitted > withdrawn && !this.summaries && !this.submission.hostedChat) {
         const { prepareSummaries } = await import('./engine-compaction.ts');
         const plan = prepareSummaries(messages, boundary, route, this.submission.settings);
         // Keep the fitted tail and its omission count if recovery cannot

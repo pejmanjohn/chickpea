@@ -385,8 +385,18 @@ for (const [cause, error] of [
     ...(cause === 'other' && { errorKind: error instanceof TypeError ? 'TypeError' : 'unknown' }),
   }]]);
   const failure = runFailure({ type: 'operation_failed', message: 'Agent turn failed: ' + message.errorMessage }, 'model', 'native_engine');
-  assert.equal(failure.cause, cause);
+  assert.equal(failure.cause, cause === 'codex_context' ? 'context_too_long' : cause);
   assert.deepEqual(failure.ending, ending);
+});
+
+test('a context refusal survives an unknown usage report without claiming any tokens', async () => {
+  for (const error of [new EngineStepError('codex_context'), new EngineLinkRefused('lost', undefined, 'codex_context')]) {
+    const { turn } = engineTurn(async () => { throw error; }, { ...finalReport, state: 'unknown' });
+    const { message, row } = await request('reply', turn);
+    assert.equal(runFailure(new Error(message.errorMessage), 'model', 'native_engine').cause, 'context_too_long');
+    assert.deepEqual(tokens(row), [0, 0, 0, 0]);
+    assert.equal(row.outcome, 'error');
+  }
 });
 
 test('stopping a turn produces no step failure', async t => {
