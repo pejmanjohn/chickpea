@@ -234,6 +234,7 @@ const ROUTINE_REASONS = new Set([
   'routine_invalid_control_character', 'routine_credential_rejected', 'routine_invalid_scope', 'routine_trigger_kind_fixed',
   'routine_save_invalid', 'routine_draft_invalid', 'routine_control_invalid', 'routine_action_unavailable',
   'routine_authority_binding_invalid', 'routine_authority_pending', 'routine_revision_not_found', 'routine_invalid_id',
+  'routine_confirmation_invalid', 'routine_confirmation_required', 'routine_confirmation_consumed', 'routine_confirmation_expired',
 ]);
 
 interface ManagementTelemetrySink {

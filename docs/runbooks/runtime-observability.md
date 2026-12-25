@@ -430,7 +430,8 @@ Two events describe attempts whose ending is still open.
 | Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` |
 | Subscription engine | `engine_step_failed`, `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
 | Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` |
-| Model route and Flue submission | `model_route_unavailable`, `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
+| Model connection | `model_route_unavailable` (the Claude, ChatGPT or key connection this run needs is gone or changed), `model_connection_missing` (no default model, or no key for another provider), `model_connection_unread` (it could not be read until the deadline), `model_unsupported` (the model is not offered) |
+| Flue submission | `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
 | Tool validation | `tool_input_validation`, `tool_output_validation` |
 | Run withdrawn or replaced | `cancelled`, `superseded` |
 | External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` |
