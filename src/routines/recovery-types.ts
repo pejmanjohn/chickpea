@@ -96,16 +96,19 @@ export type RoutineOperatorIncidentKind =
   | 'delivery_failed_after_recovery'
   | 'platform_fault_paused'
   | 'uncertain_external_effect'
-  | 'repeated_recoveries';
+  | 'repeated_recoveries'
+  | 'run_failed';
 
 /** One operator incident: ids, codes, counts and times only. */
 export interface RoutineOperatorIncident {
-  /** `occ:<occurrenceId>` or `repeat:<routineId>:<YYYY-MM-DD>`. */
+  /** A per-occurrence key, or a daily key for repeated recoveries or a run failure cause. */
   incidentKey: string;
   kind: RoutineOperatorIncidentKind;
   routineId: string;
+  /** For run_failed this is the latest opaque runRef. */
   occurrenceId: string | null;
   failedStage: string | null;
+  /** For run_failed this is the closed run failure cause. */
   resultStatus: string | null;
   deliveryStatus: string | null;
   confirmedWrites: number;
@@ -123,7 +126,7 @@ export interface RoutineOperatorIncident {
 
 /** One occurrence's incident; every retry of it updates the same row. */
 export interface RecordRoutineOperatorIncidentInput {
-  kind: Exclude<RoutineOperatorIncidentKind, 'repeated_recoveries'>;
+  kind: Exclude<RoutineOperatorIncidentKind, 'repeated_recoveries' | 'run_failed'>;
   routineId: string;
   occurrenceId: string;
   failedStage: string;

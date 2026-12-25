@@ -6,11 +6,12 @@
  */
 import { isOpaqueRoutineId } from './ids.ts';
 import { ROUTINE_LIMITS } from './limits.ts';
-import { deliveryRecoveryDeadlineAt, ROUTINE_CUSTOMER_BLOCKERS, SUBSCRIPTION_BUSY } from './recovery-window.ts';
+import { deliveryRecoveryDeadlineAt, SUBSCRIPTION_BUSY } from './recovery-window.ts';
 import {
   emitRoutineOperatorIncidentTelemetry,
   isRoutineTime,
   readOperatorIncident,
+  ROUTINE_CUSTOMER_BLOCKERS,
   rowToOperatorIncident,
   upsertOperatorIncident,
 } from './operator-incidents.ts';
@@ -375,7 +376,7 @@ function settleExpiredRun(store: BackstopStore, occurrenceId: string, at: number
         : refusal === 'plan_limit'
           ? { failureClass: 'spend_limited' as const, publicError: 'The routine could not complete safely.' }
           : { failureClass: 'deadline_exceeded' as const, publicError: 'The routine did not finish before its deadline.' };
-  const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure });
+  const failed = store.transitionRun({ occurrenceId, from: ['running'], to: 'failed', at, ...failure }, undefined, 'backstop');
   // A blocker the customer clears is not Chickpea's to investigate.
   if (ROUTINE_CUSTOMER_BLOCKERS.has(failure.failureClass)) return true;
   const incident = upsertOperatorIncident(store.db, {

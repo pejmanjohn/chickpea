@@ -1,3 +1,4 @@
+import { queueFailureIncident, type IncidentOwner } from './operator-incidents.ts';
 import type { OccurrenceRefusal } from './engine-report.ts';
 import { emitRunFailed, emitStorageFailure, type RunFailure } from '../observability/run-failure.ts';
 import { readConnectionInTransaction } from '../config/workspace-connection-record.ts';
@@ -1358,7 +1359,7 @@ export class RoutineStoreLogic {
           at,
           failureClass: 'admission_unknown',
           publicError: 'Routine admission did not reach a safely reconcilable state.',
-        });
+        }, undefined, 'store');
       }
       deadlineRunsReconciled += 1;
     }
@@ -1684,6 +1685,7 @@ export class RoutineStoreLogic {
     write: (saved: (run: RoutineRun, refusal?: OccurrenceRefusal) => void) => T,
     occurrenceId?: string,
     diagnostic?: RunFailure,
+    incidentOwner: IncidentOwner = 'store',
   ): T {
     const endings: { run: RoutineRun; refusal: OccurrenceRefusal | undefined }[] = [];
     let result: T;
@@ -1698,7 +1700,10 @@ export class RoutineStoreLogic {
       if (id && !(error instanceof RoutineStateError)) emitStorageFailure(id, error);
       throw error;
     }
-    for (const { run, refusal } of endings) emitRunFailed(run, () => this.listAdmissions(run.id), diagnostic, refusal);
+    for (const { run, refusal } of endings) {
+      const signal = emitRunFailed(run, () => this.listAdmissions(run.id), diagnostic, refusal);
+      if (signal) queueFailureIncident(this, run, signal, incidentOwner);
+    }
     return result;
   }
 
@@ -2493,7 +2498,10 @@ export class RoutineStoreLogic {
     }, input.occurrenceId);
   }
 
-  transitionRun(input: TransitionRoutineRunInput, stoppedJob?: string): RoutineRun {
+  transitionRun(
+    input: TransitionRoutineRunInput, stoppedJob?: string,
+    incidentOwner: IncidentOwner = 'observer',
+  ): RoutineRun {
     if (
       !isOpaqueRoutineId(input.occurrenceId) ||
       !Number.isSafeInteger(input.at) ||
@@ -2577,7 +2585,7 @@ export class RoutineStoreLogic {
       saved(updated, !input.diagnostic && input.to === 'failed' && updated.flueAgentSettlement?.outcome !== 'completed'
         && engine?.refusal?.v === 1 ? engine.refusal.kind : undefined);
       return updated;
-    }, input.occurrenceId, stoppedJob ? { cause: 'engine_stopped', stage: 'model' } : input.diagnostic);
+    }, input.occurrenceId, stoppedJob ? { cause: 'engine_stopped', stage: 'model' } : input.diagnostic, incidentOwner);
   }
 
   /** `busy` while another run of the routine holds a lease within `reportDay`. */

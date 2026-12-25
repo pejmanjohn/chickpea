@@ -94,13 +94,16 @@ const skips = {
   missed_schedule: 'schedule_skipped', overlap: 'schedule_skipped', admission_grace_expired: 'schedule_skipped',
 } as const satisfies Record<string, KnownRunFailureCause>;
 
+export type RunFailureSignal = { cause: RunFailureCause; stage: RunStage; runRef: string };
+
 /** Called only for newly committed endings. A replay never reaches the sink. */
 export function emitRunFailed(
   run: RoutineRun,
   admissions: () => RoutineAdmissionAttempt[],
   diagnostic?: RunFailure,
   refusal?: OccurrenceRefusal,
-): void {
+): RunFailureSignal | undefined {
+  let signal: RunFailureSignal | undefined;
   try {
     const kind: RunKind = run.triggerSource === 'event' ? 'event' : 'scheduled';
     const engine = engineOf(run);
@@ -126,8 +129,11 @@ export function emitRunFailed(
       ? [opaqueId('fluesubmission', a.flueAgentReceipt.submissionId)] : []).slice(-8);
     const stage = original?.stage ?? (completed ? 'delivery'
       : run.flueAgentSettlement || flueSubmissionRefs.length ? 'model' : run.flueAgentEnvelope ? 'dispatch' : 'admission');
+    const runRef = opaqueRunRef(run.canonicalRunId ?? run.id);
+    // The operator incident uses exactly these checked values, even if logging throws.
+    if (runRef) signal = { cause, stage, runRef };
     console[run.status === 'failed' ? 'error' : 'warn']({
-      component: 'runtime', event: 'run.failed', kind, engine, runRef: opaqueRunRef(run.canonicalRunId ?? run.id),
+      component: 'runtime', event: 'run.failed', kind, engine, runRef,
       outcome: run.status, failureClass,
       ...(skipReason ? { skipReason } : {}),
       cause, stage, ...closedEnding(original?.ending), ...(engineRefusal ? { engineRefusal } : {}), ...closedProviderFacts(original?.detail ?? {}),
@@ -143,4 +149,5 @@ export function emitRunFailed(
   } catch {
     // Telemetry must never affect settlement.
   }
+  return signal;
 }

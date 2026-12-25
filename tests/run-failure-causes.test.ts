@@ -220,6 +220,18 @@ for (const cause of Object.keys(INJECT) as Injected[]) test('run.failed records 
     [cause, stage, cause === 'event_not_kept' ? 'event' : 'scheduled', run.status, run.failureClass]);
   assert.equal(line.level, run.status === 'skipped' ? 'warn' : 'error');
   assert.equal(line.runRef, opaqueRunRef(run.canonicalRunId ?? run.id));
+  const incidents = await store.listUnreportedOperatorIncidents();
+  if (['deadline_exceeded', 'uncertain_write'].includes(cause)) {
+    assert.deepEqual(incidents.map(i => [i.kind, i.incidentKey]),
+      [[cause === 'uncertain_write' ? 'uncertain_external_effect' : 'delivery_failed_after_recovery', 'occ:' + run.id]]);
+  } else if (['context_too_long', 'access_denied', 'credential_unavailable', 'out_of_usage', 'installation_not_admitted',
+    'schedule_skipped', 'engine_stopped', 'delivery_failed'].includes(cause)) {
+    assert.deepEqual(incidents, []);
+  } else {
+    assert.deepEqual(incidents.map(i => [i.kind, i.resultStatus, i.failedStage, i.occurrenceId, i.attemptCount, i.revision]),
+      [['run_failed', cause, stage, line.runRef, 1, 1]]);
+    assert.ok(!JSON.stringify(incidents).includes(canary));
+  }
   assert.equal(line.engine, input.engine ? 'claude_subscription' : run.flueAgentEnvelope ? 'api_anthropic' : 'none');
   assert.equal('swallowedAt' in line, cause === 'unknown');
   assert.ok(!JSON.stringify(run).includes('"diagnostic"'));
@@ -266,6 +278,7 @@ test('a local interruption waits for a retry and a broken log sink cannot fail t
   assert.equal(writes.length, 0);
   assert.equal(await execute(input, 'unknown'), 'completed');
   assert.equal(writes.length, 1);
+  assert.deepEqual((await input.store.listUnreportedOperatorIncidents()).map(i => i.kind), ['run_failed']);
   assert.equal((await input.store.getRun(input.occurrenceId))?.status, 'failed');
 });
 
@@ -531,6 +544,9 @@ test('RPC discards a diagnostic with an unrecognized cause or stage', async t =>
       from: ['running'], to: 'failed', at: START + 5, failureClass: 'tool_failed',
       diagnostic: { cause, stage } as never,
     } }, 1);
+    const incidents = await stores.routines.listUnreportedOperatorIncidents();
+    assert.deepEqual(incidents.map(i => [i.resultStatus, i.failedStage]), [['unknown', 'model']]);
+    assert.ok(!JSON.stringify(incidents).includes(canary));
   }
   assert.deepEqual(logs('run.failed').map(l => [l.cause, l.stage, l.swallowedAt]),
     Array(3).fill(['unknown', 'model', 'saved_settlement']));
