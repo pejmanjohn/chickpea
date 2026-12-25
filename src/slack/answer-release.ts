@@ -152,7 +152,7 @@ export class AnswerReleaseShadow {
   #position: { batch: number; index: number } | undefined;
   #step: Step | undefined;
   #state: ShadowState = { phase: 'holding' };
-  #unchecked = false;
+  readonly #files = new UncheckedFiles();
   #ended = false;
   #faulted = false;
   #toolSteps = 0;
@@ -229,6 +229,7 @@ export class AnswerReleaseShadow {
       this.#step = { text: '', toolCalled: false, nextCheckAt: 0 };
       return;
     }
+    if (chunk.type === 'tool-output') return this.#files.returned(chunk.toolCallId, chunk.output);
     if (!('messageId' in chunk) || chunk.messageId !== this.#messageId) return;
     const step = this.#step;
     if (!step) return;
@@ -259,7 +260,7 @@ export class AnswerReleaseShadow {
         });
       }
       const late = PRESENTATION_TOOL_NAMES.has(chunk.toolName) ? 'presentation_tool' : 'tool';
-      this.#unchecked = filesUnchecked(this.#unchecked, chunk.toolName);
+      this.#files.called(chunk.toolCallId, chunk.toolName);
       this.#follow(toolBlock(chunk.toolName), late);
       return;
     }
@@ -281,7 +282,7 @@ export class AnswerReleaseShadow {
     if (this.#state.phase !== 'holding' || step.toolCalled) return;
     const chars = answerReleasePoint(step.text, this.#holdChars);
     if (chars === undefined) return;
-    if (this.#unchecked) {
+    if (this.#files.held) {
       this.#state = { phase: 'blocked', block: 'file_delivery' };
       return;
     }
@@ -314,13 +315,37 @@ export function releaseCheckDue(step: ReleaseStep, delta: string, holdChars: num
   return true;
 }
 
+/** A confirmation after which the file check has nothing to ask and no file to report. */
+function confirmedNoFiles(output: unknown): boolean {
+  let value = output;
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { return false; }
+  }
+  if (!value || typeof value !== 'object') return false;
+  const { checked, files, retained } = value as { checked?: unknown; files?: unknown; retained?: unknown };
+  return checked === true && [files, retained].every((list) => Array.isArray(list) && list.length === 0);
+}
+
 /**
- * Whether sandbox files are still unchecked after this call. An answer written
- * meanwhile may be replaced by the file check, so it stays unreleased. The
- * model confirming its files lifts that; writing more brings it back.
+ * Sandbox files the model has not confirmed. The file check may replace an
+ * answer written meanwhile, so it stays unreleased. Only a confirmation that
+ * returned clean lifts that: one that failed, asks for a correction, overlaps
+ * a write or reports a file does not. Writing more brings the hold back.
  */
-export function filesUnchecked(unchecked: boolean, toolName: string): boolean {
-  return SANDBOX_WRITE_TOOLS.has(toolName) || (unchecked && toolName !== COMPLETE_FILE_DELIVERY_TOOL);
+export class UncheckedFiles {
+  held = false;
+  readonly #confirming = new Set<string>();
+
+  called(toolCallId: string, toolName: string): void {
+    if (SANDBOX_WRITE_TOOLS.has(toolName)) {
+      this.held = true;
+      this.#confirming.clear();
+    } else if (toolName === COMPLETE_FILE_DELIVERY_TOOL) this.#confirming.add(toolCallId);
+  }
+
+  returned(toolCallId: string, output: unknown): void {
+    if (this.#confirming.delete(toolCallId) && confirmedNoFiles(output)) this.held = false;
+  }
 }
 
 /** The blocking condition a tool call is, if it is one. */
