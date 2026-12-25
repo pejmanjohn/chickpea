@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/opaque-id.ts';
 import { installation, claudeSource, workspaceSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -181,7 +182,8 @@ test('destruction after owner expiry logs only a fixed warning and still retries
   a.container.api.destroy = async () => { throw new Error('failed'); };
   a.clock.now = a.job.expiresAt + 60_000;
   await a.alarm();
-  assert.deepEqual(logs.mock.calls[0]!.arguments, [{ event: 'chickpea.native_engine.destroy_past_claim_expiry' }]);
+  assert.deepEqual(logs.mock.calls[0]!.arguments, [{ event: 'chickpea.native_engine.destroy_past_claim_expiry',
+    flueSubmissionRef: opaqueId('fluesubmission', a.target.flueSubmissionId) }]);
   assert.equal(a.storage.alarm, a.clock.now + 5000);
   assert.equal((await a.deps.store.read()).phase, 'closing');
 });

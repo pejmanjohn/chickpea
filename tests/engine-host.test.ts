@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
 import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
@@ -267,7 +268,7 @@ for (const nextRequest of [false, true]) {
       newest = report(5);
     }
     await send({ kind: 'poll' });
-    assert.throws(() => host.takeReport(), /unreported model request/i);
+    assert.throws(() => host.takeReport(), { reason: 'engine_usage_unreported' });
   });
 }
 
@@ -433,12 +434,12 @@ test('a malformed companion refusal cannot supply a main Worker log label', asyn
   const { host } = stand(() => ({ ok: false, reason: 'private_tool' as never }));
   const link = host.open(turn);
   const { warned } = await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } })));
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'unavailable' }]]);
+  assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', turn.flueSubmissionId), event: 'chickpea.native_engine.link_refused', command: 'start', reason: 'unavailable' }]]);
 });
 
 test('a malformed command kind cannot supply a log label', async () => {
   const { host } = stand(() => ({ ok: false, reason: 'busy' }));
   const link = host.open(turn);
   const { warned } = await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'private_tool' } as never })));
-  assert.deepEqual(warned, [[{ event: 'chickpea.native_engine.link_refused', command: 'unknown', reason: 'busy' }]]);
+  assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', turn.flueSubmissionId), event: 'chickpea.native_engine.link_refused', command: 'unknown', reason: 'busy' }]]);
 });

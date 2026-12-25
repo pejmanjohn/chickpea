@@ -1,3 +1,4 @@
+import { engineLog, submissionFields } from '../observability/engine-log.ts';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { sourceGeneration } from '../sandbox/native/engine-source-contract.ts';
 import { loadCredentialKeyring } from '../slack/credential-keyring.ts';
@@ -19,18 +20,18 @@ export function identity(view: ConnectionView) {
     generation: view.generation!, selectionRevision: view.revision!, revision: view.accessRevision! };
 }
 
-function logRenewal(outcome: RenewalOutcome | 'waited' | 'proceeded_on_current', turnJobId?: string) {
-  console.info({ event: 'chickpea.native_engine.renewal', outcome, ...(turnJobId && { turnRef: opaqueTurnRef(turnJobId) }) });
+function logRenewal(outcome: RenewalOutcome | 'waited' | 'proceeded_on_current', turnJobId?: string, submissionId?: string) {
+  engineLog('info', { ...submissionFields(submissionId), event: 'chickpea.native_engine.renewal', outcome, ...(turnJobId && { turnRef: opaqueTurnRef(turnJobId) }) });
 }
 
 export function renew(store: ConnectionStore, initial: ConnectionView, options: RenewalOptions, live: () => boolean,
-  gate?: { by: number; turnJobId: string }) {
+  gate?: { by: number; turnJobId: string; submissionId?: string }) {
   const key = sourceGeneration(identity(initial));
   const ms = gate ? Math.min(45_000, gate.by - 2000 - Date.now()) : 0;
-  if (gate && ms <= 0) return logRenewal('proceeded_on_current', gate.turnJobId);
+  if (gate && ms <= 0) return logRenewal('proceeded_on_current', gate.turnJobId, gate.submissionId);
   const inFlight = running.get(key);
   const comfortable = initial.expiresAt! > Date.now() + 165 * 60_000;
-  if (inFlight && (!gate || comfortable)) return logRenewal('proceeded_on_current', gate?.turnJobId);
+  if (inFlight && (!gate || comfortable)) return logRenewal('proceeded_on_current', gate?.turnJobId, gate?.submissionId);
   const send: typeof fetch = (input, init) => {
     if (!live()) throw new Error('invalid_engine_authority');
     return (options.fetch ?? fetch)(input, init);
@@ -39,7 +40,7 @@ export function renew(store: ConnectionStore, initial: ConnectionView, options: 
     .catch(() => 'lost' as const).finally(() => running.delete(key));
   if (!inFlight) running.set(key, task);
   const observed = task.then(async outcome => {
-    logRenewal(inFlight ? 'waited' : outcome, gate?.turnJobId);
+    logRenewal(inFlight ? 'waited' : outcome, gate?.turnJobId, gate?.submissionId);
     if (!gate || outcome !== 'busy' || comfortable) return;
     // Another isolate owns the lease. Never replay a refresh on its behalf.
     for (let remaining = ms; remaining > 0 && Date.now() < gate.by - 2000 && live(); remaining -= 250) {

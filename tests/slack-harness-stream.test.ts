@@ -51,6 +51,14 @@ test('the native answer emits only new text and finishes with its reported usage
   }
 });
 
+test('an empty final answer is invalid even without a prefix', async () => {
+  const stream = slackHarnessStream(model, signal, async (_append, record) => {
+    record(report);
+    return { kind: 'answer', text: '' };
+  });
+  assert.match((await stream.result()).errorMessage!, /engine_final_text_invalid/);
+});
+
 test('Stop, a changed prefix or a late tool never complete an answer or expose private diagnostics', async () => {
   for (const mode of ['stop', 'mismatch', 'tool', 'loss']) {
     const abort = new AbortController();
@@ -67,6 +75,7 @@ test('Stop, a changed prefix or a late tool never complete an answer or expose p
     assert.ok(!JSON.stringify(events).includes('private worker detail'));
     const message = await stream.result();
     assert.equal(message.stopReason, mode === 'stop' ? 'aborted' : 'error');
+    if (mode === 'mismatch') assert.match(message.errorMessage!, /engine_final_text_invalid/);
     assert.deepEqual(message.content, [{ type: 'text', text: 'East' }]);
     assert.equal(message.usage.totalTokens, mode === 'loss' ? 0 : usage.totalTokens);
     assert.equal(message.responseId, mode === 'loss' ? undefined : report.responseId);
@@ -81,6 +90,7 @@ test('a missing or duplicate receipt or a value JSON would rewrite never becomes
       return mode === 'invalid' ? { ...tool, args: { count: NaN } } : tool;
     });
     assert.deepEqual((await collect(stream)).map((event) => event.type), ['start', 'error']);
+    assert.match((await stream.result()).errorMessage!, new RegExp(mode === 'invalid' ? 'engine_tool_invalid' : 'engine_usage_' + mode));
     assert.equal((await stream.result()).responseId, mode === 'missing' ? undefined : report.responseId);
   }
 });

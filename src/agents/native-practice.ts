@@ -27,7 +27,8 @@ export interface PrivateTurn {
   exactReadHistory?: true;
   history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
   onAnswerDelta?(text: string): void;
-  rejectedTool?(callId: string): Promise<void>;
+  /** A null name requests Claude's blank-reply continuation. */
+  rejectedTool?(callId: string, name: string | null): Promise<void>;
   reads: readonly PracticeRead[];
   signal: AbortSignal;
 }

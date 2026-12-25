@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
@@ -63,7 +64,8 @@ function capture(t: TestContext) {
         fields.elapsedMs = row.elapsedMs;
       }
       assert.ok(!JSON.stringify(row).includes(token));
-      assert.deepEqual(row, { turnRef: ref, ...fields });
+      const joined = ['claim', 'prepare', 'probe'].includes(String(fields.operation));
+      assert.deepEqual(row, { turnRef: ref, ...(joined && { flueSubmissionRef: opaqueId('fluesubmission', turn.flueSubmissionId) }), ...fields });
     }
     rows.length = 0;
   };
@@ -189,4 +191,54 @@ test('a companion verification exception is recorded and its synchronous throw c
   assert.throws(() => worker.engineLink(call), (error: Error & { overloaded?: boolean }) =>
     error.message === 'Companion overloaded.' && error.overloaded === true && !error.cause);
   check([{ ...entry, operation: 'claim' }, { ...exit, operation: 'claim', stage: 'verify', outcome: 'threw', errorClass: 'overloaded' }]);
+});
+
+test('one submission joins both Workers without logging any model or transport content', async t => {
+  const lines: Record<string, unknown>[] = [];
+  for (const level of ['log', 'info', 'warn', 'error'] as const) {
+    t.mock.method(console, level, (...args: Record<string, unknown>[]) => lines.push(...args));
+  }
+  const { storage, container } = setup(t, async () => ({
+    async execute(run, permit) {
+      await permit();
+      await run.reads[0]!.call({ argument: 'canary_argument' }, 'call');
+      return 'canary_answer';
+    },
+    async stop() { return true; }, async erase() {},
+  }));
+  const ctx = { id: { name: address, toString: () => address }, storage, container: container.api,
+    exports: { EngineOutbound: () => ({}) }, waitUntil: () => {} };
+  const env = { ...environment(call => worker.engineLink(call)), ENGINE_OWNER: { getByName: () => availableOwner } };
+  const worker: InstanceType<typeof NativeEngine> = new NativeEngine(ctx as never, env as never);
+  const link = connectEngine(env, address, turn);
+  const job = jobFor();
+  const claim = scopedCall({ op: 'claim', turn, request: { job, command: { kind: 'start', turn: {
+    ...startCommand.turn, message: 'canary_prompt https://canary.invalid', reads: [{ ...startCommand.turn.reads[0]!, name: 'canary_model_name' }],
+  } } } });
+  assert.ok((await link.engineLink(claim)).ok);
+  const exchange = (command: Extract<EngineLinkCall, { op: 'exchange' }>['request']['command']) =>
+    link.engineLink(scopedCall({ op: 'exchange', request: { job, command } }));
+  await exchange({ kind: 'permit', seq: 1 });
+  const read = await exchange({ kind: 'poll' });
+  assert.match(JSON.stringify(read), /canary_argument/);
+  await exchange({ kind: 'result', seq: 2, output: 'canary_result' });
+  assert.match(JSON.stringify(await exchange({ kind: 'poll' })), /canary_answer/);
+  await assert.rejects(connectEngine(environment(async () => { throw new Error('canary_error'); }), address, turn).engineLink(claim));
+  assert.doesNotMatch(JSON.stringify(lines), /canary|https?:\/\//);
+  const links = lines.filter(line => [entry.event, exit.event, main.event].includes(String(line.event)));
+  assert.deepEqual(new Set(links.map(line => line.process)), new Set(['main', 'companion']));
+  assert.deepEqual(new Set(links.map(line => line.flueSubmissionRef)), new Set([opaqueId('fluesubmission', turn.flueSubmissionId)]));
+});
+
+test('the companion forwards only canonical opaque submission references', async t => {
+  const { traceCompanionLink } = await import('../src/sandbox/native/engine-link-log.ts');
+  const log = t.mock.method(console, 'log', () => {});
+  const valid = opaqueId('fluesubmission', turn.flueSubmissionId);
+  for (const ref of [valid, valid + 'a', valid.slice(0, -1), valid.replace('_', '_Z').slice(0, -1), 'x' + valid, valid + '\n']) {
+    log.mock.resetCalls();
+    await traceCompanionLink(turnRef, { op: 'exchange', request: { job: jobFor(), command: { kind: 'poll' } } },
+      async () => ({ ok: true }), ref);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments[0].flueSubmissionRef),
+      ref === valid ? [valid, valid] : [undefined, undefined]);
+  }
 });

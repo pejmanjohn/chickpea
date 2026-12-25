@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { authorizeEngineSource } from '../src/config/engine-source.ts';
@@ -459,7 +460,7 @@ test('an owner timeout records only a reason and an opaque occurrence reference'
     { ...subject, nonce: crypto.randomUUID() }, true)), 'turn_ended');
   const log = warn.mock.calls.at(-1)!.arguments[0];
   assert.ok(log.turnRef && !JSON.stringify(log).includes(subject.occurrenceId));
-  assert.deepEqual(log, { event: 'chickpea.native_engine.hosted_refusal', site: 'owner_permit', reason: 'timeout', turnRef: log.turnRef });
+  assert.deepEqual(log, { event: 'chickpea.native_engine.hosted_refusal', site: 'owner_permit', reason: 'timeout', flueSubmissionRef: opaqueId('fluesubmission', subject.submissionId), turnRef: log.turnRef });
 });
 
 test('each signed occurrence field is required even with an otherwise valid source', async t => {

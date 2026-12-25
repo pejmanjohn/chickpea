@@ -87,10 +87,26 @@ for (const scenario of cases) {
     const boundary = mode?.match(/^(member|agent|revoked|stopped) (tool|answer)$/);
     const rpcFailure = mode === 'unanswered' || mode === 'timeout' || mode === 'paid RPC';
     const busy = mode === 'capacity' || mode === 'busy event';
+    if (scenario === 'installation schedule Claude') {
+      const { SlackHarnessTurn } = await import('../src/agents/slack-harness.ts');
+      const steps = t.mock.method(SlackHarnessTurn.prototype, 'step');
+      t.after(() => {
+        const turn = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
+        const submission = turn['submission'];
+        assert.throws(() => submission.open(undefined, 'summary'), { reason: 'engine_launch_refused' });
+        assert.throws(() => submission.prompt!([]), { reason: 'engine_turn_invalid' });
+        assert.throws(() => submission.prompt!([{ role: 'user', content: [], timestamp: 1 }]), { reason: 'engine_turn_invalid' });
+      });
+    }
     if (installationId) {
       const logs = (['log', 'warn', 'info', 'error'] as const).map(level => t.mock.method(console, level, () => {}));
       t.after(() => {
         const output = JSON.stringify(logs.flatMap(log => log.mock.calls.map(call => call.arguments)));
+        if (mode === 'close') {
+          const failures = logs.flatMap(log => log.mock.calls.map(call => call.arguments[0]))
+            .filter(line => line?.event === 'run.failed');
+          assert.deepEqual(failures.map(line => line.cause), ['engine_link_unavailable']);
+        }
         if (boundary || rpcFailure || busy) {
           assert.match(output, /chickpea.native_engine.hosted_refusal/);
           assert.match(output, /"turnRef":"turn_[a-f0-9]+"/);

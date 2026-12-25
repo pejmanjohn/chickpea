@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -551,7 +552,7 @@ test('PDF capability must survive both hops of a spare claim', async t => {
     const withheld = l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.page_offer');
     assert.deepEqual(withheld, older === 'neither' ? [] : [{ event: 'chickpea.native_engine.page_offer', process: 'companion',
-      outcome: 'withheld', reason: older }], older);
+      flueSubmissionRef: opaqueId('fluesubmission', job.prepare.turn.flueSubmissionId), outcome: 'withheld', reason: older }], older);
     await job.release();
     await l.settle();
   }
@@ -605,7 +606,8 @@ test('a Codex claim without the daemon picture limit says the page was withheld,
     assert.equal(!!claim.pageBoot, codexImages);
     assert.deepEqual(l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.page_offer'),
-    codexImages ? [] : [{ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason: 'codex_images' }]);
+    codexImages ? [] : [{ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld',
+      flueSubmissionRef: opaqueId('fluesubmission', ref.flueSubmissionId), reason: 'codex_images' }]);
     await rpc.engineLink({ op: 'release', first, turn: ref, opened: [first.submissionId] });
     await l.settle();
   }
@@ -2260,7 +2262,8 @@ for (const engine of ['claude-code', 'codex'] as const) test(engine + ' workspac
     assert.equal(readProgress(link.job, await link.exchange({ job: link.job, command: { kind: 'poll' } })).kind, 'read');
     assert.deepEqual(l.logs.mock.calls.map(({ arguments: [line] }) => line as Record<string, unknown>)
       .filter(line => line?.event === 'chickpea.native_engine.page_read'),
-    [{ event: 'chickpea.native_engine.page_read', process: 'companion', request: 'page' }], path);
+    [{ event: 'chickpea.native_engine.page_read', process: 'companion', request: 'page',
+      flueSubmissionRef: opaqueId('fluesubmission', prepare.turn.flueSubmissionId) }], path);
     const fixture = l.fixtures.get(name)!;
     const before = structuredClone(fixture.grant()!);
     assert.deepEqual(before.source, source);

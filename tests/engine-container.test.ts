@@ -639,7 +639,7 @@ test('an early model POST waits only for its own continuation', async t => {
         async execute(run, permit) {
           await permit();
           if (scenario === 'real tool') await run.reads[0]!.call({}, 'lookup');
-          else if (scenario !== 'no rejection') await run.rejectedTool!('retry');
+          else if (scenario !== 'no rejection') await run.rejectedTool!('retry', 'unknown');
           await permit();
           return 'done';
         },
@@ -696,4 +696,45 @@ test('an early model POST waits only for its own continuation', async t => {
       assert.deepEqual(await Promise.race([held, pending()]), { allow: false });
     });
   }
+});
+
+for (const [name, code] of [['mcp__chickpea__lookup', 1], ['functions.lookup', 1], ['Bash', -1],
+  ['private_model_tool', 0], ['https://private.invalid', 0]] as const) {
+  test('rejected tool crosses the daemon only as an index ' + name, async t => {
+    const f = setup(t, async () => ({
+      async execute(run, permit) {
+        await permit();
+        await run.rejectedTool!('retry', name);
+        return 'private_answer';
+      },
+      async stop() { return true; }, async erase() {},
+    }));
+    const { job } = await f.started();
+    const result = await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+    assert.ok(result.ok);
+    assert.equal(result.rejectedTool, code);
+    assert.equal(JSON.stringify(result).includes(name), false);
+    assert.deepEqual(readProgress(job, result.reply), { kind: 'read', name: 'cp_rejected_tool', args: {}, callId: 'retry', seq: 2 });
+    await f.progress(job, { kind: 'stop' });
+  });
+}
+
+test('a daemon header cannot label an ordinary read as a rejected tool', async t => {
+  const f = setup(t);
+  const port = f.container.api.getTcpPort.bind(f.container.api);
+  f.container.api.getTcpPort = number => {
+    const target = port(number);
+    return { async fetch(request: Request) {
+      const response = await target.fetch(request);
+      response.headers.set('x-chickpea-rejected-tool', '-1');
+      return response;
+    } } as typeof target;
+  };
+  const { job } = await f.started();
+  const result = await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+  assert.ok(result.ok);
+  const progress = readProgress(job, result.reply);
+  assert.ok(progress.kind === 'read' && progress.name === 'lookup');
+  assert.equal(result.rejectedTool, undefined);
+  await f.progress(job, { kind: 'stop' });
 });

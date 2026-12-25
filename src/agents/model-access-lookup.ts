@@ -118,7 +118,7 @@ export async function lookupAttemptModelAccess(
         plan = match?.plan;
         earlyRequestId = match?.earlyRequestId;
       } else if (deploymentServesManyInstallations(env)) {
-        hostedRefusal('lookup', !instanceId ? 'instance' : 'submission', currentFlueObservationContext()?.target?.turnJobId, env);
+        hostedRefusal('lookup', !instanceId ? 'instance' : 'submission', currentFlueObservationContext()?.target?.turnJobId, env, submissionId);
       }
       break;
     case CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME:
@@ -178,7 +178,7 @@ export async function lookupAttemptModelAccess(
       assertInstallationOwnership(plan.installation, env);
     } catch (error) {
       if (deploymentServesManyInstallations(env)) {
-        hostedRefusal('lookup', 'installation', currentFlueObservationContext()?.target?.turnJobId, env);
+        hostedRefusal('lookup', 'installation', currentFlueObservationContext()?.target?.turnJobId, env, submissionId);
       }
       throw error;
     }
@@ -304,7 +304,7 @@ async function slackTurnPlan(
     ? observed.target
     : await getSlackStateStore(env).matchFlueObservation?.(instanceId, submissionId);
   if (!target) {
-    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'active_turn', undefined, env);
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'active_turn', undefined, env, submissionId);
     return;
   }
   let staged;
@@ -314,12 +314,12 @@ async function slackTurnPlan(
       isCloudflareTarget() ? undefined : (turnJobId) => getSlackStateStore(env).readTurnInputJson?.(turnJobId),
     );
   } catch (error) {
-    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'stage_read', target.turnJobId, env);
+    if (deploymentServesManyInstallations(env)) hostedRefusal('lookup', 'stage_read', target.turnJobId, env, submissionId);
     throw error;
   }
   if (staged?.instanceId !== instanceId) {
     if (deploymentServesManyInstallations(env)) {
-      hostedRefusal('lookup', staged ? 'stage_instance' : 'stage_missing', target.turnJobId, env);
+      hostedRefusal('lookup', staged ? 'stage_instance' : 'stage_missing', target.turnJobId, env, submissionId);
     }
     return;
   }
@@ -332,12 +332,12 @@ async function slackTurnPlan(
     const by = Date.now() + 15_000;
     try { live = await boundedOwnerWait(() => pending, by); }
     catch (error) {
-      hostedRefusal('lookup', Date.now() >= by ? 'timeout' : 'owner_error', target.turnJobId, env);
+      hostedRefusal('lookup', Date.now() >= by ? 'timeout' : 'owner_error', target.turnJobId, env, submissionId);
       throw error;
     }
   } else live = pending ? await pending : target;
   if (!live || live.turnJobId !== target.turnJobId) {
-    if (hosted) hostedRefusal('lookup', live ? 'active_turn' : 'turn_ended', target.turnJobId, env);
+    if (hosted) hostedRefusal('lookup', live ? 'active_turn' : 'turn_ended', target.turnJobId, env, submissionId);
     return;
   }
   return { plan, earlyRequestId: staged.early?.executionId };

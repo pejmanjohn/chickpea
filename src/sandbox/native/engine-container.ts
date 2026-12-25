@@ -1,16 +1,17 @@
 import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { isBlankReply } from './engine-ending.ts';
-import { linkStage } from './engine-link-log.ts';
+import { linkStage, linkSubmission } from './engine-link-log.ts';
 import { envelopeDigest } from './engine-source-contract.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Fetcher } from '@cloudflare/workers-types';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
+import { submissionFields, engineLog } from '../../observability/engine-log.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
 import { containerRef, EngineTiming, emitDriverFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedBytes, readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineJob, type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -213,11 +214,11 @@ class CompanionTiming extends EngineTiming {
     this.firstRequest = this.start('provider', 'claim_to_first_request', start);
   }
 
-  constructor(turn: Pick<EngineTurnRef, 'turnJobId'>, public first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
+  constructor(turn: Pick<EngineTurnRef, 'turnJobId'> & { flueSubmissionId?: string }, public first: string, origin?: ReturnType<typeof engineTimingOrigin>) {
     super(origin);
     // The first job of an occurrence is durable Stop state. Keep it out of traces.
     this.occurrence = isOccurrenceRef(turn.turnJobId);
-    this.refs = { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
+    this.refs = { ...submissionFields(turn.flueSubmissionId), turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: this.occurrence ? randomUUID() : first };
   }
 
   launch(job: EngineJob, containerId?: string) {
@@ -225,7 +226,7 @@ class CompanionTiming extends EngineTiming {
     if (!hook) return;
     const id = job.submissionId;
     // A check spanning a replacement must not inherit the next launch's refs.
-    this.refs = { turnRef: this.refs.turnRef, launchRef: this.occurrence ? randomUUID() : id };
+    this.refs = { ...this.refs, launchRef: this.occurrence ? randomUUID() : id };
     this.reported = false;
     if (containerId) {
       try { hook.launch(this.refs, containerRef(containerId)); }
@@ -269,7 +270,7 @@ function helperFields(helper: PageResult | 'unreadable' | undefined) {
 
 /** A render the companion refused before EngineState.render. Main's own lines do not reach a lane's tail. */
 export function pageRefused(reason: 'invalid' | 'recover' | 'route' | 'relay') {
-  console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason });
+  engineLog('info', { ...linkSubmission(), event: 'chickpea.native_engine.page_render', process: 'companion', outcome: 'refused', reason });
 }
 
 /** What a file read asked for, as one fixed word. Never a value, a file or a page number. */
@@ -279,13 +280,13 @@ export function readRequest(args: Record<string, unknown>) {
 }
 
 /** One line per file read the engine asked for, so a lane can tell a page that was never requested from one main refused. */
-function pageAsked(request: ReturnType<typeof readRequest>) {
-  console.info({ event: 'chickpea.native_engine.page_read', process: 'companion', request });
+function pageAsked(request: ReturnType<typeof readRequest>, refs?: TimingRefs) {
+  engineLog('info', { ...linkSubmission(refs), event: 'chickpea.native_engine.page_read', process: 'companion', request });
 }
 
 /** A claim that reached main without the page capability: never offered, as opposed to refused. */
-export function pageWithheld(reason: 'daemon' | 'codex_images' | 'relay') {
-  console.info({ event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason });
+export function pageWithheld(reason: 'daemon' | 'codex_images' | 'relay', refs?: TimingRefs) {
+  engineLog('info', { ...linkSubmission(refs), event: 'chickpea.native_engine.page_offer', process: 'companion', outcome: 'withheld', reason });
 }
 
 export class EngineState {
@@ -353,7 +354,7 @@ export class EngineState {
       if (result.ok) reason = undefined;
       return result;
     } finally {
-      console.info({ event: 'chickpea.native_engine.page_render', process: 'companion', outcome: reason ? 'refused' : 'ok',
+      engineLog('info', { ...linkSubmission(this.timingRefs), event: 'chickpea.native_engine.page_render', process: 'companion', outcome: reason ? 'refused' : 'ok',
         ...(reason ? { reason } : {}), ...(status ? { status } : {}), ms: Date.now() - start, bytes, ...helperFields(helper) });
     }
   }
@@ -542,10 +543,10 @@ export class EngineState {
       const pictures = engineSpec(decodeEngine(call.turn))?.pictures;
       if (!pictures) return result;
       if (pictures === 'extended' && !this.instance?.extendedImages) {
-        if (!call.occurrenceReport) pageWithheld(pageBoot ? 'codex_images' : 'daemon');
+        if (!call.occurrenceReport) pageWithheld(pageBoot ? 'codex_images' : 'daemon', this.timingRefs);
         return result;
       }
-      if (!pageBoot && !call.occurrenceReport) pageWithheld('daemon');
+      if (!pageBoot && !call.occurrenceReport) pageWithheld('daemon', this.timingRefs);
       return { ...result, media: true, ...(pageBoot && !call.occurrenceReport ? { pageBoot } : {}), ...(this.instance?.maxImageBytes ? { maxImageBytes: this.instance.maxImageBytes } : {}) };
     } catch {
       if (page) pageRefused(page);
@@ -560,7 +561,9 @@ export class EngineState {
     }
   }
 
+  private restoredRef: string | undefined;
   get timingRefs() { return this.instance?.timing.refs; }
+  get submissionRef() { return this.instance ? this.timingRefs?.flueSubmissionRef : this.restoredRef; }
 
   private async reattach(slot: Extract<Slot, { phase: 'active' }>, timing: CompanionTiming, by = Infinity) {
     // The durable commit can precede delivery of claim. A matching
@@ -764,7 +767,7 @@ export class EngineState {
       return true;
     } catch {
       // Standalone owners probe on expiry. Hosted teardown keeps its alarm.
-      console.warn({ event: 'chickpea.native_engine.release_unconfirmed' });
+      engineLog('warn', { ...linkSubmission(this.timingRefs), event: 'chickpea.native_engine.release_unconfirmed' });
       return false;
     }
   }
@@ -1271,7 +1274,7 @@ export class EngineState {
       if (progress.kind === 'read' && progress.name === 'read_slack_file') {
         // A poll can report the same pending read again.
         const seen = [epoch, job.submissionId, progress.seq].join('/');
-        if (this.readSeen !== seen) pageAsked(readRequest(progress.args));
+        if (this.readSeen !== seen) pageAsked(readRequest(progress.args), this.timingRefs);
         this.readSeen = seen;
       }
       this.pageRead = progress.kind === 'read' && progress.name === 'read_slack_file' &&
@@ -1282,6 +1285,8 @@ export class EngineState {
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
       const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp?.split(' ').includes(job.harness);
       return { ok: true, ...accepted, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
+        ...(progress.kind === 'read' && progress.name === REJECTED_TOOL && reply.rejectedTool !== undefined
+          && { rejectedTool: reply.rejectedTool }),
         ...(followUp ? { followUp: true } : {}), ...observations(current.grant) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
@@ -1307,6 +1312,9 @@ export class EngineState {
     const slot = await this.deps.store.read().catch(() => undefined);
     // Legacy slots are cleanup-only and must still be able to run their alarm.
     if (!slot || slot.phase === 'closing' || slot.phase === 'draining') return;
+    // The first poll after eviction has no turn of its own. Reuse the
+    // existing inactivity read without reattaching or granting anything.
+    if (slot.phase === 'active') this.restoredRef = submissionFields(slot.grant.turn.flueSubmissionId).flueSubmissionRef;
     await this.deps.container.setInactivityTimeout('grant' in slot || ('epoch' in slot && this.deps.fullSeat?.(slot.epoch)) ? ENGINE_TURN_MAX_MS + MARGIN_MS : 30_000);
   }
 
@@ -1432,7 +1440,8 @@ export class EngineState {
     if (instance && Number(response.headers.get(CODEX_IMAGE_BYTES_HEADER)) >= MAX_ENGINE_IMAGE_BYTES) {
       instance.extendedImages = true;
     }
-    return reply;
+    const code = response.headers.get(REJECTED_TOOL_HEADER);
+    return { ...reply, ...(code && /^-?\d{1,6}$/.test(code) && { rejectedTool: Number(code) }) };
   }
 
   private closing(slot: Extract<Slot, { epoch: string }>, stop?: Release['first']): Slot {
@@ -1643,7 +1652,7 @@ export class EngineState {
     const finish = timing?.start('close', 'destroy');
     let destroyed = false;
     if (this.deps.now() >= slot.claim.expiresAt) {
-      console.warn({ event: 'chickpea.native_engine.destroy_past_claim_expiry' });
+      engineLog('warn', { ...linkSubmission(timing?.refs), event: 'chickpea.native_engine.destroy_past_claim_expiry' });
     }
     try {
       // A cleanup receipt needs an explicit destroy before the absence checks.
@@ -1686,7 +1695,7 @@ export class EngineState {
       finish?.('error');
       if (destroyed) {
         timing?.end();
-        if (this.instance?.epoch === epoch) this.instance = undefined;
+        if (this.instance?.epoch === epoch) { this.instance = undefined; this.restoredRef = undefined; }
       }
     }
   }
@@ -1699,7 +1708,7 @@ export class EngineState {
         !slot.seatReturned && slot.retrySince !== undefined && this.deps.now() - slot.retrySince >= ENGINE_TURN_MAX_MS + MARGIN_MS &&
         await this.returnClaim(slot.claim, slot.epoch)) {
       const { epoch } = slot;
-      console.warn({ event: 'chickpea.native_engine.turn_cleanup', reason: 'revoked_seat_expired' });
+      engineLog('warn', { ...linkSubmission(this.timingRefs), event: 'chickpea.native_engine.turn_cleanup', reason: 'revoked_seat_expired' });
       await this.deps.store.change(({ slot }) => {
         if ((slot.phase === 'closing' || slot.phase === 'draining') && slot.epoch === epoch) slot.seatReturned = true;
       });

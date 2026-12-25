@@ -493,7 +493,7 @@ test('a standalone occurrence accepts none of the hosted refusal reports', async
   const reports = await prepareOccurrenceReports(h.stub, { ...current.target, attemptId: h.subject.attemptId });
   assert.ok(reports);
   for (const kind of hostedKinds) {
-    await assert.rejects(reports.onRefusal(kind), /unavailable/);
+    await assert.rejects(reports.onRefusal(kind), { reason: 'engine_report_unavailable' });
     assert.equal(h.state().refusal, undefined);
   }
 });

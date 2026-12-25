@@ -1,3 +1,4 @@
+import { EngineStepError } from '../observability/engine-failure.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { tagStateStub, type TagStateRpc } from '../config/state-rpc.ts';
 import { occurrenceHost, type OccurrenceTarget } from '../sandbox/native/engine-host.ts';
@@ -67,12 +68,12 @@ export async function prepareOccurrenceReports(stub: TagStateRpc, target: Occurr
   return {
     earlyRequestId: target.firstJobId,
     async onRefusal(reason: HostedRefusal) {
-      if (await exchange(stub, target, reason) !== reason) throw new Error('Engine report unavailable.');
+      if (await exchange(stub, target, reason) !== reason) throw new EngineStepError('engine_report_unavailable');
     },
     async onPlanLimit(unspent = false) {
       // Older stores know only the conservative marker.
       if (unspent && await exchange(stub, target, 'unspent_plan_limit') === 'plan_limit') return;
-      if (await exchange(stub, target, 'plan_limit') !== 'plan_limit') throw new Error('Engine report unavailable.');
+      if (await exchange(stub, target, 'plan_limit') !== 'plan_limit') throw new EngineStepError('engine_report_unavailable');
     },
   };
 }
