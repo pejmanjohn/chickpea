@@ -443,3 +443,18 @@ test('a malformed command kind cannot supply a log label', async () => {
   const { warned } = await quiet(() => assert.rejects(link.exchange({ job: link.job, command: { kind: 'private_tool' } as never })));
   assert.deepEqual(warned, [[{ flueSubmissionRef: opaqueId('fluesubmission', turn.flueSubmissionId), event: 'chickpea.native_engine.link_refused', command: 'unknown', reason: 'busy' }]]);
 });
+
+test('only known driver failures refine a stopped reply and the report still accounts once', async () => {
+  for (const failure of ['claude_result', 'private', 'engine_plan_limit', undefined]) {
+    const { host } = stand(call => ({
+      ok: true, spent: 1, report: report(1), failure,
+      reply: { job: 'request' in call && call.request.job, progress: { kind: 'stopped' } },
+    } as EngineLinkResult));
+    const link = host.open(turn);
+    const reply = await link.exchange({ job: link.job, command: { kind: 'start', turn: startTurn } });
+    assert.deepEqual(reply, { job: link.job, progress: { kind: 'stopped' } });
+    assert.equal(link.failure, failure === 'claude_result' ? failure : undefined);
+    assert.deepEqual(host.takeReport(), report(1));
+    assert.equal(host.takeReport(), undefined);
+  }
+});

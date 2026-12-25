@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 
 import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
-import { EngineTiming, emitDriverFailure, emitDaemonTiming } from '../src/sandbox/native/engine-timing.ts';
+import { EngineTiming, emitDriverFailure, emitDaemonTiming, emitProcessExit } from '../src/sandbox/native/engine-timing.ts';
 import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
 import type { DriverLaunch } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
@@ -568,4 +568,26 @@ test('Codex distinguishes losing the daemon from asking it to stop', async t => 
     const failures = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.codex.failure');
     assert.deepEqual(failures.map(e => [e.launchRef, e.reason]), lost ? [[job.submissionId, 'daemon_unavailable']] : []);
   }
+});
+
+for (const [mode, exitClass, stage] of [
+  ['kill-before-output', 'sigkill', 'before_output'],
+  ['term-during-request', 'sigterm', 'during_request'],
+  ['answer', 'zero', 'after_answer'],
+]) test('Codex exit during ' + mode + ' survives a full trace', async t => {
+  using f = fixture(mode);
+  const timing = new EngineTiming();
+  for (let i = 0; i < 64; i++) timing.start('cli', 'spawn')();
+  const info = t.mock.method(console, 'info', () => {});
+  const result = codexDriver.prepare({ ...f.launch, timing }).then(p => p.claim(f.turn).result);
+  if (mode === 'answer') assert.equal(await result, 'OK');
+  else await assert.rejects(result);
+  const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
+  const data = timing.snapshot();
+  assert.ok(data.length <= 258 && data.every(Number.isFinite));
+  emitProcessExit(refs, data);
+  emitProcessExit(refs, data, data);
+  assert.deepEqual(info.mock.calls.map(c => c.arguments[0]), [
+    { event: 'chickpea.native_engine.cli_exit', ...refs, exitClass, stage },
+  ]);
 });

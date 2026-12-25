@@ -38,7 +38,7 @@ function harness(
   authorize: ConstructorParameters<typeof SlackHarnessTurn>[0]['authorize'] = async () => true,
   stop = (): LinkProgress => ({ kind: 'stopped' }),
   tools: ConstructorParameters<typeof SlackHarnessTurn>[0]['tools'] = [{ name: tool.name, alias: 'lookup' }],
-  capabilities: Pick<SlackHarnessLink, 'rejectedTool' | 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit' | 'followUp'> = {},
+  capabilities: Pick<SlackHarnessLink, 'failure' | 'rejectedTool' | 'media' | 'renderPage' | 'maxImageBytes' | 'maxResultLength' | 'retool' | 'firstPermit' | 'followUp'> = {},
   reserved?: RegExp,
   fileCheckMode: boolean | 'workspace' = false,
   host = false,
@@ -1631,5 +1631,11 @@ for (const code of [-1000, undefined]) test('blank continuation can still answer
     code === undefined ? ['chickpea.native_engine.tool_rejected', 'unknown', 'unknown']
       : ['chickpea.native_engine.blank_reply', undefined, undefined],
   ]);
+  await turn.close();
+});
+
+test('the harness refines only an unexpected stop from the active link', async () => {
+  const { turn } = harness([{ kind: 'stopped' }], undefined, undefined, undefined, { failure: 'codex_connection' });
+  await assert.rejects(turn.step([system, question], signal), { reason: 'codex_connection' });
   await turn.close();
 });

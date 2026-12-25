@@ -10,14 +10,14 @@ import { checkImage, cleanupArgs, consumeKey, CONTAINER_CA, ENGINE_UID, SETPRIV,
 import type { PracticeJob } from '../../state/native-practice-port.ts';
 import { decodeEngine, engineIds, engineSpec } from './engine-spec.ts';
 import {
-  bootPreparation, MAX_PAGE_PDF_BYTES, pagePdf, REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
+  bootPreparation, EXIT_TIMING_HEADER, MAX_PAGE_PDF_BYTES, pagePdf, REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonRequest, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS,
   type DaemonError, type DaemonHealth, type DaemonReply, type DaemonRequest, type EngineLaunch,
 } from './daemon-protocol.ts';
 import { engineEntry, type EngineEntry } from './engine-registry.ts';
 import type { DriverLaunch, EngineRun } from './engine-driver.ts';
 import { renderPage } from './pdf-renderer.ts';
 import { formatPageResult, pageJpeg, PAGE_RESULT_HEADER, type PageResult } from './pdf-page.ts';
-import { EngineTiming } from './engine-timing.ts';
+import { EngineTiming, legacyTiming } from './engine-timing.ts';
 import {
   MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, MAX_ENGINE_RESULT_LENGTH, PracticeWorker,
   type EngineLinkRequest, type WorkerExecution,
@@ -86,7 +86,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
   }
   const refuse = (error: DaemonError): DaemonOutput => ({
     status: 200, body: { v: ENGINE_DAEMON_PROTOCOL, boot, ok: false, error,
-      ...(options.timing?.hasDriverFailure ? { timing: options.timing.snapshot() } : {}) },
+      ...(options.timing?.hasDriverObservation ? { timing: options.timing.snapshot() } : {}) },
   });
 
   async function receive(current: Session, request: EngineLinkRequest): Promise<Reply> {
@@ -163,6 +163,7 @@ export function engineDaemon(options: DaemonOptions): (input: DaemonInput) => Pr
     if (parked || (session && !await release(session, message.kind === 'restore').catch(() => false))) return refuse('busy');
     session = undefined;
     const nonce = randomUUID();
+    options.timing?.beginDriver();
     const execution = await options.execution(launch, entry);
     if (message.kind === 'prepare') {
       parked = { kind: 'fresh', engine, nonce, execution };
@@ -395,13 +396,17 @@ export function serveEngineDaemon(handle: (input: DaemonInput) => Promise<Daemon
         method: req.method ?? '', path: req.url ?? '', key: typeof header === 'string' ? header : undefined, body,
       });
       if (reply === undefined) return res.writeHead(status).end();
+      // A v6 reader drops an entire snapshot on an unknown tag. Preserve
+      // its original spans and failure codes during a rolling update.
+      const payload = 'timing' in reply && reply.timing && req.headers[EXIT_TIMING_HEADER] !== '1'
+        ? { ...reply, timing: legacyTiming(reply.timing) } : reply;
       // Old companions validate the JSON envelope strictly and ignore HTTP headers.
       res.writeHead(status, {
         ...(rejectedTool !== undefined && { [REJECTED_TOOL_HEADER]: rejectedTool }),
         'content-type': 'application/json', [ENGINE_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES,
         [CODEX_IMAGE_BYTES_HEADER]: MAX_ENGINE_IMAGE_BYTES, [FOLLOW_UP_HEADER]: followUpHeader,
         [THREAD_HISTORY_HEADER]: '1', [PDF_PAGE_HEADER]: '1',
-      }).end(JSON.stringify(reply));
+      }).end(JSON.stringify(payload));
     })().catch(() => {
       if (!res.headersSent) res.writeHead(500);
       res.end();

@@ -1,9 +1,10 @@
+import { claudeTelemetry } from './claude-timing.ts';
 import { appServerTelemetry } from './codex-timing.ts';
 import { engineSpec } from './engine-spec.ts';
 
 // Append only. Phase indices belong to the wire. Reason and method indices
 // are local to the codec that owns each failure phase.
-export const codecs = { appServer: appServerTelemetry };
+export const codecs = { appServer: appServerTelemetry, sdk: claudeTelemetry };
 export type Telemetry = typeof codecs[keyof typeof codecs];
 export type Failure = Telemetry['phases'][number];
 export type Reason = Telemetry['reasons'][number];

@@ -13,7 +13,8 @@ import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from '.
 import { CLAUDE_BINARY, CLAUDE_VERSION } from './engine-spec.ts';
 import { BUNDLE, DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
-import { EngineTiming } from './engine-timing.ts';
+import type { ClaudeFailure, ClaudeReason } from './claude-timing.ts';
+import { EngineTiming, type ExitStage } from './engine-timing.ts';
 import { startMcpBridge } from './mcp-bridge.ts';
 import type { WorkerExecution } from './practice-worker.ts';
 
@@ -33,7 +34,7 @@ type SdkStage = 'startup' | 'claim' | 'initialize' | 'attach' | 'steer' | 'statu
 
 export class ClaudeSdkError extends CoreError {
   constructor(readonly stage: SdkStage, readonly code: 'timeout' | 'exited' | 'refused' | 'failed',
-    reason?: 'option_not_applied' | 'settings_not_applied') {
+    readonly reason?: 'option_not_applied' | 'settings_not_applied') {
     super('Claude Code ' + stage + ' ' + code + (reason ? ' (' + reason + ')' : '') + '.');
   }
 }
@@ -91,7 +92,20 @@ function interruptedTool(output: string) {
 
 function processFor(launch: DriverLaunch) {
   const { home, uid, gid, timing = new EngineTiming() } = launch;
-  if (!launch.spawn && launch.binary !== CLAUDE_BINARY) throw new Error('Unexpected Claude Code executable.');
+  let current: DriverTurn | undefined;
+  let recorded = false;
+  let stage: ExitStage = 'before_output';
+  function record(phase: ClaudeFailure, reason: ClaudeReason, error?: unknown) {
+    if (recorded || phase !== 'claude_cleanup' && (launch.signal?.aborted || current?.signal.aborted)) return;
+    recorded = true;
+    if (error instanceof ClaudeSdkError) timing.driverFailure(`claude_${error.stage}`, error.reason ?? error.code);
+    else timing.driverFailure(phase, reason);
+  }
+  function fault(phase: ClaudeFailure, reason: ClaudeReason, message: string) {
+    record(phase, reason);
+    return new Error(message);
+  }
+  if (!launch.spawn && launch.binary !== CLAUDE_BINARY) throw fault('claude_startup', 'binary', 'Unexpected Claude Code executable.');
   if (launch.fixtureMessagesUrl !== undefined && !LOOPBACK_URL.test(launch.fixtureMessagesUrl)) {
     throw new Error('Fixture Messages URL must be loopback.');
   }
@@ -116,7 +130,6 @@ function processFor(launch: DriverLaunch) {
   let active: Query | undefined;
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
   let bridged = false;
-  let current: DriverTurn | undefined;
   let beforeResult: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
@@ -165,6 +178,7 @@ function processFor(launch: DriverLaunch) {
           await beforeResult!();
           return {};
         } catch {
+          if (!stopping) record('claude_tool', 'failed');
           void stop().catch(() => {});
           return { continue: false };
         }
@@ -181,17 +195,20 @@ function processFor(launch: DriverLaunch) {
           '--await-initialize', '--no-session-persistence', ...(restore ? [] : ['--await-claim']),
         ];
         if (child || stopping || command !== launch.binary || JSON.stringify(args) !== JSON.stringify(expected)) {
-          throw new Error('Unexpected SDK launch.');
+          throw fault('claude_startup', 'spawn', 'Unexpected SDK launch.');
         }
         const spawn = launch.spawn ?? nodeSpawn;
         spawnedAt = Date.now();
-        const cli = timing.sync('cli', 'spawn', () => spawn(SETPRIV, [...DROP, command, ...args], { cwd, detached: true, env }));
+        const cli = timing.sync('cli', 'spawn', () => {
+          try { return spawn(SETPRIV, [...DROP, command, ...args], { cwd, detached: true, env }); }
+          catch (error) { record('claude_startup', 'spawn'); throw error; }
+        });
         child = cli;
         running = true;
         const exit = timing.start('cli', 'exit');
         const close = timing.start('cli', 'close');
         const stdout = timing.start('cli', 'first_stdout');
-        cli.stdout.once('data', () => stdout());
+        cli.stdout.once('data', () => { stage = 'before_request'; stdout(); });
         cli.stderr.resume();
         cli.stdin.on('error', () => {});
         // The SDK uses the default ten listeners during a spare's shutdown.
@@ -200,6 +217,7 @@ function processFor(launch: DriverLaunch) {
         let expectedExit = false;
         cli.once('exit', (code, signal) => {
           exitedAt = timing.now();
+          timing.processExit(code, signal, stage);
           expectedExit = code === 0 || !!stopping && (signal === 'SIGTERM' && cli.killed || signal === 'SIGKILL' && groupKilled);
           exited.resolve();
         });
@@ -214,7 +232,7 @@ function processFor(launch: DriverLaunch) {
           closed.resolve();
         });
         cli.once('error', () => {
-          if (!cli.pid) { running = false; exited.resolve(); closed.resolve(); }
+          if (!cli.pid) { record('claude_startup', 'spawn'); running = false; exited.resolve(); closed.resolve(); }
         });
         if (!restore) return cli;
         // Keep even the SDK initialize frame in the daemon until proof and permit.
@@ -263,13 +281,22 @@ function processFor(launch: DriverLaunch) {
     }
   }
 
+  function processEnded() {
+    return !running || !child || child.exitCode !== null || child.signalCode !== null;
+  }
+
   async function verify() {
-    const pid = live().pid!;
-    await timing.measure('cli', 'privilege_check', () => {
-      const verifyProcess = launch.verify ?? ((id: number) => verifyCli(id, undefined, undefined, CLAUDE_BINARY));
-      return whileRunning(verifyProcess(pid));
-    });
-    live();
+    try {
+      const pid = live().pid!;
+      await timing.measure('cli', 'privilege_check', () => {
+        const verifyProcess = launch.verify ?? ((id: number) => verifyCli(id, undefined, undefined, CLAUDE_BINARY));
+        return whileRunning(verifyProcess(pid));
+      });
+      live();
+    } catch (error) {
+      if (!stopping) record('claude_proof', processEnded() ? 'exited' : 'failed');
+      throw error;
+    }
   }
 
   async function shutdown() {
@@ -309,15 +336,23 @@ function processFor(launch: DriverLaunch) {
   }
 
   function stop() {
-    return stopping ??= shutdown();
+    return stopping ??= shutdown().catch(error => {
+      record('claude_cleanup', 'failed');
+      throw error;
+    });
   }
 
   async function erase() {
-    if (running) throw new Error('Claude Code is still running.');
-    sweep();
-    if (createdHome) rmSync(home, { recursive: true, force: true });
-    createdHome = false;
-    removeHistory();
+    try {
+      if (running) throw new Error('Claude Code is still running.');
+      sweep();
+      if (createdHome) rmSync(home, { recursive: true, force: true });
+      createdHome = false;
+      removeHistory();
+    } catch (error) {
+      record('claude_cleanup', 'failed');
+      throw error;
+    }
   }
 
   function removeHistory() {
@@ -358,12 +393,12 @@ function processFor(launch: DriverLaunch) {
       if (!status) return undefined;
       const [server, ...extra] = status;
       if (extra.length || server?.name !== 'chickpea' || server.config?.type !== 'http' ||
-          server.config.url !== bridge?.url) throw new Error('Unexpected MCP server.');
+          server.config.url !== bridge?.url) throw fault('claude_status', 'server', 'Unexpected MCP server.');
       const names = (server.tools ?? []).map(tool => tool.name);
       if (server.status === 'connected' && bridge?.matches(names)) return names;
       // Only the previous empty list is a possible transient result.
       if (server.status !== 'pending' && !(refreshing && server.status === 'connected' && !names.length)) {
-        throw new Error('Unexpected MCP catalog.');
+        throw fault('claude_status', 'catalog', 'Unexpected MCP catalog.');
       }
       await wait(refreshing ? 5 : 20);
     }
@@ -384,6 +419,7 @@ function processFor(launch: DriverLaunch) {
       // and the CLI would start an independent turn after the current reply.
       try { await sdkWait('steer', queued.promise); }
       catch (error) {
+        if (!stopping) record('claude_steer', 'failed', error);
         void stop().catch(() => {});
         throw error;
       }
@@ -391,7 +427,11 @@ function processFor(launch: DriverLaunch) {
     const permit = async (afterTool = false) => {
       turn.signal.throwIfAborted();
       live();
-      await timing.measure('cli', 'permit_wait', () => whileRunning(turn.requestPermit(afterTool ? steer : undefined)));
+      try { await timing.measure('cli', 'permit_wait', () => whileRunning(turn.requestPermit(afterTool ? steer : undefined))); }
+      catch (error) {
+        if (!stopping) record('claude_permit', processEnded() ? 'exited' : 'failed');
+        throw error;
+      }
       turn.signal.throwIfAborted();
       live();
     };
@@ -399,8 +439,9 @@ function processFor(launch: DriverLaunch) {
     beforeResult = () => permit(true);
     let names: string[] | undefined;
     let completed = false;
+    let phase: ClaudeFailure = restore?.length ? 'claude_restore' : 'claude_claim';
     try {
-      const model = modelName(turn.model);
+      const model = checkedModel(turn.model);
       turn.signal.throwIfAborted();
       const message = async () => turn.history
         ? (await import('./claude-history.ts')).claudeHistory(turn.history) + turn.message : turn.message;
@@ -435,8 +476,9 @@ function processFor(launch: DriverLaunch) {
         chmodSync(dir, 0o711);
         bridge!.retool(turn.reads);
         timing.sync('cli', 'prompt_written', () => gate.pipe(live().stdin));
+        phase = 'claude_initialize';
         const init = await sdkWait('initialize', active.initializationResult());
-        if (!init.mcp_servers_applied) throw new Error('MCP initialization failed.');
+        if (!init.mcp_servers_applied) throw fault('claude_initialize', 'not_applied', 'MCP initialization failed.');
       } else {
         if (!spare) throw new Error('Missing Claude Code process.');
         await verify();
@@ -449,6 +491,7 @@ function processFor(launch: DriverLaunch) {
         ({ sessionId } = await timing.measure('cli', 'claimed', () => sdkWait('claim', parked.claimed)));
         live();
         const query = active;
+        phase = 'claude_status';
         const deadline = performance.now() + REFRESH_MS;
         if (await timing.measure('cli', 'catalog_refresh', () => bridge!.mount(turn.reads, REFRESH_MS), ok => !ok)) {
           names = await timing.measure('cli', 'catalog_status', () => catalog(query, deadline, true), result => !result);
@@ -456,6 +499,7 @@ function processFor(launch: DriverLaunch) {
         if (!names) {
           // Isolate late list responses on the old URL. Only discovery on
           // the new endpoint can prove a successful replacement.
+          phase = 'claude_attach';
           await timing.measure('cli', 'catalog_fallback', async () => {
             await bridge!.close();
             live();
@@ -463,25 +507,30 @@ function processFor(launch: DriverLaunch) {
             live();
             const change = await sdkWait('attach', query.setMcpServers(servers));
             if (Object.keys(change.errors).length || change.added.length !== 1 || change.added[0] !== 'chickpea' ||
-                change.removed.some(name => name !== 'chickpea')) throw new Error('MCP attachment failed.');
+                change.removed.some(name => name !== 'chickpea')) throw fault('claude_attach', 'not_applied', 'MCP attachment failed.');
           });
         }
       }
+      phase = 'claude_status';
       const session = active;
       names ??= await timing.measure('cli', 'catalog_status', () => catalog(session, performance.now() + CONTROL_MS, false));
-      if (!names || !bridge) throw new Error('Missing MCP catalog.');
+      if (!names || !bridge) throw fault('claude_status', 'catalog', 'Missing MCP catalog.');
       timing.start('cli', 'bridge_attached')();
       if (!restore?.length) await permit();
       await verify();
-      if (!bridge.matches(names)) throw new Error('MCP catalog changed before input.');
+      if (!bridge.matches(names)) throw fault('claude_status', 'catalog_changed', 'MCP catalog changed before input.');
       turn.signal.throwIfAborted();
       const content = restore?.length ? fileCheck?.continuation ?? CONTINUATION : await message();
+      phase = 'claude_result';
+      stage = 'during_request';
       released = true;
       timing.sync('cli', 'stdin_sent', () => inbox.resolve({
         type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content },
       }));
       timing.start('cli', 'input_released')();
       const answer = await sdkWait('result', readResult(active, turn, permit), null);
+      stage = 'after_answer';
+      phase = 'claude_drain';
       endInput.resolve();
       // No more calls are legal. Release the idle SSE connection before
       // waiting for exit, including clients that drain HTTP before EOF.
@@ -490,6 +539,9 @@ function processFor(launch: DriverLaunch) {
       if (stopping || child?.exitCode !== 0) throw new Error('Claude Code turn did not complete.');
       completed = true;
       return answer;
+    } catch (error) {
+      if (!stopping) record(phase, 'failed', error);
+      throw error;
     } finally {
       turn.signal.removeEventListener('abort', abort);
       const cleanup = stop().finally(async () => {
@@ -526,7 +578,7 @@ function processFor(launch: DriverLaunch) {
       }
       if (message.type === 'result') {
         if (message.subtype !== 'success' || message.is_error !== false || typeof message.result !== 'string') {
-          throw new Error('Claude Code turn failed.');
+          throw fault('claude_result', 'error_result', 'Claude Code turn failed.');
         }
         if (message.result) first();
         return message.result;
@@ -549,7 +601,7 @@ function processFor(launch: DriverLaunch) {
           // The CLI returns only the last result, so never continue visible text.
           const blank = isBlankReply(stopReason, hasContent);
           if (blank) {
-            if (previousBlank || !turn.rejectedTool) throw new Error('Claude Code reply incomplete.');
+            if (previousBlank || !turn.rejectedTool) throw fault('claude_result', 'incomplete', 'Claude Code reply incomplete.');
             await turn.rejectedTool(randomUUID(), null);
             await permit();
           }
@@ -561,19 +613,20 @@ function processFor(launch: DriverLaunch) {
 
   async function drain(query: Query) {
     for await (const message of query) {
-      if (message.type === 'result') throw new Error('Duplicate Claude Code result.');
+      if (message.type === 'result') throw fault('claude_drain', 'duplicate_result', 'Duplicate Claude Code result.');
     }
     await closed.promise;
   }
 
   function retool(reads: DriverTurn['reads']) {
-    if (!bridge || !released) throw new Error('Claude Code has no tool bridge.');
+    if (!bridge || !released) throw fault('claude_tool', 'failed', 'Claude Code has no tool bridge.');
     bridge.retool(reads);
   }
 
   async function prepare(signal = launch.signal): Promise<PreparedProcess> {
     const abort = () => { void stop().catch(() => {}); };
-    setup();
+    try { setup(); }
+    catch (error) { if (!signal?.aborted) record('claude_startup', 'failed'); throw error; }
     signal?.addEventListener('abort', abort, { once: true });
     try {
       const mcpServers = await timing.measure('cli', 'empty_bridge', () => listen([]));
@@ -591,6 +644,7 @@ function processFor(launch: DriverLaunch) {
       signal?.throwIfAborted();
       live();
     } catch (error) {
+      if (!stopping && !signal?.aborted) record('claude_startup', 'failed', error);
       await stop().catch(() => {});
       // Abort can win while listen() is assigning the parked bridge.
       await bridge?.close();
@@ -627,11 +681,20 @@ function processFor(launch: DriverLaunch) {
     function discard() { void handle.dispose().catch(() => {}); }
     const expiry = launch.blank ? undefined : setTimeout(discard, 15_000);
     launch.signal?.addEventListener('abort', discard, { once: true });
-    void exited.promise.then(() => { if (state === 'parked') discard(); });
+    void exited.promise.then(() => {
+      if (state !== 'parked') return;
+      if (!stopping) record('claude_claim', 'exited');
+      discard();
+    });
     return handle;
   }
 
-  return { prepare, run, stop, retool, erase };
+  function checkedModel(model: string) {
+    try { return modelName(model); }
+    catch (error) { record('claude_startup', 'model'); throw error; }
+  }
+
+  return { prepare, run, stop, retool, erase, checkedModel };
 }
 
 export const claudeCodeDriver: EngineDriver = {
@@ -649,7 +712,7 @@ export function claudeCodeExecution(launch: ClaudeCodeLaunch): WorkerExecution {
   const process = processFor(launch);
   return {
     async execute(turn, requestPermit) {
-      modelName(turn.model);
+      process.checkedModel(turn.model);
       turn.signal.throwIfAborted();
       const input = { ...turn, requestPermit };
       if (launch.restore?.length) return process.run(input, launch.restore, launch.fileCheck);

@@ -208,10 +208,91 @@ an unbound request or a legacy peer may have no submission reference.
   `rejection_proof` means a hosted credential rejection lacked proof.
 - Filter `event` to `chickpea.native_engine.trace` and group by `launchRef`
   for container, daemon and provider timings. Here `turnRef` hashes the
-  turn job. `chickpea.codex.launch` and `chickpea.codex.failure` identify
-  ChatGPT starts and failures. Page events distinguish a withheld capability,
+  turn job. `chickpea.codex.launch` and `chickpea.claude.launch` identify
+  ChatGPT and Claude starts. Page events distinguish a withheld capability,
   a read and a render. Spare, release and cleanup events describe capacity
   and teardown.
+
+### Subscription exit diagnostics
+
+Start with `run.failed`. Search each value in `flueSubmissionRefs` as
+`flueSubmissionRef` on the main Worker for `chickpea.native_engine.step_failed`.
+Repeat the same search and time range on the companion. Group by `launchRef`
+to separate a replacement from its predecessor. Match the step's `reason`
+to `errorCode` on `chickpea.claude.failure` or `chickpea.codex.failure`.
+The companion's `reason` identifies the check within that stage. A Codex
+`method` is a recognized app-server method or `other`. A missing submission
+reference can occur for an unbound spare or a legacy peer.
+
+| Step cause or error code | What failed |
+| --- | --- |
+| `claude_startup` | Home setup, executable selection, spawn or SDK prewarm |
+| `claude_proof` | Process identity or privilege check |
+| `claude_claim` | Taking the parked process or applying turn options |
+| `claude_restore` | Preparing a cold query or its history |
+| `claude_initialize` | Initializing the restored session |
+| `claude_attach` | Replacing the tool server after discovery fallback |
+| `claude_status` | Tool server or catalog confirmation |
+| `claude_permit` | Waiting for model permission |
+| `claude_steer` | Waiting for a queued follow-up receipt |
+| `claude_tool` | Tool bridge or rejected batch handling |
+| `claude_result` | Reading a usable terminal result |
+| `claude_drain` | Reaching SDK EOF and closed pipes after the result |
+| `claude_cleanup` | Shutdown or erasure |
+| `codex_invalid_request`, `codex_params` | Invalid request or parameters |
+| `codex_internal`, `codex_sandbox` | App-server internal or sandbox error |
+| `codex_model`, `codex_auth` | Model unavailable or unauthorized |
+| `codex_limit`, `codex_context` | Rate, usage or load limit, or context overflow, respectively |
+| `codex_connection` | HTTP or response stream connection failure |
+| `codex_warning`, `codex_turn`, `codex_protocol` | Unexpected warning, failed turn or local protocol check |
+| `engine_cli_exit` | Process exit observed without a more specific driver failure |
+| `engine_container_gone` | The companion found the container stopped |
+| `engine_worker_stopped` | No finer observation survived |
+
+Claude reasons are `timeout` (deadline), `exited` (child ended), `refused`
+(claim declined), `option_not_applied` or `settings_not_applied` (specific
+claim refusals), `failed` (other stage error), `binary` (wrong executable),
+`spawn` (launch check or process creation), `model` (invalid route),
+`server` (unexpected tool endpoint), `catalog` (missing or wrong tools),
+`catalog_changed` (tools changed before input), `not_applied` (server
+configuration did not take effect), `error_result` (failed or malformed
+result), `incomplete` (blank continuation exhausted), `duplicate_result`
+(second terminal result), or `other` (no site). On either driver,
+`daemon_unavailable` means the companion received no detailed failure.
+That fallback uses `claude_connection` or `codex_connection` on the
+companion and does not establish a network fault.
+
+Read `chickpea.native_engine.cli_exit` for the child process. Its `exitClass`
+is `zero` (0), `one` (1), `sigterm` (SIGTERM), `sigkill` (SIGKILL), or
+`other` (any other exit or signal). Its `stage` is `before_output` (no
+stdout yet), `before_request` (startup output only), `during_request`
+(first model input released through tools and continuations) or
+`after_answer` (the driver accepted the final result). A signal can be
+normal cleanup. Compare the failure and Stop events before assigning cause.
+
+Read `chickpea.native_engine.container_exit` separately for the container.
+`zero` means the monitor resolved, which also happens for a clean destroy.
+`one` and `other` classify reported nonzero exit codes. `unknown` means
+there was no usable code, including when the object restarted after loss.
+The API does not identify OOM, eviction or deploy replacement. Never infer
+one from an exit code, a signal, a changed image or an error message.
+
+The daemon appends numeric driver and process observations to the bounded
+timing snapshot. A companion advertises support with
+`x-chickpea-exit-timing: 1`. Without that header, the daemon sends the
+original v6 timing phases and Codex failures. Older images ignore the header.
+The companion deduplicates consecutive snapshots and sends
+an optional closed cause beside the existing link result. The main Worker
+uses it only to refine a failed step. Progress, grant state and usage reports
+keep their existing formats. Neither CLI output nor platform error text
+belongs in a log or a failure marker.
+
+The companion uses the [Durable Object Container API](https://developers.cloudflare.com/containers/api/durable-object-container/#monitor)
+only after observing a stopped container. A pending monitor on a live
+container would delay object eviction. `inspect()` returns only image and
+labels or null. The owner tracks seat leases and cannot attest to a process
+exit. A change in the configured image alone does not prove a deploy killed
+the container.
 
 These are application events. Automatic invocation logs and platform traces
 stay off to avoid request metadata. Logpush, tail consumers and container
@@ -640,7 +721,8 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 | `engine_answer_diverged` | `slack-harness.ts` | The final answer contradicts a streamed prefix |
 | `engine_revocation_unconfirmed` | `slack-harness.ts`, `agents/engine-turn.ts`, `routines/engine-turn.ts` | Terminal cleanup could not confirm revocation |
 | `engine_prefix_interrupted` | `slack-harness.ts` | Another event interrupted an answer-only prefix |
-| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer or call |
+| Driver phases, `engine_cli_exit`, `engine_container_gone` | `engine-container.ts` | See [subscription exit diagnostics](#subscription-exit-diagnostics) |
+| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer, call or more specific observation |
 | `engine_sequence` | `slack-harness.ts` | A model or read event arrived out of sequence |
 | `engine_second_request` | `slack-harness.ts` | The step requested a second model permit |
 | `engine_tool_not_bound` | `slack-harness.ts` | The read has no mounted binding |

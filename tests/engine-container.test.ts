@@ -49,7 +49,8 @@ test('restart authenticates the surviving boot again and loses a dead or replace
     if (loss === 'death') container.state.running = false;
     else container.rebootWithSameKey();
     restart();
-    assert.deepEqual(await link({ op: 'exchange', request: { job, command: { kind: 'attach' } } }), { ok: false, reason: 'lost' });
+    assert.deepEqual(await link({ op: 'exchange', request: { job, command: { kind: 'attach' } } }),
+      { ok: false, reason: 'lost', ...(loss === 'death' && { failure: 'engine_container_gone' }) });
     assert.equal(container.calls.started.length, 1);
     assert.equal((await link(start(job))).ok, false);
   }
@@ -737,4 +738,26 @@ test('a daemon header cannot label an ordinary read as a rejected tool', async t
   assert.ok(progress.kind === 'read' && progress.name === 'lookup');
   assert.equal(result.rejectedTool, undefined);
   await f.progress(job, { kind: 'stop' });
+});
+
+for (const [exitClass, monitor] of [
+  ['zero', async () => {}],
+  ['one', async () => { throw Object.assign(new Error('private'), { exitCode: 1 }); }],
+  ['other', async () => { throw Object.assign(new Error('private'), { exitCode: 137 }); }],
+  ['unknown', async () => { throw new Error('private OOM evicted deploy exit code: 1'); }],
+  ['unknown', () => { throw new Error('private'); }],
+] as const) test('a missing container reports only the monitor class ' + exitClass, async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { container, started, link, restart } = setup(t);
+  const { job } = await started();
+  container.api.monitor = monitor;
+  container.state.running = false;
+  restart();
+  const result = await link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+  assert.ok(!result.ok && result.reason === 'lost' && result.failure === 'engine_container_gone');
+  await setImmediate();
+  const lines = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.container_exit');
+  assert.deepEqual(lines.map(e => e.exitClass), [exitClass]);
+  assert.match(lines[0].flueSubmissionRef, /^fluesubmission_[a-f0-9]{40}$/);
+  assert.doesNotMatch(JSON.stringify(lines), /private|OOM|evicted|deploy/);
 });

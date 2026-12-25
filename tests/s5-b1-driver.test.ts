@@ -11,7 +11,10 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { claudeCodeExecution, ClaudeSdkError } from '../src/sandbox/native/claude-code.ts';
 import type { DriverLaunch, DriverTurn } from '../src/sandbox/native/engine-driver.ts';
 import { engineEntry } from '../src/sandbox/native/engine-registry.ts';
-import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
+import { emitDriverFailure, emitDaemonTiming, emitProcessExit, EngineTiming } from '../src/sandbox/native/engine-timing.ts';
+import { prepareExecution } from '../src/sandbox/native/daemon.ts';
+import { readProgress } from '../src/sandbox/native/practice-worker.ts';
+import { setup, jobFor, turn as ref, startCommand } from './fixtures/engine-container.ts';
 import { fixtureLauncher } from './fixtures/claude-code/launcher.ts';
 
 const claude = engineEntry('claude-code');
@@ -108,9 +111,13 @@ test('dispose is idempotent, erases the parked home and prevents claim', async (
   assert.deepEqual(fake.report().control, ['initialize']);
 });
 
-test('failed verification sends no private data and cleans up the parked process', async () => {
+test('failed verification sends no private data and cleans up the parked process', async t => {
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
   using fake = fixture();
-  await assert.rejects(claude.driver.prepare({ ...fake.launch, async verify() { throw new Error('Unverified'); } }), /Unverified/);
+  await assert.rejects(claude.driver.prepare({ ...fake.launch, timing, async verify() { throw new Error('Unverified'); } }), /Unverified/);
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_proof');
+  assert.equal(warn.mock.calls[0]!.arguments[0].reason, 'failed');
   assert.deepEqual(fake.report().control, ['initialize']);
   assert.doesNotMatch(JSON.stringify(fake.report()), /private |lookup|sonnet/);
   assert.equal(existsSync(fake.launch.home), false);
@@ -186,11 +193,14 @@ test('a refused model at claim sees only the empty bridge and cannot submit the 
   await run.erase();
 });
 
-test('a denied permit closes the claimed CLI before input', async () => {
+test('a denied permit closes the claimed CLI before input', async t => {
   using fake = fixture();
-  const parked = await claude.driver.prepare(fake.launch);
+  const timing = new EngineTiming();
+  t.mock.method(console, 'warn', () => {});
+  const parked = await claude.driver.prepare({ ...fake.launch, timing });
   const run = parked.claim({ ...turn, async requestPermit() { throw new Error('denied'); } });
   await assert.rejects(run.result, /denied/);
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_permit');
   assert.equal(fake.report().stdin, undefined);
   await run.erase();
 });
@@ -257,8 +267,9 @@ for (const [stage, mode] of [
     const schedule = globalThis.setTimeout;
     t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) =>
       schedule(fn, ms >= 4500 && ms <= 60000 ? 500 : ms, ...args));
+    const timing = new EngineTiming();
     const execution = claudeCodeExecution({
-      ...fake.launch, ...(stage === 'initialize' ? {
+      ...fake.launch, timing, ...(stage === 'initialize' ? {
         restore: [{ name: 'lookup', callId: 'toolu_1', args: {}, output: 'private result' }],
       } : {}),
     });
@@ -269,6 +280,11 @@ for (const [stage, mode] of [
       assert.doesNotMatch(error.message, /private/);
       return true;
     });
+    const warn = t.mock.method(console, 'warn', () => {});
+    emitDriverFailure(refs, timing.snapshot());
+    assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]), [
+      { event: 'chickpea.claude.failure', ...refs, errorCode: 'claude_' + stage, reason: 'timeout' },
+    ]);
     const report = fake.report();
     assert.throws(() => process.kill(report.pid, 0), { code: 'ESRCH' });
     assert.equal(report.stdin, undefined);
@@ -356,4 +372,114 @@ test('a schema changed after refresh cannot pass the final check even with match
   await assert.rejects(run.result, /catalog changed/);
   assert.equal(fake.report().stdin, undefined);
   await run.erase();
+});
+
+const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
+for (const [mode, phase, reason, exitClass, stage] of [
+  ['exit-silent', 'startup', 'failed', 'other', 'before_output'],
+  ['refused', 'claim', 'option_not_applied', undefined, 'before_request'],
+  ['wrong-tools', 'status', 'catalog', undefined, 'before_request'],
+  ['exit-status', 'status', 'exited', 'one', 'before_request'],
+  ['exit-nonzero', 'result', 'exited', 'one', 'during_request'],
+  ['is-error', 'result', 'error_result', 'zero', 'during_request'],
+  ['reject-two', 'tool', 'failed', undefined, 'during_request'],
+  ['duplicate-result', 'drain', 'duplicate_result', undefined, 'after_answer'],
+  ['observe', undefined, undefined, 'zero', 'after_answer'],
+] as const) test('Claude reports only closed observations for ' + mode, async t => {
+  using fake = fixture(mode);
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const info = t.mock.method(console, 'info', () => {});
+  const execution = claudeCodeExecution({ ...fake.launch, timing });
+  const result = execution.execute(turn, turn.requestPermit);
+  if (phase) await assert.rejects(result);
+  else assert.equal(await result, 'Order 43: sent');
+  await execution.erase();
+  const data = timing.snapshot();
+  assert.ok(data.every(Number.isFinite));
+  emitDriverFailure(refs, data);
+  emitProcessExit(refs, data);
+  emitDaemonTiming(refs, data);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]), phase ? [
+    { event: 'chickpea.claude.failure', ...refs, errorCode: 'claude_' + phase, reason },
+  ] : []);
+  const exits = info.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.cli_exit');
+  assert.deepEqual(exits.map(e => e.stage), [stage]);
+  if (exitClass) assert.equal(exits[0].exitClass, exitClass);
+  assert.doesNotMatch(JSON.stringify([...warn.mock.calls, ...info.mock.calls].map(c => c.arguments)), /private|API Error|warning: prompt/);
+});
+
+for (const mode of ['is-error', 'exit-silent', 'legacy']) {
+  test('Claude companion forwards the specific failure once for ' + mode, async t => {
+    using fake = fixture(mode === 'legacy' ? 'is-error' : mode);
+    const timing = new EngineTiming();
+    const warn = t.mock.method(console, 'warn', () => {});
+    const info = t.mock.method(console, 'info', () => {});
+    const engine = setup(t, (launch, entry) => prepareExecution({ ...fake.launch, ...launch, timing }, entry),
+      mode === 'legacy' ? undefined : timing);
+    const job = jobFor();
+    let result = await engine.claimAndPermit({ op: 'claim', turn: ref, request: { job, command: startCommand } });
+    if (mode === 'exit-silent') {
+      assert.ok(!result.ok && result.reason === 'lost');
+      assert.equal(result.failure, 'claude_startup');
+    } else {
+      while (result.ok && ['running', 'stopping'].includes(readProgress(job, result.reply).kind)) {
+        result = await engine.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+      }
+      assert.ok(result.ok && readProgress(job, result.reply).kind === 'stopped');
+      assert.equal(result.failure, mode === 'legacy' ? undefined : 'claude_result');
+      await engine.progress(job, { kind: 'erase' });
+    }
+    const failures = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.claude.failure');
+    assert.deepEqual(failures.map(e => e.reason), [mode === 'legacy' ? 'daemon_unavailable' :
+      mode === 'exit-silent' ? 'failed' : 'error_result']);
+    const exits = info.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.cli_exit');
+    assert.equal(exits.length, mode === 'legacy' ? 0 : 1);
+    if (exits.length) {
+      assert.match(exits[0].flueSubmissionRef, /^fluesubmission_[a-f0-9]{40}$/);
+      assert.equal(exits[0].flueSubmissionRef, failures[0].flueSubmissionRef);
+    }
+    assert.doesNotMatch(JSON.stringify([...warn.mock.calls, ...info.mock.calls].map(c => c.arguments)), /private|API Error|warning: prompt/);
+  });
+}
+
+test('a follow-up without a queue receipt records the steer timeout before shutdown', async t => {
+  using fake = fixture('hang-steer');
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const schedule = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn: () => void, ms: number, ...args: unknown[]) =>
+    schedule(fn, ms === 5000 ? 500 : ms, ...args));
+  const parked = await claude.driver.prepare({ ...fake.launch, timing });
+  const run = parked.claim({ ...turn, async requestPermit(steer) {
+    if (steer) await steer('private follow-up', () => {});
+    return 1;
+  } });
+  await assert.rejects(run.result);
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_steer');
+  assert.equal(warn.mock.calls[0]!.arguments[0].reason, 'timeout');
+  await run.erase();
+});
+
+test('a conflicting restore path fails before input and records only the restore phase', async t => {
+  using fake = fixture();
+  const timing = new EngineTiming();
+  t.mock.method(console, 'warn', () => {});
+  writeFileSync(fake.launch.home + '-restore', 'private');
+  const execution = claudeCodeExecution({ ...fake.launch, timing,
+    restore: [{ name: 'lookup', callId: 'toolu_1', args: {}, output: 'private result' }] });
+  await assert.rejects(execution.execute(turn, turn.requestPermit), { code: 'EEXIST' });
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_restore');
+  await execution.erase();
+});
+
+test('a failed erase after a successful answer records cleanup', async t => {
+  using fake = fixture();
+  const timing = new EngineTiming();
+  t.mock.method(console, 'warn', () => {});
+  let sweeps = 0;
+  const execution = claudeCodeExecution({ ...fake.launch, timing, sweep: () => ++sweeps === 1 });
+  assert.equal(await execution.execute(turn, turn.requestPermit), 'Order 43: sent');
+  await assert.rejects(execution.erase(), /cleanup/);
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_cleanup');
 });

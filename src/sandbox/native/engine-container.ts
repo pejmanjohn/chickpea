@@ -1,3 +1,4 @@
+import type { ExitCause } from '../../observability/engine-exit.ts';
 import { REJECTED_TOOL } from '../../agents/rejected-tool.ts';
 import { isBlankReply } from './engine-ending.ts';
 import { linkStage, linkSubmission } from './engine-link-log.ts';
@@ -8,10 +9,10 @@ import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
 import { submissionFields, engineLog } from '../../observability/engine-log.ts';
 import { engineTimingOrigin } from './engine-clock.ts';
-import { containerRef, EngineTiming, emitDriverFailure, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
+import { containerRef, EngineTiming, emitDriverFailure, emitProcessExit, emitDaemonTiming, type TimingRefs } from './engine-timing.ts';
 import { readBoundedBytes, readBoundedText } from '../../http/bounded-body.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
-import { REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
+import { EXIT_TIMING_HEADER, REJECTED_TOOL_HEADER, PDF_PAGE_HEADER, THREAD_HISTORY_HEADER, CODEX_IMAGE_BYTES_HEADER, FOLLOW_UP_HEADER, daemonReply, parkedProof, pendingOperation, verifiedProcess, ENGINE_DAEMON_PORT, ENGINE_DAEMON_PROTOCOL, ENGINE_IMAGE_BYTES_HEADER, ENGINE_KEY_HEADER, ENGINE_TURN_MAX_MS, type DaemonRequest } from './daemon-protocol.ts';
 import {
   engineEgressCall, engineLinkCall, type EngineEgressCall, type EngineEgressResult, type EngineLinkCall,
   type EngineJob, type EngineLinkRefusal, type EngineLinkResult, type EngineTurnRef, type Live, type OwnerRpc, type Slot,
@@ -49,6 +50,7 @@ export interface EngineContainer {
   readonly images: Readonly<Record<string, string>>;
   start(options: { image: string; instance: ReturnType<typeof engineInstance>; enableInternet: false;
     env: { CHICKPEA_ENGINE_KEY: string; CHICKPEA_ENGINE_PREPARE: string }; labels: { epoch: string } }): void;
+  monitor?(): Promise<void>;
   inspect(): Promise<{ image: string; labels: Record<string, string> } | null>;
   interceptAllOutboundHttp(handler: Fetcher): Promise<void>;
   interceptOutboundHttps(host: '*', handler: Fetcher): Promise<void>;
@@ -204,6 +206,8 @@ class CompanionTiming extends EngineTiming {
   private readonly occurrence: boolean;
   private daemon?: number[];
   private reported = false;
+  failure: ExitCause | undefined;
+  started = false;
   firstRequest?: ReturnType<EngineTiming['start']>;
 
   received(id: string, at: number, launch = id) {
@@ -228,6 +232,7 @@ class CompanionTiming extends EngineTiming {
     // A check spanning a replacement must not inherit the next launch's refs.
     this.refs = { ...this.refs, launchRef: this.occurrence ? randomUUID() : id };
     this.reported = false;
+    this.failure = undefined;
     if (containerId) {
       try { hook.launch(this.refs, containerRef(containerId)); }
       catch { /* Timing never gates a turn. */ }
@@ -235,17 +240,20 @@ class CompanionTiming extends EngineTiming {
   }
 
   observeDaemon(data: number[], hook: Telemetry | undefined) {
-    if (hook && emitDriverFailure(this.refs, data, this.daemon)) {
+    const exit = emitProcessExit(this.refs, data, this.daemon);
+    const failure = hook && emitDriverFailure(this.refs, data, this.daemon, hook);
+    if (failure) {
+      this.failure = failure;
       // Destruction may be deferred past eviction or retried by an alarm.
       emitDaemonTiming(this.refs, data);
       this.reported = true;
-    }
+    } else this.failure ??= exit;
     this.daemon = data;
   }
 
   unavailable(engine: string) {
     const hook = telemetry(engine);
-    if (!hook || this.reported) return;
+    if (!hook || this.reported || this.failure) return;
     this.reported = true;
     try {
       hook.unavailable(this.refs);
@@ -561,6 +569,37 @@ export class EngineState {
     }
   }
 
+  private lostEpoch?: string;
+
+  // monitor() also settles after exit. Calling it on a live container would
+  // pin the object in memory. Never wait on telemetry before revocation.
+  private gone(epoch: string, refs: TimingRefs) {
+    const { container, defer } = this.deps;
+    if (container.running) return false;
+    if (this.lostEpoch === epoch) return true;
+    this.lostEpoch = epoch;
+    const report = async () => {
+      let exitClass = 'unknown';
+      try {
+        if (container.monitor) {
+          await within(container.monitor(), 1_000);
+          exitClass = 'zero';
+        }
+      } catch (error) {
+        if (error instanceof Error && 'exitCode' in error) {
+          const code = error.exitCode;
+          if (typeof code === 'number' && Number.isSafeInteger(code) && code > 0) exitClass = code === 1 ? 'one' : 'other';
+        }
+      }
+      engineLog('warn', { event: 'chickpea.native_engine.container_exit', ...refs, exitClass });
+    };
+    try {
+      if (defer) defer(report);
+      else void report();
+    } catch { /* A detached context cannot extend its lifetime. */ }
+    return true;
+  }
+
   private restoredRef: string | undefined;
   get timingRefs() { return this.instance?.timing.refs; }
   get submissionRef() { return this.instance ? this.timingRefs?.flueSubmissionRef : this.restoredRef; }
@@ -603,6 +642,7 @@ export class EngineState {
             await this.reattach(slot, timing, this.deps.now() + 8_000);
             this.instance = { epoch: slot.epoch, timing };
           } catch {
+            this.gone(slot.epoch, timing.refs);
             timing.end();
             // A Stop can already be queued behind this proof. Preserve the
             // exact job's cleanup receipt only after confirmed destruction.
@@ -794,6 +834,7 @@ export class EngineState {
       return proof;
     } finally {
       finish('error');
+      if (timing.started) this.gone(slot.epoch, timing.refs);
       timing.end();
     }
   }
@@ -817,7 +858,8 @@ export class EngineState {
         if (this.instance?.epoch === slot.epoch) this.instance.timing.observeDaemon(reply.timing, hook);
         else {
           const refs = { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch };
-          emitDriverFailure(refs, reply.timing);
+          emitProcessExit(refs, reply.timing);
+          emitDriverFailure(refs, reply.timing, undefined, hook);
           emitDaemonTiming(refs, reply.timing);
         }
       }
@@ -825,6 +867,10 @@ export class EngineState {
       const result = v.parse(parkedProof, reply.reply);
       if (result.nonce === proof.nonce) return result.ageMs;
     } catch { /* No proof, no adoption. */ }
+    finally {
+      if (!container.running) this.gone(slot.epoch, this.instance?.epoch === slot.epoch ? this.instance.timing.refs :
+        { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch });
+    }
   }
 
   attachBlank(epoch: string, turn: EngineTurnRef) {
@@ -888,6 +934,7 @@ export class EngineState {
       return this.prepared(proof.boot);
     } catch {
       parked('error');
+      if (timing.started) this.gone(epoch, timing.refs);
       timing.unavailable(call.engine);
       // No input has been delivered. A joined demand may still use its
       // cold launch after confirmed destruction. Never undo a Stop fence.
@@ -1285,11 +1332,13 @@ export class EngineState {
       if (call.op === 'claim' && call.attachBy && !call.consumer) return { ok: true, found };
       const followUp = progress.kind === 'model' && progress.seq > 1 && this.instance?.followUp?.split(' ').includes(job.harness);
       return { ok: true, ...accepted, ...(call.op === 'claim' && !call.replaces ? { found } : {}), reply: reply.reply, spent,
+        ...(progress.kind === 'stopped' && !cleanup && timing.failure && { failure: timing.failure }),
         ...(progress.kind === 'read' && progress.name === REJECTED_TOOL && reply.rejectedTool !== undefined
           && { rejectedTool: reply.rejectedTool }),
         ...(followUp ? { followUp: true } : {}), ...observations(current.grant) };
     } catch {
       if (poll?.signal.aborted) return refuse('no_grant');
+      const gone = (timing.started || slot.phase === 'active' || slot.phase === 'parked') && this.gone(epoch, timing.refs);
       if (command.kind !== 'stop' && command.kind !== 'erase') timing.unavailable(job.harness);
       // A lost cleanup reply is ambiguous. The synced cancellation alarm
       // can retry these idempotent commands without reopening spend.
@@ -1300,8 +1349,9 @@ export class EngineState {
       }
       // A failed claim will not take the seat after destruction.
       if (call.op === 'claim') this.demands.delete(call.turn);
+      const failure = gone ? 'engine_container_gone' : timing.failure;
       await this.close(epoch);
-      return refuse('lost');
+      return { ok: false, reason: 'lost', ...(failure && { failure }) };
     } finally {
       delete this.usageReady;
       if (poll) delete this.poll;
@@ -1344,6 +1394,7 @@ export class EngineState {
         env: { CHICKPEA_ENGINE_KEY: key, CHICKPEA_ENGINE_PREPARE: JSON.stringify(initial) }, labels: { epoch },
       }), typeof instance === 'string' ? instance : 'custom-4-2');
     }
+    timing.started = true;
     if (!container.running) throw new Error('Lost instance.');
     const [, boot] = await together(
       timing.measure('boot', 'inactivity_timeout', () => {
@@ -1411,7 +1462,7 @@ export class EngineState {
     const ms = end - now();
     if (ms <= 0 || !container.running) throw new Error('Engine not running.');
     const request = new Request('http://engine-daemon/link', {
-      method: 'POST', headers: { 'content-type': 'application/json', [ENGINE_KEY_HEADER]: key },
+      method: 'POST', headers: { 'content-type': 'application/json', [ENGINE_KEY_HEADER]: key, [EXIT_TIMING_HEADER]: '1' },
       body: 'body' in message ? message.body : JSON.stringify(message),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms),
     });
@@ -1724,6 +1775,10 @@ export class EngineState {
     }
     const slot = await store.read();
     if (slot.phase === 'absent') return;
+    if (!container.running && (slot.phase === 'active' || slot.phase === 'parked')) {
+      this.gone(slot.epoch, this.instance?.epoch === slot.epoch ? this.instance.timing.refs :
+        new CompanionTiming(slot.phase === 'active' ? slot.grant.turn : slot.turn, randomUUID()).refs);
+    }
     if (slot.phase === 'retired' || slot.phase === 'cold') {
       if (now() >= slot.collectAt) await this.serial(async () => {
         const current = await store.read();
