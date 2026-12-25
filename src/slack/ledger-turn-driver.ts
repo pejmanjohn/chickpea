@@ -396,7 +396,7 @@ export function createLedgerSlackRunHandler(
     if (run?.status === 'recovery_required') {
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
-      failureLog.failed(undefined, 'unknown');
+      await failureLog.failed(undefined, 'unknown');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -441,7 +441,7 @@ async function deliverDurableRecoveryFailure(
         await clearActiveWork(options, job);
       },
     });
-    failureLog.failed(error, 'posted');
+    await failureLog.failed(error, 'posted');
     // The user now has a terminal explanation, but the original dispatched
     // execution is still ambiguous. Keep the canonical Run in recovery so the
     // driver releases its lease with the true execution outcome instead of
@@ -460,7 +460,7 @@ async function deliverDurableRecoveryFailure(
       text: recoveryText,
     });
     await options.turns.markRecoveryRequired(job.id, reasonCode);
-    failureLog.failed(error, posted ? 'posted' : 'unknown');
+    await failureLog.failed(error, posted ? 'posted' : 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode };
   }
@@ -709,7 +709,7 @@ async function deliverPersistedResponse(
       });
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
-      failureLog.failed(error, 'not_posted', 'delivery');
+      await failureLog.failed(error, 'not_posted', 'delivery');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -884,7 +884,7 @@ async function classifyExecutionFailure(
   if (!run) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);
-    failureLog.failed(error, 'unknown');
+    await failureLog.failed(error, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode: 'ledger_run_missing' };
   }
@@ -896,7 +896,7 @@ async function classifyExecutionFailure(
   if (run.status === 'recovery_required' || run.deliveryStatus === 'unknown') {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);
-    failureLog.failed(error, 'unknown');
+    await failureLog.failed(error, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'completed' };
   }
@@ -911,7 +911,7 @@ async function classifyExecutionFailure(
       });
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
-      failureLog.failed(error, 'not_posted', 'delivery');
+      await failureLog.failed(error, 'not_posted', 'delivery');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -924,7 +924,7 @@ async function classifyExecutionFailure(
       if (attempt >= MAX_TURN_ATTEMPTS) {
         await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
         await options.turns.markError(job.id);
-        failureLog.failed(error, 'unknown');
+        await failureLog.failed(error, 'unknown');
         await clearActiveWork(options, job);
         return { kind: 'recovery_required', reasonCode: 'ledger_turn_attempts_exhausted' };
       }
@@ -933,7 +933,7 @@ async function classifyExecutionFailure(
   }
   await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
   await options.turns.markError(job.id);
-  failureLog.failed(error, 'unknown');
+  await failureLog.failed(error, 'unknown');
   await clearActiveWork(options, job);
   return { kind: 'recovery_required', reasonCode: 'ledger_turn_outcome_ambiguous' };
 }

@@ -51,8 +51,7 @@ import {
   parseChickpeaResponseMetadata,
 } from '../usage/response-metadata.ts';
 import { opaqueId } from '../work/admission.ts';
-import { runFailure } from '../routines/execution-failure.ts';
-import type { RunFailure } from '../observability/run-failure.ts';
+import { classifyTurnFailure, type RunFailure } from '../observability/run-failure.ts';
 import { attemptFailureFacts } from './agent-failure-diagnostics.ts';
 import type { WorkTraceCorrelation } from '../work/trace-correlation.ts';
 import type { TurnWork } from '../observability/runtime-latency.ts';
@@ -697,7 +696,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     await progressiveRelay?.invalidateAndDrain('run_failed');
     await input.beforeResult?.();
     const failure = checkpoint.outcome === 'aborted' ? new AgentRunAborted(kind) : new AgentPromptFailure(kind);
-    failure.diagnostic = runFailure(error, 'model', input.runtimePlan?.runtimeModelRoute?.source, { kind: failure.kind });
+    failure.diagnostic = await classifyTurnFailure(error, 'model', input.runtimePlan?.runtimeModelRoute?.source, { kind: failure.kind });
     if (checkpoint.outcome === 'aborted') throw failure;
     failure.toolCallCount = toolCalls.count;
     const route = input.runtimePlan?.modelRoute;

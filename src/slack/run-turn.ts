@@ -1883,7 +1883,7 @@ async function runTurnAttempt(
   const finishDelivery = async (
     outcome?: 'succeeded' | 'no_op' | 'failed' | 'stopped',
     reviewOutcome: RunReviewOutcome | undefined = outcome,
-    onFailure?: () => void,
+    onFailure?: () => void | Promise<void>,
   ): Promise<void> => {
     await usageRecording;
     await publicDeliveries;
@@ -1891,7 +1891,7 @@ async function runTurnAttempt(
     // slow reporting backend can never make Slack retry already-delivered work.
     await options.onDelivered?.(outcome);
     // Only the relay knows whether replaying its recovery notice ends the attempt.
-    if (!options.replayTerminalResult) onFailure?.();
+    if (!options.replayTerminalResult && onFailure) await onFailure();
     await presenter.markCanonicalPresentationFinalized();
     await usageRecorder?.repairAfterDelivery();
     const intent = turn.interactionIntent;

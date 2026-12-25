@@ -99,6 +99,17 @@ export function validRunFailure(diagnostic?: RunFailure): diagnostic is RunFailu
     && (diagnostic.cause !== 'unknown' || boundaries.includes(diagnostic.swallowedAt));
 }
 
+/** Keep the shared classifier off the Worker startup path. */
+export async function classifyTurnFailure(
+  ...args: Parameters<typeof import('../routines/execution-failure.ts').runFailure>
+): Promise<RunFailure> {
+  try {
+    return (await import('../routines/execution-failure.ts')).runFailure(...args);
+  } catch {
+    return { stage: args[1], cause: 'unknown', swallowedAt: 'routine_execution' };
+  }
+}
+
 /** Called only for newly committed endings. A replay never reaches the sink. */
 export function emitRunFailed(
   run: RoutineRun,

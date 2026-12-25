@@ -1,8 +1,7 @@
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { closedEnding } from '../observability/engine-failure.ts';
-import { runCount, runEngine, validRunFailure, type RunFailure, type RunStage } from '../observability/run-failure.ts';
+import { classifyTurnFailure, runCount, runEngine, validRunFailure, type RunFailure, type RunStage } from '../observability/run-failure.ts';
 import { opaqueRunRef, type TurnWork } from '../observability/runtime-latency.ts';
-import { runFailure } from '../routines/execution-failure.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { closedProviderFacts, knownErrorKind, knownPlatformReset, knownTurnSlackCode } from './agent-failure-diagnostics.ts';
 import { AgentPromptFailure, type SlackFlueDispatchState } from './flue-dispatch.ts';
@@ -35,13 +34,13 @@ export class TurnFailureLog {
     this.start = job.enqueuedAt ?? Date.now();
   }
 
-  failed(error: unknown, notice: Notice, at?: RunStage) {
+  async failed(error: unknown, notice: Notice, at?: RunStage) {
     const { dispatchReceipt, dispatchEnvelope, flueSettlement } = this.dispatch;
     const stage = at ?? (error instanceof AgentPromptFailure && error.recoveryRequired ? 'dispatch'
       : flueSettlement ? 'delivery' : dispatchReceipt ? 'model' : dispatchEnvelope ? 'dispatch' : 'prepare');
     const prompt = error instanceof AgentPromptFailure ? error : undefined;
     // The wrapper's status belongs to the relay, never to the provider.
-    const failure = validRunFailure(prompt?.diagnostic) ? prompt.diagnostic : runFailure(prompt ? prompt.cause : error, stage,
+    const failure = validRunFailure(prompt?.diagnostic) ? prompt.diagnostic : await classifyTurnFailure(prompt ? prompt.cause : error, stage,
       this.plan?.runtimeModelRoute?.source, {
         ...(prompt && { kind: prompt.kind }), saved: !!flueSettlement && !prompt?.cause && stage === 'model',
       });

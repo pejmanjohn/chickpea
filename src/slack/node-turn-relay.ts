@@ -660,7 +660,7 @@ function createNodeThreadDrain(
               if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
             },
           });
-          failureLog.failed(error, 'posted');
+          await failureLog.failed(error, 'posted');
           return true;
         } catch {
           // Same contract as the Cloudflare relay: the recovery notice shares
@@ -691,7 +691,7 @@ function createNodeThreadDrain(
             });
           }
           await markTurnRecoveryRequired(job.id, reasonCode);
-          failureLog.failed(error, posted ? 'posted' : 'unknown');
+          await failureLog.failed(error, posted ? 'posted' : 'unknown');
           if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
           return false;
         }
@@ -906,7 +906,7 @@ function createNodeThreadDrain(
         await state.release(`decision:${job.msgKey}`);
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         await discardTurn(job.id);
-        failureLog.failed(error, 'not_posted');
+        await failureLog.failed(error, 'not_posted');
         return true;
       }
     };

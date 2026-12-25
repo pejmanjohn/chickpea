@@ -427,7 +427,7 @@ export async function executeTurnJob(
           if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
         },
       });
-      failureLog.failed(error, 'posted');
+      await failureLog.failed(error, 'posted');
       return true;
     } catch {
       // The recovery notice shares the run's V3 presentation. When that
@@ -455,7 +455,7 @@ export async function executeTurnJob(
         text: recoveryText,
       });
       await ports.turnJobs.markRecoveryRequired(job.id, reasonCode);
-      failureLog.failed(error, posted ? 'posted' : 'unknown');
+      await failureLog.failed(error, posted ? 'posted' : 'unknown');
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
       return false;
     }
@@ -859,7 +859,7 @@ export async function executeTurnJob(
       // The failure final may be posted: settle the row first, so a failed
       // release below can never let a later attempt post a second final.
       await ports.turnJobs.markError(job.id);
-      failureLog.failed(err, posted ? 'posted' : 'unknown');
+      await failureLog.failed(err, posted ? 'posted' : 'unknown');
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
       // The turn is settled; a claim that cannot be released now only keeps
       // deduplicating until the terminal row ages out.
