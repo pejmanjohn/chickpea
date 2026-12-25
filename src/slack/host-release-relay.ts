@@ -7,6 +7,7 @@ import {
   MAX_STEP_TEXT_CHARS,
   releaseCheckDue,
   toolBlock,
+  UncheckedFiles,
   type AnswerReleaseBlock,
   type ReleaseStep,
 } from './answer-release.ts';
@@ -150,6 +151,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
   private step: ReleaseStep & { toolCalled: boolean } | undefined;
   /** Flue's recovery asked the model to continue the step that just completed. */
   private continuation = false;
+  private readonly files = new UncheckedFiles();
 
   constructor(
     private readonly options: HostReleaseSink & {
@@ -228,10 +230,14 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
         }
         // Text before a tool call is narration: never released.
         if (this.step) this.step = { text: '', toolCalled: true, nextCheckAt: 0 };
+        this.files.called(chunk.toolCallId, chunk.toolName);
         const block = toolBlock(chunk.toolName);
         if (block) this.stop(block);
         return;
       }
+      case 'tool-output':
+        this.files.returned(chunk.toolCallId, chunk.output);
+        return;
       case 'data-part': {
         if (chunk.messageId !== this.targetMessageId) return;
         const block = dataPartBlock(chunk.name, chunk.data);
@@ -306,6 +312,7 @@ export class HostReleaseRelay implements SlackProgressiveReadRelay {
     step.text += delta;
     if (!releaseCheckDue(step, delta, this.options.holdChars)) return;
     if (answerReleasePoint(step.text, this.options.holdChars) === undefined) return;
+    if (this.files.held) return this.stop('file_delivery');
     this.released = true;
     if (this.intent === 'unresolved') {
       this.intent = 'requested';

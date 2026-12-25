@@ -70,6 +70,7 @@ function response(input: { initial?: SlackProgressiveIntent; holdChars?: number 
     relay,
     effects,
     reports,
+    emitted: emit,
     /** Every appended chunk joined: what reached the sink. */
     sent: () => appended.map((chunk) => chunk.delta).join(''),
     first: () => appended[0]?.delta ?? '',
@@ -81,10 +82,11 @@ function response(input: { initial?: SlackProgressiveIntent; holdChars?: number 
       for (const delta of tokens) emit({ type: 'message-delta', messageId: MESSAGE, kind: 'text', delta });
       return steps;
     },
-    tool(toolName: string) {
+    tool(toolName: string, output: unknown = 'done') {
       calls += 1;
       emit({ type: 'tool-input', messageId: MESSAGE, toolCallId: `call_${calls}`, toolName, input: {} });
-      emit({ type: 'tool-output', toolCallId: `call_${calls}`, output: 'done' });
+      emit(output instanceof Error ? { type: 'tool-output-error', toolCallId: `call_${calls}`, errorText: output.message }
+        : { type: 'tool-output', toolCallId: `call_${calls}`, output });
       return steps;
     },
     data(name: string, data: unknown = {}) {
@@ -240,6 +242,51 @@ test('each blocking condition before a release keeps the response terminal', asy
     assert.deepEqual(run.effects, [`intent:denied:${denial}`], `${block}: denied, nothing appended`);
     assert.deepEqual(run.reports, [{ outcome: 'blocked', block }], block);
   }
+});
+
+const CLEAN = { checked: true, files: [], needsCorrection: [], retained: [], discarded: [] };
+
+test('a clean confirmation of sandbox files lets the answer release, as an object or as text', async () => {
+  for (const tool of ['bash', 'write', 'edit']) for (const output of [CLEAN, JSON.stringify(CLEAN)]) {
+    const run = response().step().text(['Working.']).tool(tool).complete()
+      .step().tool('complete_file_delivery', output).complete().step().text(prose(900)).complete();
+    await run.close();
+    assert.deepEqual(run.reports, [{ outcome: 'released' }], tool);
+  }
+});
+
+// Defect caught: a confirmation that was called, but did not settle the files, showing an answer the check then deletes.
+test('sandbox files stay held unless their confirmation returned clean', async () => {
+  const file = { attached: true, filename: 'report.csv', byteLength: 1 };
+  for (const [name, output] of Object.entries({
+    failed: new Error('A file cannot be both selected and excluded.'),
+    overlapping: { ...CLEAN, checked: false },
+    correction: { ...CLEAN, checked: false, needsCorrection: [{ path: '/a', filename: 'a', detail: 'source_unavailable' }] },
+    refused: { ...CLEAN, files: [{ attached: false, reason: 'too-large', maxBytes: 1 }] },
+    delivered: { ...CLEAN, files: [file], retained: ['report.csv'] },
+    earlier: { ...CLEAN, retained: ['report.csv'] },
+    unreadable: 'done',
+  })) {
+    const run = response().step().tool('bash').complete().step().tool('complete_file_delivery', output).complete()
+      .step().text(prose(900)).complete();
+    await run.close();
+    assert.deepEqual(run.reports, [{ outcome: 'blocked', block: 'file_delivery' }], name);
+  }
+  const again = response().step().tool('bash').complete().step().tool('complete_file_delivery', CLEAN).complete()
+    .step().tool('bash').complete().step().text(prose(900)).complete();
+  await again.close();
+  assert.deepEqual(again.reports, [{ outcome: 'blocked', block: 'file_delivery' }], 'more work');
+});
+
+test('a write called beside its confirmation is not lifted by it', async () => {
+  const run = response().step();
+  run.emitted({ type: 'tool-input', messageId: MESSAGE, toolCallId: 'confirm', toolName: 'complete_file_delivery', input: {} });
+  run.emitted({ type: 'tool-input', messageId: MESSAGE, toolCallId: 'work', toolName: 'bash', input: {} });
+  run.emitted({ type: 'tool-output', toolCallId: 'confirm', output: CLEAN });
+  run.emitted({ type: 'tool-output', toolCallId: 'work', output: 'done' });
+  run.complete().step().text(prose(900)).complete();
+  await run.close();
+  assert.deepEqual(run.reports, [{ outcome: 'blocked', block: 'file_delivery' }]);
 });
 
 test('data parts after which the answer is delivered as written pass, before and after a release', async () => {

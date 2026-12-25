@@ -33,7 +33,8 @@ import { readProgress, engineLinkRequest, MAX_ENGINE_IMAGE_BYTES, MAX_ENGINE_RES
 /**
  * The Agent object's side of a native engine's link. Each turn has one
  * engine object. A hosted turn can retry a refused first claim on that
- * object without opening another launch or replaying a model request.
+ * object without opening another launch or replaying a model request. Its
+ * one replacement launch is for the file check of its own first answer.
  */
 
 /** How long the host waits for durable revocation. The companion alarm retries unfinished cleanup. */
