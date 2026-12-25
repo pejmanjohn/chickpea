@@ -1934,7 +1934,7 @@ function canonicalSafeConfig(input: SafeEffectiveConfigInput): string {
     throw workError('work_config_invalid', 'Safe configuration schema version is invalid.');
   }
   assertSafeRef(input.profileId, 'Profile ID');
-  assertSafeModel(input.configuredModel);
+  if (input.configuredModel !== null) assertSafeModel(input.configuredModel);
   assertDigest(input.snapshotDigest, 'Snapshot digest');
   assertDigest(input.capabilityDigest, 'Capability digest');
   if (!['disabled', 'public', 'private', 'mixed'].includes(input.memoryMode)) {
@@ -1948,7 +1948,9 @@ function canonicalSafeConfig(input: SafeEffectiveConfigInput): string {
     'Capability ceilings',
   );
   const normalizedCeilings = {
-    maxModelAttempts: boundedInteger(ceilings.maxModelAttempts, 1, 20, 'maxModelAttempts'),
+    maxModelAttempts: input.configuredModel === null
+      ? boundedInteger(ceilings.maxModelAttempts, 0, 0, 'maxModelAttempts')
+      : boundedInteger(ceilings.maxModelAttempts, 1, 20, 'maxModelAttempts'),
     maxToolCalls: boundedInteger(ceilings.maxToolCalls, 0, 1_000, 'maxToolCalls'),
     maxActionAttempts: boundedInteger(ceilings.maxActionAttempts, 0, 100, 'maxActionAttempts'),
     timeoutMs: boundedInteger(ceilings.timeoutMs, 1_000, 15 * 60_000, 'timeoutMs'),

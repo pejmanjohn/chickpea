@@ -30,7 +30,7 @@ export function safeConfigForAssignment(
   const repositoryIds = agent.repositories
     .filter((repository) => repository.enabled)
     .map((repository) => repository.id);
-  const configuredModel = assignment.model ?? resolveAgentModel(agent);
+  const configuredModel = assignment.model ?? (assignment.modelProblem ? null : resolveAgentModel(agent));
   const snapshotDigest = isSnapshot(assignment)
     ? assignment.snapshotHash
     : digest({
@@ -53,7 +53,7 @@ export function safeConfigForAssignment(
     repositoryIds,
     memoryMode: sourceVisibility,
     ceilings: {
-      maxModelAttempts: 20,
+      maxModelAttempts: configuredModel === null ? 0 : 20,
       maxToolCalls: 1_000,
       // U1 could not prove a universal side-effect interception/attempt bound.
       // Shadow admission therefore records the release-safe action ceiling.

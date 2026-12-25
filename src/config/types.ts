@@ -1299,6 +1299,8 @@ export interface ResolvedAssignment {
   modelCredential?: ModelCredentialAttribution;
   modelRoute?: import('./model-routing.ts').FrozenModelRoute;
   modelUnavailable?: true;
+  /** Closed cause of a model policy refusal, absent on older turns. */
+  modelProblem?: typeof import('../observability/run-failure.ts').modelProblems[number];
 }
 
 /** How Slack writes a live mention of an Agent: its user group, or its own app's bot user. */

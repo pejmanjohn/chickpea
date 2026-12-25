@@ -5986,6 +5986,13 @@
         "model": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelProblem?": {
+          "union": [
+            "\"model_connection_missing\"",
+            "\"model_connection_unread\"",
+            "\"model_unsupported\""
+          ]
+        },
         "modelRoute?": {
           "object": {
             "connection?": {
@@ -6081,6 +6088,13 @@
         "model": "string",
         "modelAttribution": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelProblem?": {
+          "union": [
+            "\"model_connection_missing\"",
+            "\"model_connection_unread\"",
+            "\"model_unsupported\""
+          ]
+        },
         "modelRoute?": {
           "object": {
             "connection?": {
@@ -18353,6 +18367,13 @@
         "model?": "string",
         "modelAttribution?": "#AgentModelAttribution",
         "modelCredential?": "#ModelCredentialAttribution",
+        "modelProblem?": {
+          "union": [
+            "\"model_connection_missing\"",
+            "\"model_connection_unread\"",
+            "\"model_unsupported\""
+          ]
+        },
         "modelRoute?": {
           "object": {
             "connection?": {
@@ -22076,7 +22097,12 @@
             "timeoutMs": "number"
           }
         },
-        "configuredModel": "string",
+        "configuredModel": {
+          "union": [
+            "null",
+            "string"
+          ]
+        },
         "connectionIds": {
           "array": "string"
         },

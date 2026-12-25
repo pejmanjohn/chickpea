@@ -137,16 +137,12 @@ export async function commitTurnAdmission(input: {
     if (speaker.kind !== 'own_bot' || execution?.botUserId === speaker.botUserId) return slackClient;
     return ownBotClient(platformEnv, turn.workspaceId, assignment.agent.id, speaker);
   };
-  // Canonical Work admission stores a concrete configured model. A missing
-  // model is an operator configuration error, but it must still follow the
-  // established legacy turn path so Slack receives one sanitized failure
-  // instead of an intake exception and silence.
-  let modelReadyForCanonicalAdmission = true;
-  modelReadyForCanonicalAdmission = Boolean(turn.managementApprovalProposalId) ||
-    Boolean(assignment.model && assignment.modelAttribution);
-
-  // A web conversation admits through its own store method, which the legacy claim path never reaches.
+  // Slack can post model repair through the legacy lane. A web send needs
+  // canonical admission to store the message and queue its reply together.
   const webTurn = isWebConversationId(turn.channelId);
+  const modelReadyForCanonicalAdmission = Boolean(turn.managementApprovalProposalId) ||
+    Boolean(assignment.model && assignment.modelAttribution) ||
+    Boolean(webTurn && input.admission.web?.send && assignment.modelProblem);
   const recordHumanMessage = typedByPerson || (ui !== undefined && !webTurn);
   if (webTurn && !(admissionTruth.eligible && modelReadyForCanonicalAdmission)) return NOT_ADMITTED;
   // A click resolves its surface inside canonical admission, atomically with
