@@ -38,7 +38,7 @@
     "localSourcePins": [
       {
         "path": "src/auth/better-auth.ts",
-        "sha256": "b8020bc764e7803785ae4b162ceab2a19276a17a02d873c4959aadcb8c7849fe"
+        "sha256": "e79f34ef64ce14fdf6768110a6fa7e66df3654fc5ddf845eb6bebdf060f077ee"
       },
       {
         "path": "src/auth/better-auth-routes.ts",

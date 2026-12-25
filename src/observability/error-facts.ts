@@ -228,8 +228,11 @@ SQLITE_CONSTRAINT SQLITE_FULL SQLITE_IOERR SQLITE_CORRUPT SQLITE_READONLY SQLITE
 SQLITE_CANTOPEN SQLITE_MISMATCH SQLITE_RANGE SQLITE_ABORT SQLITE_INTERRUPT SQLITE_MISUSE SQLITE_NOTADB
 SQLITE_CONSTRAINT_UNIQUE SQLITE_CONSTRAINT_FOREIGNKEY SQLITE_CONSTRAINT_PRIMARYKEY SQLITE_CONSTRAINT_NOTNULL`.split(/\s+/));
 
+// PostgreSQL: a two-character error class, then three more.
+const SQLSTATE = /^(?:0[0-9A-Z]|[2-5][0-9A-F]|72|F0|HV|P0|XX)[0-9A-Z]{3}$/;
+
 function safeCode(code: unknown, core?: string): code is string {
-  return typeof code === 'string' && (SYSTEM_CODES.has(code) || (!!core && /^[a-zA-Z][a-zA-Z0-9_]{0,95}$/.test(code)));
+  return typeof code === 'string' && (SYSTEM_CODES.has(code) || SQLSTATE.test(code) || (!!core && /^[a-zA-Z][a-zA-Z0-9_]{0,95}$/.test(code)));
 }
 
 const FIXED_CODES = new Map([
