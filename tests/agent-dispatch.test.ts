@@ -84,6 +84,11 @@ test('agent prompt failure classification distinguishes provider and unknown err
 
 test('Slack failure copy uses only the public-safe failure category', () => {
   assert.equal(agentFailureText(new AgentPromptFailure('provider', 500)), PROVIDER_FAILURE_TEXT);
+  const context = new AgentPromptFailure('provider');
+  context.diagnostic = { stage: 'model', cause: 'context_too_long' };
+  context.toolCallCount = 0;
+  assert.equal(agentFailureText(context),
+    'This conversation is too long for the selected model. Start a new conversation, or ask for less at once.');
   assert.equal(
     agentFailureText(new AgentPromptFailure('openai-subscription-reconnect', 500)),
     OPENAI_SUBSCRIPTION_RECONNECT_TEXT,

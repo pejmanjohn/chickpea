@@ -243,8 +243,12 @@ const engineStep: StreamFunction = (model, context, options) => {
   const signal = options?.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
   let report: EngineReport | undefined;
   return slackHarnessStream(model, signal, async (append, record, unspent) => {
+    let contextExceeded = false;
     try {
       return await turn.harness.step(context.messages, signal, append);
+    } catch (error) {
+      contextExceeded = stepCause(error) === 'codex_context';
+      throw error;
     } finally {
       if (turn.stopped?.()) {
         noteStoppedPrompt();
@@ -268,9 +272,10 @@ const engineStep: StreamFunction = (model, context, options) => {
         if (report.refusal?.kind === 'renew') throw new EngineStepError('engine_credential_renewal');
         if (report.refusal?.kind === 'rejected') throw new EngineStepError('engine_credential_rejected');
         if (report.refusal?.kind === 'plan_limit') throw new SubscriptionPlanLimit();
-        throw new EngineStepError('engine_usage_unknown');
-      }
-      if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
+        // A refused request has no usage. Preserve a specific context
+        // failure from the driver without recording an invented count.
+        if (!contextExceeded) throw new EngineStepError('engine_usage_unknown');
+      } else if (report) record({ responseId: report.responseId, usage: reportedUsage(report) });
     }
   }, (error, fixed) => logStepFailure(turn, error, report, fixed));
 };

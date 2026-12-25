@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { codexMethods, knownMethod } from './codex-methods.ts';
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
-import { CODEX_BINARY } from './engine-spec.ts';
+import { CODEX_BINARY, codexCompactionLimit } from './engine-spec.ts';
 import { DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import type { ExitStage } from './engine-timing.ts';
@@ -473,6 +473,11 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       }
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = object(p.item, 'item');
+      // 0.179.0 starts this item before requesting compaction. Stop here:
+      // the only authorized continuation is another ordinary model request.
+      if (method === 'item/started' && item.type === 'contextCompaction') {
+        return protocolFailure('window', 'codex_context', method);
+      }
       if (item.type === 'dynamicToolCall') {
         check(item.namespace == null && reads.some(r => r.name === item.tool), 'dynamic');
       } else if (item.type === 'agentMessage') {
@@ -540,10 +545,11 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       model = /^openai\/([a-zA-Z0-9._-]+)$/.exec(input.model)?.[1];
       check(model, 'model');
       reads = input.reads;
+      const dynamicTools = catalog(reads);
       await request('thread/start', {
         ...(input.rejectedTool ? { experimentalRawEvents: true } : {}),
         model, cwd, ephemeral: true, baseInstructions: input.instructions, developerInstructions: '',
-        approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools: catalog(reads),
+        approvalPolicy: 'never', sandbox: 'read-only', environments: [], isolatedDynamicTools: true, dynamicTools,
       });
       let message = input.message;
       const items: object[] = [];
@@ -565,7 +571,18 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       if (input.history || items.length) {
         // Reserve the restored IDs first. Neither set can be reused by a live call.
         const earlier = input.history ? (await import('./codex-history.ts')).codexHistory(input.history, calls) : [];
-        await request('thread/inject_items', { threadId, items: earlier.concat(items) });
+        const injected = earlier.concat(items);
+        // A relaunch can replay up to 2 MiB of this turn even after all older
+        // exchanges have been dropped. 0.179.0 estimates injected items at
+        // four bytes/token, rounding up per item, and compacts at >= 90%.
+        // Count JSON framing too, including the Lite catalog and instructions.
+        const size = Buffer.byteLength(JSON.stringify([input.instructions, dynamicTools, injected])) +
+          16_384 + reads.length * 128;
+        if (size >= codexCompactionLimit(input.model) * 4) {
+          record('window', 'codex_context');
+          throw new Error('Codex context limit exceeded.');
+        }
+        await request('thread/inject_items', { threadId, items: injected });
         await verify();
       }
       stage = 'during_request';

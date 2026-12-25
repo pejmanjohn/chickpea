@@ -75,6 +75,8 @@ export interface OutboundPolicy {
     fields: RefusalClass; rejected?: boolean; renew?: boolean; exhausted: boolean;
   }>;
   retryAfter?(headers: Headers): string | null;
+  /** A fixed error body the CLI acts on, for a refusal it must tell apart. Never upstream's own words or identifiers. */
+  refusalBody?(status: number, fields: RefusalClass): string | undefined;
   responseHeaders(headers: Headers): Headers;
   pipeOptions?(request: Request): StreamPipeOptions;
   scan(report: (value: UsageReport) => Promise<void>, byte: () => void, text: () => void, tools?: ReadonlySet<string>): TransformStream<Uint8Array, Uint8Array>;

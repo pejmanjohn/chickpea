@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { fauxAssistantMessage, fauxToolCall, type Message } from '@earendil-works/pi-ai';
+import { activeHistory } from '../src/agents/engine-history.ts';
 import { SlackHarnessTurn } from '../src/agents/slack-harness.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { LinkRequest } from '../src/sandbox/native/practice-worker.ts';
@@ -23,13 +24,15 @@ function pair(name: string, output: string, args = {}) {
   return [fauxAssistantMessage(fauxToolCall(name, args, { id: 'same' }), { stopReason: 'toolUse' }), result(name, output)];
 }
 
-async function launch(prior: Message[], harness = 'codex', reads = false) {
+async function launch(prior: Message[], harness = 'codex', reads = false, hostedChat = false) {
+  const model = harness === 'codex' ? 'openai/gpt-6-astra' : 'fixture';
   const sent: LinkRequest['command'][] = [];
   const turn = new SlackHarnessTurn({
-    turnJobId: 'now', tools: 'mounted', history: true,
+    turnJobId: 'now', tools: 'mounted', history: true, hostedChat,
+    ...(hostedChat && { compaction: { harness, model } }),
     authorize: async () => true,
     open: () => ({
-      job: { hostId: 'test', instanceId: 'thread', submissionId: randomUUID(), generation: 1, model: 'fixture',
+      job: { hostId: 'test', instanceId: 'thread', submissionId: randomUUID(), generation: 1, model,
         fundingId: 'offline', harness, expiresAt: Date.now() + 30_000 },
       firstPermit: true,
       async exchange({ job, command }) {
@@ -118,4 +121,58 @@ test('a real memory block removed between turns invalidates earlier copies but k
   assert.match(JSON.stringify(history), /fresh result/);
   assert.doesNotMatch(JSON.stringify(history), /EXPIRED_VALUE/);
   assert.equal(history.omitted, 1);
+});
+
+test('Codex preserves the previous tail for English chat and tool results on both window defaults', () => {
+  const line = 'The quarterly report shows that revenue grew by twelve percent while costs stayed flat across the region. ';
+  const fill = (size: number) => line.repeat(Math.ceil(size / line.length));
+  const turn = {
+    instructions: fill(8_000), message: String(current.content), exactReadHistory: true as const,
+    reads: Array.from({ length: 10 }, (_, i) => ({
+      name: 'tool_' + i, description: fill(500), inputSchema: { type: 'object', properties: {
+        a: { type: 'string', description: fill(200) }, b: { type: 'number' },
+      } },
+    })),
+  };
+  const chat = Array.from({ length: 150 }, (_, i) => [request(fill(300), 't' + i), fauxAssistantMessage(fill(2000))]).flat();
+  const docs = Array.from({ length: 40 }, (_, i) => [
+    request('Summarize doc ' + i, 't' + i), ...pair('read_doc', fill(12_000)), fauxAssistantMessage(fill(1200)),
+  ]).flat();
+  // Counts from the original fit, including a 22-exchange transcript of about 300 KB.
+  for (const [model, chatKept, docsKept, shortKept] of [
+    ['openai/gpt-6-astra', 105, 21, 21], ['openai/gpt-6.3-astra', 136, 28, 22],
+  ] as const) {
+    const kept = (prior: Message[]) => activeHistory([...prior, current], prior.length)
+      .fit({ harness: 'codex', model }, turn)!.items.filter(item => item.role === 'user').length;
+    assert.equal(kept(chat), chatKept);
+    assert.equal(kept(docs), docsKept);
+    assert.equal(kept(docs.slice(0, 22 * 4)), shortKept);
+  }
+});
+
+test('Codex keeps 260 KB of CJK or code and leaves headroom after dense results', async t => {
+  for (const pattern of ['文', 'x[i]++;']) {
+    const text = pattern.repeat(Math.floor(260_000 / Buffer.byteLength(pattern)));
+    const history = await launch([request('old', 'old'), ...pair('code', text)]);
+    assert.equal(history.omitted, 0);
+  }
+  const digits = [request('numbers', 'old'), ...pair('read', '1 2 '.repeat(65_000))];
+  for (const [model, omitted] of [['openai/gpt-6.3-astra', 1], ['openai/gpt-6.1-sol', 0]] as const) {
+    const fitted = activeHistory([...digits, current], digits.length).fit({ harness: 'codex', model },
+      { instructions: 'Test', message: String(current.content), reads: [], exactReadHistory: true });
+    assert.equal(fitted?.omitted, omitted);
+  }
+  const logs = t.mock.method(console, 'info', () => {});
+  // 230k tokens fits below 244,800 but leaves little room for a tool reply.
+  const prior = [request('old', 'old'), ...pair('code', '1+2='.repeat(57_500)),
+    request('recent', 'recent'), ...pair('lookup', 'In transit.')];
+  for (const hosted of [false, true]) {
+    const fitted = await launch(prior, 'codex', false, hosted);
+    assert.equal(fitted.omitted, 1);
+    assert.equal(fitted.items.length, 2);
+    assert.match(JSON.stringify(fitted), /In transit/);
+  }
+  assert.deepEqual(logs.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'chickpea.native_engine.history_trimmed')
+    .map(({ turnRef, ...line }) => [typeof turnRef, line]),
+    [['string', { event: 'chickpea.native_engine.history_trimmed', omitted: 1, retainedItems: 2 }]]);
 });

@@ -38,7 +38,7 @@ export const knownEvent = words(`run.failed run.deferred run.correlation agent.e
     chickpea.native_engine.steering chickpea.native_engine.step_refused chickpea.native_engine.launch_refused chickpea.native_engine.hosted_refusal
     chickpea.native_engine.renewal chickpea.native_engine.summary chickpea.native_engine.submission_shadow
     chickpea.native_engine.early_start chickpea.native_engine.closed chickpea.native_engine.cleanup_unconfirmed
-    chickpea.native_engine.cli_exit chickpea.native_engine.container_exit`);
+    chickpea.native_engine.cli_exit chickpea.native_engine.container_exit chickpea.native_engine.history_trimmed`);
 const fields = {
   event: knownEvent,
   component: words('runtime routines engine_egress'),
@@ -54,7 +54,7 @@ const fields = {
     unresolved_assignment agent_app_unavailable missed_schedule overlap admission_grace_expired`),
   stopReason: value => ENGINE_STOPS.includes(value),
   blocks: value => !!closedEnding({ stopReason: 'none', blocks: value }),
-  modelSteps: bounded(1_000_000), toolCalls: bounded(1_000_000),
+  modelSteps: bounded(1_000_000), toolCalls: bounded(1_000_000), omitted: bounded(1_000_000), retainedItems: bounded(1_000_000),
   site: words(`lookup bind agent model tool refresh live check permit source admission provider engine turn host
     owner_permit`),
   mismatch: words(`missing_shadow unavailable capture_failed instructions tool_roster tool_order tool_schema
