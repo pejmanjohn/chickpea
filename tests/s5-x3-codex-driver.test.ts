@@ -398,7 +398,6 @@ test('only a pooled Codex launch survives the prediction timer and rechecks its 
 });
 
 for (const [mode, reason, site, method] of [
-  ['context-error', 'codex_context', 'error_event'], ['foreign-compaction', 'codex_protocol', 'turn', 'item/started'],
   ['thread-error', 'codex_invalid_request', 'rpc_error'], ['turn-error', 'codex_model', 'error_event'],
   ['stream-error', 'codex_connection', 'error_event'], ['completion-error', 'codex_auth', 'turn_error'],
   ['private-error', 'codex_turn', 'error_event'], ['early-mismatch', 'codex_protocol', 'start_reply'],

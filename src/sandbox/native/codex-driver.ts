@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 
 import { codexMethods, knownMethod } from './codex-methods.ts';
 import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
-import { CODEX_BINARY } from './engine-spec.ts';
+import { CODEX_BINARY, codexCompactionLimit } from './engine-spec.ts';
 import { DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
 import type { ExitStage } from './engine-timing.ts';
@@ -576,10 +576,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         // exchanges have been dropped. 0.179.0 estimates injected items at
         // four bytes/token, rounding up per item, and compacts at >= 90%.
         // Count JSON framing too, including the Lite catalog and instructions.
-        const window = /^gpt-6\.(?:1-(?:sol|terra)|2-sol)$/.test(model) ? 500_000 : 272_000;
         const size = Buffer.byteLength(JSON.stringify([input.instructions, dynamicTools, injected])) +
           16_384 + reads.length * 128;
-        if (size >= window * 0.9 * 4) {
+        if (size >= codexCompactionLimit(input.model) * 4) {
           record('window', 'codex_context');
           throw new Error('Codex context limit exceeded.');
         }

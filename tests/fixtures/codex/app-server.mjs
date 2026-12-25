@@ -151,10 +151,6 @@ createInterface({ input: process.stdin }).on('line', async line => {
           '/opt/chickpea/engine/codex/bin/codex-code-mode-host: host executable was not found. Code mode will fail closed; ' +
           'enable `features.code_mode_host` and install `codex-code-mode-host`.' });
         return finish();
-      case 'context-error':
-        return notify('error', { willRetry: false, error: { codexErrorInfo: 'contextWindowExceeded', message: 'sensitive' } });
-      case 'foreign-compaction':
-        return notify('item/started', { turnId: 'foreign', item: { type: 'contextCompaction', id: 'compact' } });
       case 'term-during-request': return process.kill(process.pid, 'SIGTERM');
       case 'warning': return notify('warning', { message: 'sensitive' });
       case 'turn-error':

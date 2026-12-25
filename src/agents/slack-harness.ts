@@ -411,9 +411,11 @@ export class SlackHarnessTurn {
       // cannot make the fixed prompt, uploads or mounted tools smaller.
       if (room < 0 || tokens < 0) {
         this.logSummary(updating ? 'update' : 'history', 'fixed_over');
+      } else if (fitted && fitted.omitted > withdrawn && this.submission.hostedChat) {
+        engineLog('info', { event: 'chickpea.native_engine.history_trimmed', omitted: fitted.omitted - withdrawn, retainedItems: fitted.items.length });
       } else if (fitted && fitted.omitted > withdrawn && this.summaries?.complete) {
         this.logSummary(this.summaries.kind, 'still_over');
-      } else if (fitted && fitted.omitted > withdrawn && !this.summaries && !this.submission.hostedChat) {
+      } else if (fitted && fitted.omitted > withdrawn && !this.summaries) {
         const { prepareSummaries } = await import('./engine-compaction.ts');
         const plan = prepareSummaries(messages, boundary, route, this.submission.settings);
         // Keep the fitted tail and its omission count if recovery cannot
