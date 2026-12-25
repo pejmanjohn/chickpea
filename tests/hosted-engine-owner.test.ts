@@ -2052,6 +2052,7 @@ test('the legacy analysis path still cannot open a hosted side prompt for images
     const { HOSTED_CLAUDE_LIMITS } = await import('../src/agents/slack-thread.ts');
     assert.match(HOSTED_CLAUDE_LIMITS, /practice runs/);
     assert.match(HOSTED_CLAUDE_LIMITS, /API key.*do the rest/);
+    assert.match(HOSTED_CLAUDE_LIMITS, /Running a command.*with your own tools is not one of these/);
     assert.match(HOSTED_CLAUDE_LIMITS, /Read text files with read_slack_file/);
     let calls = 0;
     const result = await createSlackAttachmentAnalysis({
