@@ -1,3 +1,4 @@
+import { NamedError } from '../../../core-error.ts';
 import { isRecord } from '../../../security/content-validation.ts';
 import type { NotionCapabilityId } from '../../catalog/notion.ts';
 import { ManagedAuthorityDeniedError } from '../../managed-errors.ts';
@@ -11,8 +12,7 @@ export type NotionParent = NotionRef | { kind: 'workspace' };
 /** The one refusal, whether a page is outside the Agent's scope or not visible at all. */
 export const NOTION_PAGE_UNAVAILABLE = "That Notion page isn't available to this Agent.";
 
-export class NotionPageUnavailableError extends Error {
-  readonly name = 'NotionPageUnavailableError';
+export class NotionPageUnavailableError extends NamedError {
 
   constructor() {
     super(NOTION_PAGE_UNAVAILABLE);

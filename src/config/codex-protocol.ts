@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { codexAuth, codexClaims } from '../sandbox/native/codex-auth.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
 const deviceTimeout = 10_000;
@@ -7,7 +8,7 @@ const deviceTimeout = 10_000;
 const issuer = 'https://auth.openai.com';
 const client = 'app_EMoamEEZ73f0CkXaXp7hrann';
 export const verificationUri = issuer + '/codex/device';
-export class AuthorizationFailed extends Error {}
+export class AuthorizationFailed extends CoreError {}
 
 function field(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.length > 16384 || /[\x00-\x1f\x7f]/.test(value)) {

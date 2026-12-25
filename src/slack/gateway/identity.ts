@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import type { SettingsStore } from '../../config/settings-store.ts';
 import {
   decryptSlackSecretEnvelope,
@@ -15,10 +16,9 @@ import {
 
 export const GATEWAY_DEPLOYMENT_IDENTITY_SETTING = 'slack.gateway.deploymentIdentity.v1';
 
-export class GatewayDeploymentIdentityUnavailableError extends Error {
+export class GatewayDeploymentIdentityUnavailableError extends NamedError {
   constructor(readonly storedValue: string) {
     super('Gateway deployment identity is unavailable.');
-    this.name = 'GatewayDeploymentIdentityUnavailableError';
   }
 }
 

@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
 
 import { withAgentAppExecution } from './agent-apps/index.ts';
@@ -48,7 +49,7 @@ import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
 import { abortSlackThreadAgent } from './flue-dispatch.ts';
 import { parseMidRunReplyRequest, type MidRunReplyOutcome, type MidRunReplyRequest } from './midrun-reply.ts';
-import { drainSlackPresentationRepairs } from './presentation-repair.ts';
+import { drainSlackPresentationRepairs, slackPresentationRepairFailureCode } from './presentation-repair.ts';
 import {
   SlackPresentationStateError,
   SlackRunPresentationStoreLogic,
@@ -56,7 +57,7 @@ import {
   type SlackPresentationTransitionResult,
   type SlackRunPresentation,
 } from './run-presentations.ts';
-import { repairSlackInteractionProgress, runTurn, sanitizeError, startEarlyJudgment } from './run-turn.ts';
+import { repairSlackInteractionProgress, runTurn, startEarlyJudgment } from './run-turn.ts';
 import { SlackStatusRegistry, type SlackRunFactsView } from './status-registry.ts';
 import {
   quiesceThreadRunnerForRestore,
@@ -694,7 +695,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
         )).client,
         authorizeWebTurn: async (root) => (await import('../web-chat/turn-fence.ts')).authorizeWebRepair(resolveInstallation, root),
         onFailure: (_presentation, error) => {
-          console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
+          console.warn('[chickpea] Slack presentation repair failed:', {
+            ...errorFacts(error), repairCode: slackPresentationRepairFailureCode(error),
+          });
         },
       }).finally(() => {
         local.maintain(100);

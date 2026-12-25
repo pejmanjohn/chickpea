@@ -9,7 +9,7 @@ import type { FlueExecutionInterceptor } from '@flue/runtime';
 import { opaqueTurnRef } from '../observability/runtime-latency.ts';
 import { submissionFields } from '../observability/engine-log.ts';
 import { EngineStepError, engineEnding, knownStepCause, linkCause, stepMarker, withEnding } from '../observability/engine-failure.ts';
-import { knownErrorKind } from '../slack/agent-failure-diagnostics.ts';
+import { errorKind } from '../observability/error-facts.ts';
 import { HistoryOverflow } from './slack-harness.ts';
 import { EngineLinkRefused, SubscriptionBusy } from '../sandbox/native/engine-host.ts';
 import { noteStoppedPrompt } from '../observability/prompt.ts';
@@ -159,9 +159,8 @@ function logStepFailure(turn: EngineTurn | undefined, error: unknown, report?: E
     const turnRef = opaqueTurnRef(turn?.failureJobId?.() ?? observed?.target?.turnJobId);
     const submission = submissionFields(turn?.submissionId ?? observed?.submissionId);
     if (!turnRef && !submission.flueSubmissionRef) return marker;
-    const name = reason === 'other' && error instanceof Error && error.name;
     console.warn({ event: 'chickpea.native_engine.step_failed', turnRef, reason,
-      ...(reason === 'other' && { errorKind: knownErrorKind(name) ? name : 'unknown' }),
+      ...(reason === 'other' && { errorKind: errorKind(error) }),
       ...submission, ...ending });
   } catch { /* Diagnostics cannot change a step's outcome. */ }
   return marker;

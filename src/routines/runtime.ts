@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import { isCredentialKeyringUnavailable } from '../slack/credential-keyring.ts';
 import type { WebClient } from '@slack/web-api';
 
@@ -104,7 +105,7 @@ export function routineAccessMatches(
     storedAccessHash === access.legacyAccessHashForCatalogRevision?.(catalogRevision);
 }
 
-export class RoutineRuntimeError extends Error {
+export class RoutineRuntimeError extends CoreError {
   constructor(
     readonly failureClass: RoutineFailureClass,
     readonly publicError: string,

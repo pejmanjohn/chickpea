@@ -1,3 +1,5 @@
+import { requestError, requestFacts } from '../http/lazy-routes.ts';
+import { errorFacts, errorKind, slackCode } from '../observability/error-facts.ts';
 import {
   agentAppPresenceHooks, agentDmPlacementFacts, agentSlackAppsHost,
 } from '../slack/agent-apps/index.ts';
@@ -2150,7 +2152,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     }
     if (executionContext && typeof executionContext.waitUntil === 'function') {
       executionContext.waitUntil(task().catch((error) => {
-        console.error('[chickpea] Deferred auth audit write failed:', error instanceof Error ? error.message : 'unknown error');
+        console.error('[chickpea] Deferred auth audit write failed:', { step: 'audit_write', ...errorFacts(error) });
       }));
       return Promise.resolve();
     }
@@ -3556,7 +3558,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch (error) {
       console.error(
         '[chickpea] Admin authentication initialization failed:',
-        error instanceof Error ? error.message : 'unknown error',
+        { step: 'auth_service', ...errorFacts(error) },
       );
       return c.json({ error: 'authentication_unavailable' }, 503);
     }
@@ -4448,12 +4450,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (error.code === 'gateway_claim_unknown') return c.redirect('/admin/setup?gateway_status=unknown', 303);
       }
       if (action === 'gateway_begin' || action === 'gateway_resume' || action === 'gateway_refresh') {
-        const detail = error instanceof SlackTransportError
-          ? `${error.operation}:${error.code}`
-          : error instanceof Error
-            ? error.message.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 240)
-            : 'unknown';
-        console.error('[chickpea] shared Slack gateway setup failed:', detail);
+        console.error('[chickpea] shared Slack gateway setup failed:', { action, ...errorFacts(error) });
       }
       if (error instanceof AuthRateLimitError) {
         c.header('Retry-After', String(Math.max(1, Math.ceil((error.retryAt - Date.now()) / 1_000))));
@@ -7172,7 +7169,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   let billingApi: Promise<Hono> | undefined;
   const billingRoutes = async (c: Context) => {
     billingApi ??= import('./billing-api.ts')
-      .then(({ createBillingAdminApi }) => new Hono().route('/admin/api', createBillingAdminApi(billingOptions)))
+      .then(({ createBillingAdminApi }) => new Hono().onError(requestError).route('/admin/api', createBillingAdminApi(billingOptions)))
       .catch((error: unknown) => {
         billingApi = undefined;
         throw error;
@@ -9691,7 +9688,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           ...(options.connectionCheck ? { connectionCheck: options.connectionCheck } : {}),
           discoverMcp,
         }).catch((error: unknown) => {
-          console.error('[chickpea] Admin create saved the connection but not its key:', error instanceof Error ? error.name : 'unknown');
+          console.error('[chickpea] Admin create saved the connection but not its key:', errorKind(error));
           return undefined;
         });
         if (!saved) {
@@ -10580,8 +10577,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
           agentId: c.req.param('id'),
           scheduleId: c.req.param('scheduleId'),
           action: parsed.output.action,
-          code: error.code,
-          message: error.message,
+          code: errorFacts(error).code ?? 'unknown',
         });
         return c.json({ error: error.code }, 400);
       }
@@ -11502,7 +11498,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       ({ clients } = await service.listMcpClients(viewer));
     } catch (error) {
       if (!(error instanceof ManagementError)) {
-        console.warn('[chickpea] Onboarding could not read connected apps', JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
+        console.warn('[chickpea] Onboarding could not read connected apps', JSON.stringify({ error: errorKind(error) }));
       }
       return null;
     }
@@ -11581,7 +11577,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       });
     } catch (error) {
       // Guidance only: the journey's own view never fails on it.
-      console.warn('[chickpea] Onboarding companion unavailable', JSON.stringify({ error: error instanceof Error ? error.name : typeof error }));
+      console.warn('[chickpea] Onboarding companion unavailable', JSON.stringify({ error: errorKind(error) }));
       return onboardingCompanion({
         app: input.app ?? null, setup: { version: 1 }, teammate: null, helloThread: null, practiceRuns: [], replied: input.replied,
       });
@@ -12431,10 +12427,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
             // a concurrent installation update will be reflected on reload.
           }
         }
-        const diagnostic = error instanceof Error
-          ? error.message.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 240)
-          : 'unknown';
-        console.error('[chickpea] shared Slack connection test failed:', detail, diagnostic);
+        console.error('[chickpea] shared Slack connection test failed:', slackCode(detail), errorFacts(error));
         return c.json({ error: 'slack_gateway_unreachable', detail }, 502);
       }
     }
@@ -12445,7 +12438,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch (err) {
       console.error(
         '[chickpea] connection auth.test unreachable:',
-        err instanceof Error ? err.message : String(err),
+        errorFacts(err),
       );
       return c.json({ error: 'slack_unreachable' }, 502);
     }
@@ -12488,8 +12481,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch (error) {
       console.error(
         '[chickpea] shared Slack reconnect failed to start:',
-        error instanceof SlackTransportError ? error.code :
-          error instanceof Error ? error.message : String(error),
+        errorFacts(error),
       );
       if ((c.req.header('accept') ?? '').includes('application/json')) {
         return c.json({ error: 'slack_reconnect_start_failed' }, 502);
@@ -12523,8 +12515,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     } catch (error) {
       console.error(
         '[chickpea] shared Slack reconnect could not finish:',
-        error instanceof SlackTransportError ? error.code :
-          error instanceof Error ? error.message : String(error),
+        errorFacts(error),
       );
       return c.redirect('/admin/settings/slack?slack_reconnect=failed', 303);
     }
@@ -13606,7 +13597,7 @@ async function persistRequestOrigin(c: Context, store: SettingsStore): Promise<v
   } catch (err) {
     console.error(
       '[chickpea] failed to persist slack.publicUrl:',
-      err instanceof Error ? err.message : String(err),
+      errorFacts(err),
     );
   }
 }
@@ -13631,7 +13622,7 @@ async function persistPinnedSetupOrigin(
   } catch (err) {
     console.error(
       '[chickpea] failed to persist slack.publicUrl:',
-      err instanceof Error ? err.message : String(err),
+      errorFacts(err),
     );
   }
 }
@@ -14650,7 +14641,7 @@ function managedDisconnectFailure(
 }
 
 function internalError(
-  c: { json(body: { error: string; message?: string }, status: 500 | 503): Response },
+  c: Context,
   err: unknown,
 ): Response {
   // A hosted deployment whose keyring will not load: every saved model key is
@@ -14661,7 +14652,7 @@ function internalError(
       message: 'Model provider keys are temporarily unavailable. Try again shortly.',
     }, 503);
   }
-  console.error('[chickpea] admin API failure:', err instanceof Error ? err.message : String(err));
+  console.error('[chickpea] admin API failure:', { ...requestFacts(c), ...errorFacts(err) });
   return c.json({ error: 'internal_error' }, 500);
 }
 

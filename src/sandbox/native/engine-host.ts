@@ -1,5 +1,6 @@
 import { engineLog, submissionFields } from '../../observability/engine-log.ts';
 import { EngineStepError } from '../../observability/engine-failure.ts';
+import { CoreError } from '../../core-error.ts';
 import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
 import { hostedSourceRefusal } from '../../config/hosted-source-verifier.ts';
 import type { FrozenModelRoute } from '../../config/model-route-record.ts';
@@ -40,7 +41,7 @@ const RELEASE_DEADLINE_MS = 6_000;
 
 export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
 
-export class EngineLinkRefused extends Error {
+export class EngineLinkRefused extends CoreError {
   constructor(readonly reason: EngineLinkRefusal, readonly monthlyHours?: number) {
     super('The engine link refused a command.');
     this.name = 'EngineLinkRefused';

@@ -11,6 +11,7 @@
  * input, so the breakpoint covers them before the constant block, as it
  * covers a top-level tool list.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import type { Api, Model, OpenAIResponsesCompat } from '@earendil-works/pi-ai';
 
 import { isRecord } from '../security/content-validation.ts';
@@ -137,7 +138,7 @@ export async function shareOpenAIPromptCache(
     console.warn('[chickpea] OpenAI prompt cache plan failed; the request goes out as built', {
       model: request.model.id,
       requestId: request.requestId,
-      error: error instanceof Error ? error.name : typeof error,
+      error: errorKind(error),
     });
     return { payload, sharedPrefix: null };
   }

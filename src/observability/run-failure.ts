@@ -2,7 +2,7 @@ import { closedEnding, engineStepCauses, type EngineEnding } from './engine-fail
 import type { OccurrenceRefusal } from '../routines/engine-report.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { RoutineAdmissionAttempt, RoutineFailureClass, RoutineRun } from '../routines/types.ts';
-import { closedProviderFacts, knownErrorKind, knownPlatformReset, settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
+import { closedProviderFacts, knownErrorKind, knownPlatformReset, settlementFailureFacts } from './error-facts.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { opaqueRunRef } from './runtime-latency.ts';
 

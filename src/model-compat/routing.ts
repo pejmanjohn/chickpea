@@ -1,13 +1,13 @@
+import { NamedError } from '../core-error.ts';
 import {
   type CatalogProviderId,
 } from '../model-catalog/types.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 
-class UnsupportedBuiltinModelError extends Error {
+class UnsupportedBuiltinModelError extends NamedError {
   constructor(readonly canonicalModel: string) {
     super(`Model ${canonicalModel} is not supported by this Chickpea release.`);
-    this.name = 'UnsupportedBuiltinModelError';
   }
 }
 

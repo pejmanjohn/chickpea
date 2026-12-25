@@ -1,5 +1,9 @@
 'use agent';
 
+import '../observability/flue-console.ts';
+import { NamedError } from '../core-error.ts';
+import { opaqueId } from '../work/opaque-id.ts';
+import { errorFacts } from '../observability/error-facts.ts';
 import { turnSelections } from './turn-selections.ts';
 import { apiOAuthLifecycleDependencies } from '../connections/api-oauth-lifecycle.ts';
 import { SLACK_MEMORY_UPDATE_DATA_NAME, SlackMemoryUpdateSchema, type SlackMemoryUpdate } from '../slack/memory-update-terminal.ts';
@@ -358,10 +362,9 @@ bootstrapRuntimeProviders();
 
 export { resolveAgentModel } from '../config/model-policy.ts';
 
-export class SealedAgentThreadError extends Error {
+export class SealedAgentThreadError extends NamedError {
   constructor(readonly agentId: string) {
     super('This thread’s Agent is no longer available. Start a new thread with an active Agent.');
-    this.name = 'SealedAgentThreadError';
   }
 }
 
@@ -526,9 +529,9 @@ export async function resolveRepositoryAccess(
               permissions,
             });
             return { grant, connectors: repositoryConnectors(token, [grant], gate, access) };
-          } catch {
+          } catch (error) {
             console.warn(
-              `[chickpea] GitHub repository grant ${grant.fullName} skipped for this turn`,
+              `[chickpea] GitHub repository grant ${opaqueId('repository', grant.fullName)} skipped for this turn`, errorFacts(error),
             );
             return undefined;
           }

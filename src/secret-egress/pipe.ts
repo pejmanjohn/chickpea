@@ -5,6 +5,7 @@
  * ran in the main Worker's guarded fetch. The egress only refuses what isn't
  * an https request.
  */
+import { CoreError } from '../core-error.ts';
 import { secretEgressFailureMessage, type SecretEgressFailure, type SecretEgressInit } from './contract.ts';
 
 /**
@@ -12,7 +13,7 @@ import { secretEgressFailureMessage, type SecretEgressFailure, type SecretEgress
  * with their message, own properties and cause, and the runtime's message can
  * name the URL; Workers Issues would title itself with it too.
  */
-export class SecretEgressFailed extends Error {
+export class SecretEgressFailed extends CoreError {
   constructor(failure: Exclude<SecretEgressFailure, 'unavailable'>) {
     super(secretEgressFailureMessage(failure));
     this.name = 'SecretEgressFailed';

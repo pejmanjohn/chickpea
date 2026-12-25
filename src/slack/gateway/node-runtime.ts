@@ -1,3 +1,4 @@
+import { errorFacts } from '../../observability/error-facts.ts';
 import {
   getNodeGatewayInboxStore,
   getSettingsStore,
@@ -112,7 +113,7 @@ export class NodeGatewayInboxWorker {
     this.#setTimer = options.setTimer ?? setTimeout;
     this.#clearTimer = options.clearTimer ?? clearTimeout;
     this.#onError = options.onError ?? ((error) => {
-      console.error('[chickpea] Slack gateway inbox drain failed:', boundedGatewayError(error));
+      console.error('[chickpea] Slack gateway inbox drain failed:', errorFacts(error));
     });
     this.#retryMs = options.retryMs ?? NODE_GATEWAY_DRAIN_RETRY_MS;
   }
@@ -423,13 +424,6 @@ function reportNodeGatewayError(
   }
   console.error(
     '[chickpea] Slack gateway session failed to start:',
-    boundedGatewayError(error),
+    errorFacts(error),
   );
-}
-
-function boundedGatewayError(error: unknown): string {
-  const name = error instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(error.name)
-    ? error.name
-    : 'Error';
-  return `gateway_runtime_failure:${name}`;
 }

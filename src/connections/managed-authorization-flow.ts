@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import {
   AuthorizationError,
   requireAgentEdit,
@@ -69,8 +70,7 @@ export interface ManagedAuthorizationFlowDependencies {
   telemetrySurface?: 'admin' | 'slack' | 'mcp' | 'other';
 }
 
-export class ManagedConnectionLaneExistsError extends Error {
-  readonly name = 'ManagedConnectionLaneExistsError';
+export class ManagedConnectionLaneExistsError extends NamedError {
 
   constructor(
     readonly ownerKind: 'team' | 'member',
@@ -95,9 +95,7 @@ export function managedOwnerLaneAccount(
     account.policy.toolkit === lane.toolkit);
 }
 
-class ManagedSetupCompletionLostError extends Error {
-  readonly name = 'ManagedSetupCompletionLostError';
-}
+class ManagedSetupCompletionLostError extends NamedError {}
 
 interface StartManagedAuthorizationFlowInput {
   principal: AuthPrincipal;

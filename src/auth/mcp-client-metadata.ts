@@ -1,6 +1,7 @@
 import { createCimdClientDiscovery, validateClientIdUrl, type CimdOptions } from '@better-auth/cimd';
 import { APIError, getSessionFromCtx, isAPIError } from 'better-auth/api';
 
+import { opaqueId } from '../work/opaque-id.ts';
 import { createMcpGuardedFetch, validateMcpUrl } from '../config/mcp-url.ts';
 import { readBoundedRequestBody } from '../security/request-body-limit.ts';
 import type { McpRegistrationThrottle } from './better-auth-backend.ts';
@@ -156,11 +157,13 @@ export function clientMetadataDiscovery(
         unreachable.delete(clientId);
         refused.delete(clientId);
       } catch (error) {
+        const warn = (reason: 'lookup_failed' | 'expired' | 'unreachable' | 'budget_spent') =>
+          console.warn('[chickpea] Client metadata', { reason, clientRef: opaqueId('client', clientId) });
         const failure = readFailure(error);
         if (failure === undefined) {
           unreachable.delete(clientId);
           remember(refused, clientId);
-          ctx.context.logger.warn(`Client metadata lookup failed; nothing stands in until its document answers: ${clientId}`);
+          warn('lookup_failed');
         }
         if (refused.has(clientId)) throw error;
         // The plugin rewrites updatedAt each time the document answers, changed or not.
@@ -179,12 +182,11 @@ export function clientMetadataDiscovery(
         if (lastFetchUnreachable) {
           remember(unreachable, clientId);
           if (sinceAnswered > STORED_CLIENT_STAND_IN_MS) {
-            ctx.context.logger.warn(`Client metadata document unreachable for over a day; refusing the stored client: ${clientId}`);
+            warn('expired');
             throw error;
           }
         }
-        const why = lastFetchUnreachable ? 'unreachable' : 'not fetched, the fetch budget is spent';
-        ctx.context.logger.warn(`Client metadata document ${why}; using the stored client: ${clientId}`);
+        warn(lastFetchUnreachable ? 'unreachable' : 'budget_spent');
         client = existing;
       }
       const refusal = client && registrationRefusal(client);

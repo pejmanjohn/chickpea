@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { canEditAgent, requireAgentChannelPublication } from '../auth/permissions.ts';
 import type { AuthPrincipal } from '../auth/types.ts';
 import type { ConfigStore } from '../config/store.ts';
@@ -60,8 +61,7 @@ export type AddPrivateChannelAgentResult =
       message: string;
     };
 
-export class PrivateChannelSetupError extends Error {
-  readonly name = 'PrivateChannelSetupError';
+export class PrivateChannelSetupError extends NamedError {
 
   constructor(
     readonly code: 'forbidden' | 'unavailable' | 'unverifiable' | 'expired' | 'stale' | 'agent_off',

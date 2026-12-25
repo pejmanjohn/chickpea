@@ -4,6 +4,7 @@
  * run's instance. The alarm, the caller's polls and a cancellation pass all
  * run it; one step per run at a time, and none once the instance is erased.
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { practiceMessage } from '../agents/practice-history.ts';
 import { deriveRuntimePlanInstanceId, parseRuntimePlanV2, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { CHICKPEA_SUBMISSION_DURABILITY } from '../agents/submission-durability.ts';
@@ -591,7 +592,7 @@ function log(event: string, row: Pick<TestRunRow, 'testRunId'>, error?: unknown)
     component: 'test_run',
     event,
     testRunId: row.testRunId,
-    ...(error === undefined ? {} : { errorName: error instanceof Error ? error.name : typeof error }),
+    ...(error === undefined ? {} : { errorName: errorKind(error) }),
   };
   if (error === undefined) console.info(fields);
   else console.warn(fields);

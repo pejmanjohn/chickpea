@@ -1,3 +1,4 @@
+import { errorKind } from '../../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { UnknownAgentError } from '../../config/errors.ts';
@@ -273,7 +274,7 @@ export function agentAppPresenceHooks(
         await (await liveAgentSlackApps(env, host)).followAgent(agent.id);
       } catch (error) {
         // The sweep arms it later.
-        console.warn({ event: 'chickpea.agent_app.follow_not_armed', agentId: agent.id, error: error instanceof Error ? error.name : 'unknown' });
+        console.warn({ event: 'chickpea.agent_app.follow_not_armed', agentId: agent.id, error: errorKind(error) });
       }
     },
     async bringBotIn(agent, channel) {
@@ -561,7 +562,7 @@ export async function armUnfinishedAgentAppMoves(
         followDue = agentAppFollowStep(presence.app, follow(agent, presence.app.app.appId, host, installationId).target, at) !== undefined;
       } catch (error) {
         // One Agent whose definition cannot be worked out never stops the sweep for the rest, or its own pending move.
-        console.warn({ event: 'chickpea.agent_app.follow_not_compared', agentId: agent.id, error: error instanceof Error ? error.name : 'unknown' });
+        console.warn({ event: 'chickpea.agent_app.follow_not_compared', agentId: agent.id, error: errorKind(error) });
       }
     }
     const job = agentAppMoveJob(agent.id, presence, teamId, followDue);

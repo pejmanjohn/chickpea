@@ -1,3 +1,4 @@
+import { errorKind } from '../../observability/error-facts.ts';
 import { md5 } from '@noble/hashes/legacy.js';
 
 import { isRecord } from '../../security/content-validation.ts';
@@ -1897,7 +1898,7 @@ export class ComposioManagedConnectionProvider implements ManagedConnectionProvi
         event: 'chickpea.managed_connection.authorization_start_failed',
         adapterId: 'composio',
         toolkit: connector.toolkit,
-        errorName: safeErrorName(error),
+        errorName: errorKind(error),
         ...(httpStatus ? { httpStatus } : {}),
       }));
       // Preserve the only safe handle to the newly allocated Composio account.
@@ -4030,11 +4031,6 @@ function sessionConfig(
 function boundedSignal(signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(60_000);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-function safeErrorName(error: unknown): string {
-  const name = error instanceof Error ? error.name : '';
-  return /^[A-Za-z][A-Za-z0-9]{0,80}$/.test(name) ? name : 'UnknownError';
 }
 
 function safeHttpStatus(error: unknown): number | undefined {

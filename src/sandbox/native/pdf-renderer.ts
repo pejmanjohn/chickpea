@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { Readable } from 'node:stream';
@@ -6,7 +7,7 @@ import { pagePdf } from './daemon-protocol.ts';
 import { pageJpeg, type PageOutcome, type PageResult, type ProofCheck } from './pdf-page.ts';
 import { MAX_ENGINE_IMAGE_BYTES } from './practice-worker.ts';
 
-export class ProofFailure extends Error {
+export class ProofFailure extends CoreError {
   constructor(readonly check: ProofCheck) { super('Missing renderer isolation.'); }
 }
 

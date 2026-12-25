@@ -1,3 +1,4 @@
+import { errorKind, slackCode } from '../../observability/error-facts.ts';
 import type { ConfigStore } from '../../config/store.ts';
 import {
   AWAITING_OWN_APP,
@@ -852,8 +853,8 @@ export class AgentPresenceReconciler {
       console.warn('[chickpea] Agent presence announcement failed', JSON.stringify({
         transition,
         agentId,
-        error: error instanceof Error ? error.name : 'unknown',
-        ...(error instanceof SlackTransportError ? { code: error.code } : {}),
+        error: errorKind(error),
+        ...(error instanceof SlackTransportError ? { code: slackCode(error.code) } : {}),
       }));
     }
   }

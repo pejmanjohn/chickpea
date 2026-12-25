@@ -3,6 +3,7 @@
  * result. It loads with the browser tools; the matcher itself loads with the
  * first browser session (`redaction.ts`).
  */
+import { NamedError } from '../core-error.ts';
 import { BROWSER_TOO_LARGE_TO_CHECK_MESSAGE } from './messages.ts';
 
 /**
@@ -15,10 +16,9 @@ import { BROWSER_TOO_LARGE_TO_CHECK_MESSAGE } from './messages.ts';
 const WORK_BUDGET = 500_000_000;
 
 /** Text that would take more matching work than its surface allows. It is withheld, never shown unchecked. */
-export class RedactionBudgetError extends Error {
+export class RedactionBudgetError extends NamedError {
   constructor() {
     super(BROWSER_TOO_LARGE_TO_CHECK_MESSAGE);
-    this.name = 'RedactionBudgetError';
   }
 }
 

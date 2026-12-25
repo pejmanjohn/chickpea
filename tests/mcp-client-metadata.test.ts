@@ -5,6 +5,7 @@ import { makeSignature } from 'better-auth/crypto';
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 import { Hono } from 'hono';
 
+import { opaqueId } from '../src/work/opaque-id.ts';
 import { createBetterAuth, type BetterAuthAdmissionOperation } from '../src/auth/better-auth.ts';
 import { createBetterAuthPublicHandler, type BetterAuthPublicHandlerInput } from '../src/auth/better-auth-routes.ts';
 import { NodeBetterAuthBackend } from '../src/auth/better-auth-node.ts';
@@ -1026,6 +1027,7 @@ test('a stored client keeps renewing while its document cannot be reached; a doc
 });
 
 test('a stored client stands in for an unreachable document for a day after its last good fetch, and no longer', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-30T00:00:00.000Z') });
   const served: Record<string, ServedDocument> = { [CLAUDE]: CLAUDE_DOCUMENTS.claude.body };
   const f = await fixture(t, { fetchClientMetadataResource: metadataDocumentServer(served).fetch });
@@ -1045,6 +1047,9 @@ test('a stored client stands in for an unreachable document for a day after its 
   t.mock.timers.tick(2 * 60_000);
   const refused = await renew();
   assert.equal(refused.status, 400, 'a minute past it');
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments).filter(([label]) => label === '[chickpea] Client metadata'),
+    ['unreachable', 'unreachable', 'expired'].map(reason => ['[chickpea] Client metadata', { reason, clientRef: opaqueId('client', CLAUDE) }]));
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /https:/);
   assert.deepEqual(await refused.json(), { error: 'invalid_client', error_description: 'Metadata document fetch returned HTTP 503' });
 
   served[CLAUDE] = CLAUDE_DOCUMENTS.claude.body;
@@ -1074,6 +1079,7 @@ const uncachedStrangers = () => Object.fromEntries(UNCACHED_STRANGERS.map((url) 
 const BUSY = { error: 'temporarily_unavailable', error_description: 'global metadata fetch rate limit exceeded' };
 
 test('while strangers keep the fetch budget spent, a consented client stands in for an hour after its document last answered', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-30T00:00:00.000Z') });
   const host = metadataDocumentServer({ [CLAUDE]: CLAUDE_DOCUMENTS.claude.body, ...uncachedStrangers() });
   const f = await fixture(t, { fetchClientMetadataResource: host.fetch });
@@ -1094,6 +1100,9 @@ test('while strangers keep the fetch budget spent, a consented client stands in 
   await spendFetchBudget(f, UNCACHED_STRANGERS);
   const late = await renew();
   assert.equal(late.status, 429, 'at 61 minutes it is refused');
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments).filter(([label]) => label === '[chickpea] Client metadata'),
+    ['budget_spent'].map(reason => ['[chickpea] Client metadata', { reason, clientRef: opaqueId('client', CLAUDE) }]));
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /https:/);
   assert.deepEqual(await late.json(), BUSY);
 });
 
@@ -1164,6 +1173,7 @@ test('a client its document last refused never stands in, on a spent budget or a
 });
 
 test('a lookup that fails for a reason Chickpea cannot read lets nothing stand in until a fetch succeeds', async (t) => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-30T00:00:00.000Z') });
   const f = await fixture(t, { fetchClientMetadataResource: claudeHost().fetch });
   let refreshToken = await claudeRefreshToken(f);
@@ -1176,6 +1186,9 @@ test('a lookup that fails for a reason Chickpea cannot read lets nothing stand i
   t.mock.timers.tick(6 * 60_000);
   f.backend.database.exec("CREATE TRIGGER storage_fails BEFORE UPDATE ON oauthClient BEGIN SELECT RAISE(ABORT, 'storage failed'); END;");
   assert.notEqual((await renew()).status, 200, 'storing the fetched document fails');
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments).filter(([label]) => label === '[chickpea] Client metadata'),
+    ['lookup_failed'].map(reason => ['[chickpea] Client metadata', { reason, clientRef: opaqueId('client', CLAUDE) }]));
+  assert.doesNotMatch(JSON.stringify(warnings.mock.calls.map(call => call.arguments)), /https:/);
   f.backend.database.exec('DROP TRIGGER storage_fails');
   t.mock.timers.tick(100);
   const paused = await renew();

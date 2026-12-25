@@ -1,3 +1,4 @@
+import { NamedError } from '../../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import { MCP_WORKSPACE_SCOPE } from '../../auth/mcp-oauth.ts';
@@ -141,8 +142,7 @@ export type McpToolError = {
 };
 
 /** A refusal a 5.0 tool raises itself, already in the 5.0 shape. */
-export class McpToolFailure extends Error {
-  readonly name = 'McpToolFailure';
+export class McpToolFailure extends NamedError {
 
   constructor(readonly error: McpToolError) {
     super(error.message);

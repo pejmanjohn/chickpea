@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import {
   isTransientSlackApiError,
   slackBotIdentityInfo,
@@ -28,7 +29,7 @@ type SlackInstallationVerificationErrorCode =
   | 'app_identity_missing'
   | 'app_profile_unavailable';
 
-export class SlackInstallationVerificationError extends Error {
+export class SlackInstallationVerificationError extends NamedError {
   constructor(
     readonly code: SlackInstallationVerificationErrorCode,
     message: string,
@@ -37,7 +38,6 @@ export class SlackInstallationVerificationError extends Error {
     readonly consoleUrl?: string,
   ) {
     super(message);
-    this.name = 'SlackInstallationVerificationError';
   }
 }
 

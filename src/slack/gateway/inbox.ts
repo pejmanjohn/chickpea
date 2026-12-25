@@ -1,3 +1,5 @@
+import { NamedError } from '../../core-error.ts';
+import { errorFacts } from '../../observability/error-facts.ts';
 import { addColumnIfMissing } from '../../state/schema-links.ts';
 import { schemaInstallRequired, type StateDb } from '../../state/state-db.ts';
 import type { GatewayInboundDelivery } from './protocol.ts';
@@ -68,15 +70,13 @@ export function recordGatewayDeliveryDeadLetter(
   attempts: number,
   error: unknown,
 ): void {
-  const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: string }).code
-    : error instanceof Error ? error.name : 'unknown';
+  const facts = errorFacts(error);
   console.error('[chickpea] gateway_delivery_dead_lettered', JSON.stringify({
     kind: delivery.kind,
     attempts,
     reason: gatewayDeliveryFailureReason(error),
     retryable: isRetryableDependencyFailure(error),
-    code: /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : 'other',
+    code: facts.slackErrorCode ?? facts.code ?? facts.kind,
   }));
 }
 
@@ -129,13 +129,9 @@ interface GatewayInboxRow {
   accepted_at?: number;
 }
 
-export class GatewayInboxCapacityError extends Error {
-  override readonly name = 'GatewayInboxCapacityError';
-}
+export class GatewayInboxCapacityError extends NamedError {}
 
-export class GatewayInboxConflictError extends Error {
-  override readonly name = 'GatewayInboxConflictError';
-}
+export class GatewayInboxConflictError extends NamedError {}
 
 /**
  * Deployment-owned durable admission for shared-gateway deliveries.

@@ -4,6 +4,8 @@
  * keyring. Never the identity store: a bad envelope here fails one Agent, and
  * never the tenant's recovery gate.
  */
+import { NamedError } from '../../core-error.ts';
+import { errorKind, slackCode } from '../../observability/error-facts.ts';
 import type { EncryptedCredentialStore } from '../../config/settings-store.ts';
 import { sha256Hex } from '../../security/digest.ts';
 import {
@@ -41,16 +43,14 @@ export const TOKEN_REFUSALS: ReadonlySet<string> = new Set(['invalid_auth', 'not
 const REFRESH_TOKEN = /^xoxe-1-[A-Za-z0-9._-]{8,}$/;
 
 /** The workspace has no usable configuration token; the Owner pastes again. */
-export class ConfigTokenNeeded extends Error {
-  readonly name = 'ConfigTokenNeeded';
+export class ConfigTokenNeeded extends NamedError {
   constructor(readonly teamId: string) {
     super('A Slack app configuration token is needed.');
   }
 }
 
 /** This app's envelope cannot be opened; only this Agent is affected. */
-export class AgentAppSecretsUnreadable extends Error {
-  readonly name = 'AgentAppSecretsUnreadable';
+export class AgentAppSecretsUnreadable extends NamedError {
   constructor(readonly appId: string) {
     super(`The secrets of Slack app ${appId} cannot be read.`);
   }
@@ -63,8 +63,7 @@ export function unreadableAsNone(error: unknown): undefined {
 }
 
 /** A compare-and-set on the realm lost to another writer. */
-export class LostRevision extends Error {
-  readonly name = 'LostRevision';
+export class LostRevision extends NamedError {
   constructor(readonly key: string) {
     super(`Another writer changed ${key} first.`);
   }
@@ -447,7 +446,7 @@ function logRetireFailed(step: 'rotate' | 'revoke', error: unknown): void {
     console.warn({
       event: 'chickpea.agent_app.token_retire_failed',
       step,
-      error: error instanceof SlackUnavailable ? error.reason : error instanceof Error ? error.name : 'unknown',
+      error: error instanceof SlackUnavailable ? slackCode(error.reason) : errorKind(error),
     });
   }
 }

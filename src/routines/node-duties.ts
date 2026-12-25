@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import {
   getBoardStore,
   getConfigStore,
@@ -56,7 +57,7 @@ const nodeEventRuns = new Set<Promise<void>>();
 function startNodeEventRuns(run: () => Promise<void>): void {
   const loop = run()
     .catch((error: unknown) => {
-      console.warn(`[chickpea] Event runs failed (${error instanceof Error ? error.name : 'Error'}).`);
+      console.warn(`[chickpea] Event runs failed (${errorKind(error)}).`);
     })
     .finally(() => { nodeEventRuns.delete(loop); });
   nodeEventRuns.add(loop);

@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from '../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
 
@@ -35,7 +36,6 @@ import {
   getClient,
   repairSlackInteractionProgress,
   runTurn,
-  sanitizeError,
   type SlackStopEnding,
 } from './run-turn.ts';
 import {
@@ -94,6 +94,7 @@ import {
   abandonTerminalSlackPresentationBestEffort,
   postRecoveryNoticeBestEffort,
   drainSlackPresentationRepairs,
+  slackPresentationRepairFailureCode,
 } from './presentation-repair.ts';
 import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { createPlatformProductTelemetry } from '../telemetry/platform.ts';
@@ -184,7 +185,7 @@ function reportNodeTurnRelayFailure(
   error: unknown,
   options: NodeTurnRelayDrainOptions,
 ): void {
-  console.error('[chickpea] node turn relay drain failed:', sanitizeError(error));
+  console.error('[chickpea] node turn relay drain failed:', errorFacts(error));
   if (!options.state) scheduleNodeTurnRelayRetry(options.env);
 }
 
@@ -824,7 +825,7 @@ function createNodeThreadDrain(
             const handoff = frontDeskHandoff;
             if (outcome === 'succeeded' && !raced && handoff && frontDeskDispatcher) {
               await frontDeskDispatcher(handoff, env).catch((error: unknown) => {
-                console.warn('[chickpea] front desk hand-off dispatch failed:', error instanceof Error ? error.name : 'unknown');
+                console.warn('[chickpea] front desk hand-off dispatch failed:', errorKind(error));
               });
             }
           },
@@ -899,7 +900,7 @@ function createNodeThreadDrain(
         await state.release(`decision:${job.msgKey}`);
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         await discardTurn(job.id);
-        console.error('[chickpea] node turn relay failed:', sanitizeError(error));
+        console.error('[chickpea] node turn relay failed:', errorFacts(error));
         return true;
       }
     };
@@ -1018,7 +1019,7 @@ async function drainNodeBoardOutbox(
     if (((await board.nextOutboxDueAt()) ?? Infinity) > Date.now()) return;
     await (await import('./board-projection.ts')).drainHostBoardOutbox({ store: board, resolveInstallation, env, config });
   } catch (error) {
-    console.warn('[chickpea] Work Board outbox drain failed:', sanitizeError(error));
+    console.warn('[chickpea] Work Board outbox drain failed:', errorFacts(error));
   }
 }
 
@@ -1045,7 +1046,9 @@ async function drainPresentationRepairs(
       return getClient(env);
     },
     onFailure: (_presentation, error) => {
-      console.warn('[chickpea] Slack presentation repair failed:', sanitizeError(error));
+      console.warn('[chickpea] Slack presentation repair failed:', {
+        ...errorFacts(error), repairCode: slackPresentationRepairFailureCode(error),
+      });
     },
   });
 }
@@ -1088,7 +1091,7 @@ async function drainSlackInteractionCleanups(
         await state.recordSlackInteractionProgress(job.id, closedInteractionCleanup(job.progress.slackInteraction));
         continue;
       }
-      console.warn('[chickpea] Slack interaction cleanup retry failed:', sanitizeError(error));
+      console.warn('[chickpea] Slack interaction cleanup retry failed:', errorFacts(error));
     }
   }
 }

@@ -1,3 +1,4 @@
+import { errorFacts, slackCode } from '../observability/error-facts.ts';
 import { webConversationRefusal } from './web-conversation-id.ts';
 
 const SLACK_ACTION_RESPONSE_ORIGINS = new Set([
@@ -46,9 +47,9 @@ export async function replaceSlackActionMessage(
     const refused = answer?.ok === false;
     if (response.ok && !refused) return true;
     console.warn('[chickpea] Slack did not replace the clicked message:', response.status,
-      refused && typeof answer.error === 'string' ? answer.error : '');
+      refused ? slackCode(answer.error) : '');
   } catch (error) {
-    console.warn('[chickpea] Slack did not replace the clicked message:', error instanceof Error ? error.name : 'error');
+    console.warn('[chickpea] Slack did not replace the clicked message:', errorFacts(error));
   }
   return false;
 }

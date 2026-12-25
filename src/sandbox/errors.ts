@@ -1,3 +1,4 @@
+import { registerCoreError } from '../core-error.ts';
 import { FlueError } from '@flue/runtime';
 
 /**
@@ -16,6 +17,7 @@ export class SandboxUnavailableError extends FlueError {
       dev: '',
       cause,
     });
+    registerCoreError(this);
     this.name = 'SandboxUnavailableError';
   }
 }
@@ -55,6 +57,7 @@ export class SandboxConnectionDroppedError extends FlueError {
       dev: '',
       cause,
     });
+    registerCoreError(this);
     this.name = 'SandboxConnectionDroppedError';
   }
 }
@@ -75,6 +78,7 @@ export class SandboxSessionCapError extends FlueError {
       details: hosted ? '' : 'An administrator can review the coding sandbox limit in Settings.',
       dev: '',
     });
+    registerCoreError(this);
     this.name = 'SandboxSessionCapError';
     this.hosted = hosted;
   }

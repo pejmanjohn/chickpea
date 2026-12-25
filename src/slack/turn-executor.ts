@@ -1,3 +1,4 @@
+import { errorFacts, errorKind } from '../observability/error-facts.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -47,7 +48,6 @@ import { createAgentAskCollector, type SlackAgentAskDispatcher } from './agent-a
 import type { SlackFrontDeskHandoffDispatcher, SlackFrontDeskHandoffRequest } from './front-desk.ts';
 import {
   deliverAgentFailureFinal,
-  sanitizeError,
   type runTurn,
   type startEarlyJudgment,
   type RunTurnOptions,
@@ -711,7 +711,7 @@ export async function executeTurnJob(
         if (outcome !== 'stopped' && !raced) await agentAsks.flush(outcome);
         if (outcome === 'succeeded' && !raced && frontDeskHandoff && ports.dispatchFrontDeskHandoff) {
           await ports.dispatchFrontDeskHandoff(frontDeskHandoff).catch((error: unknown) => {
-            console.warn('[chickpea] front desk hand-off dispatch failed:', error instanceof Error ? error.name : 'unknown');
+            console.warn('[chickpea] front desk hand-off dispatch failed:', errorKind(error));
           });
         }
         const scope = installationScopeOf(ports.env);
@@ -830,7 +830,7 @@ export async function executeTurnJob(
     }
     console.error(
       `[chickpea] relay turn attempt ${attempt} failed:`,
-      sanitizeError(err),
+      errorFacts(err),
     );
     if (attempt >= MAX_TURN_ATTEMPTS) {
       // Terminal: best-effort sanitized final so the thread is not left
@@ -855,7 +855,7 @@ export async function executeTurnJob(
           ...(ports.settingsStore ? { settingsStore: ports.settingsStore } : {}),
         },
       ).catch((finalErr) => {
-        console.error('[chickpea] relay terminal final failed:', sanitizeError(finalErr));
+        console.error('[chickpea] relay terminal final failed:', errorFacts(finalErr));
       });
       // The failure final may be posted: settle the row first, so a failed
       // release below can never let a later attempt post a second final.

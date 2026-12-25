@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import type { WebClient } from '@slack/web-api';
@@ -65,13 +66,12 @@ type SlackPresentationRepairStage =
   | 'presentation_reload';
 
 /** Content-free stage marker for durable repair telemetry and diagnosis. */
-class SlackPresentationRepairError extends Error {
+class SlackPresentationRepairError extends NamedError {
   constructor(
     readonly stage: SlackPresentationRepairStage,
     options?: ErrorOptions,
   ) {
     super(`Slack presentation repair failed during ${stage}.`, options);
-    this.name = 'SlackPresentationRepairError';
   }
 }
 

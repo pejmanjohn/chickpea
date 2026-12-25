@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { ChickpeaResponseMetadata } from '../usage/response-metadata.ts';
 import type { CodingWorkerBinding } from './coding-worker-binding.ts';
 import type { NativeCodingWorker } from './coding-worker-route.ts';
@@ -31,7 +32,7 @@ export interface NativeWorkerHost {
   }): Promise<NativeTurn>;
 }
 
-class StoppedBeforeLaunch extends Error {}
+class StoppedBeforeLaunch extends CoreError {}
 type JobOutcome = NativeOutcome | { state: 'not_dispatched' };
 
 interface Job {

@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { answerReleaseSetting } from './answer-release-setting.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -109,10 +110,9 @@ function finishNow(routine: boolean | undefined): string {
   return routine ? 'Call submit_routine_result now with your result; call no other tool.' : 'End your reply now.';
 }
 
-export class SlackInteractiveComponentLimitError extends Error {
+export class SlackInteractiveComponentLimitError extends NamedError {
   constructor(routine?: boolean) {
     super(`Use at most one of ask_user, request_form or offer_actions per reply. ${finishNow(routine)}`);
-    this.name = 'SlackInteractiveComponentLimitError';
   }
 }
 
@@ -183,30 +183,27 @@ function notePostComponent(post: number, toolName: string): void {
 /** What a run whose components name their post hands its component tools. */
 export const POST_COMPONENT_RULES: ComponentPostRules = { admit: admitPostComponent, note: notePostComponent };
 
-export class SlackAnswerOnlyToolDeniedError extends Error {
+export class SlackAnswerOnlyToolDeniedError extends NamedError {
   constructor(routine?: boolean) {
     super(
       'This response declared answer-only delivery. Finish the answer using facts already gathered; additional tools are unavailable. Do not claim a denied tool ran or attached a file. Include useful information inline.' +
         (routine ? ` ${finishNow(routine)}` : ''),
     );
-    this.name = 'SlackAnswerOnlyToolDeniedError';
   }
 }
 
 /** Tools after a posted question: the answer arrives as the next message. */
-export class SlackQuestionPostedToolDeniedError extends Error {
+export class SlackQuestionPostedToolDeniedError extends NamedError {
   constructor(routine?: boolean) {
     super(routine
       ? `Your question is posted with this run's result. ${finishNow(routine)}`
       : 'Your question is posted, so this reply is finished. Do not call more tools; end your reply now.');
-    this.name = 'SlackQuestionPostedToolDeniedError';
   }
 }
 
-export class SlackPresentationToolUnavailableError extends Error {
+export class SlackPresentationToolUnavailableError extends NamedError {
   constructor() {
     super('This response does not offer a progressive-delivery declaration.');
-    this.name = 'SlackPresentationToolUnavailableError';
   }
 }
 

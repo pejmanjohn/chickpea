@@ -1,3 +1,4 @@
+import { errorKind } from '../src/observability/error-facts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { mock } from 'node:test';
@@ -128,6 +129,7 @@ function newProbe(costs: PartCosts, duringDrain?: (armAt: (at: number) => void) 
   const warnings: string[] = [];
   const timers = new ScriptedTimers(() => clock);
   const ProbeClass = vm.runInNewContext(compiled, {
+    errorKind,
     Date: { now: () => clock },
     setTimeout,
     clearTimeout,

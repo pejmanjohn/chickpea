@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 
 import {
@@ -61,7 +62,7 @@ interface StoredCredentialMetadata {
   activeFrom: number;
 }
 
-export class ModelCredentialRevisionError extends Error {
+export class ModelCredentialRevisionError extends NamedError {
   readonly repairPath = '/admin/settings#model-providers';
 
   constructor(
@@ -69,25 +70,22 @@ export class ModelCredentialRevisionError extends Error {
     readonly expectedVersion: number,
   ) {
     super('The frozen model credential changed. Retry this request after provider setup is repaired.');
-    this.name = 'ModelCredentialRevisionError';
   }
 }
 
 /** A save, rotation or deletion that lost to another writer, or was made against a stale version. */
-export class ModelCredentialConflictError extends Error {
+export class ModelCredentialConflictError extends NamedError {
   constructor() {
     super('Provider credential metadata changed concurrently.');
-    this.name = 'ModelCredentialConflictError';
   }
 }
 
 /** A saved key that cannot be decrypted (its keyring slot is gone, or it was tampered with). */
-export class ModelCredentialUnavailableError extends Error {
+export class ModelCredentialUnavailableError extends NamedError {
   readonly repairPath = '/admin/settings#model-providers';
 
   constructor(readonly credentialRefId: string) {
     super('The saved model credential could not be read. Save the provider key again.');
-    this.name = 'ModelCredentialUnavailableError';
   }
 }
 
@@ -96,8 +94,7 @@ export class ModelCredentialUnavailableError extends Error {
  * key can be read until it does. Unlike an unreadable key, it asks nobody to
  * save their key again; parallel to SlackCredentialUnavailableError.
  */
-export class ModelCredentialKeyringUnavailableError extends Error {
-  readonly name = 'ModelCredentialKeyringUnavailableError';
+export class ModelCredentialKeyringUnavailableError extends NamedError {
   readonly code = CREDENTIAL_KEYRING_UNAVAILABLE;
   readonly retryable = true;
   constructor() {

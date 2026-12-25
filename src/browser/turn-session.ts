@@ -12,6 +12,7 @@
  * person to sign in is not recorded and is detached: it outlives the turn
  * and ends by timeout.
  */
+import { NamedError } from '../core-error.ts';
 import type { CdpClient, CdpSocket } from './cdp.ts';
 import type { BrowserPage } from './page.ts';
 import type { BrowserProvider } from './provider.ts';
@@ -64,10 +65,9 @@ export interface BrowserTurnSessionDeps {
   onClosed?: (info: BrowserSessionClosedInfo) => Promise<void>;
 }
 
-export class BrowserBudgetExhaustedError extends Error {
+export class BrowserBudgetExhaustedError extends NamedError {
   constructor(minutes: number) {
     super(`This turn has used its ${minutes}-minute browser budget. Answer with what you found so far.`);
-    this.name = 'BrowserBudgetExhaustedError';
   }
 }
 

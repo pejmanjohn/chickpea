@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import { envValue } from '../config/env-value.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import {
@@ -370,7 +371,7 @@ async function buildResolvedManagedConnectionProviderRegistry(
         console.warn(JSON.stringify({
           event: 'chickpea.managed_connection.configuration_unavailable',
           adapterId: 'composio',
-          errorName: error.name,
+          errorName: errorKind(error),
         }));
       }
       return createManagedConnectionProviderRegistry([]);
@@ -710,7 +711,7 @@ export async function invokeManagedConnectionCapability(input: {
         console.warn(JSON.stringify({
           event: 'chickpea.managed_connection.expiry_demotion_failed',
           adapterId: selectedPolicy.adapterId,
-          errorName: demotionError instanceof Error ? demotionError.name : 'UnknownError',
+          errorName: errorKind(demotionError),
         }));
       }
     }

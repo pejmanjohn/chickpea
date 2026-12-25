@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
 
 import {
@@ -160,10 +161,9 @@ export type ObjectRestoreErrorCode =
   | 'restore_not_applied'
   | 'restore_restarting';
 
-export class ObjectRestoreError extends Error {
+export class ObjectRestoreError extends NamedError {
   constructor(readonly code: ObjectRestoreErrorCode, message: string) {
     super(message);
-    this.name = 'ObjectRestoreError';
   }
 }
 

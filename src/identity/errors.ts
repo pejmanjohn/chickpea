@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 type IdentityErrorCode =
   | 'organization_missing'
   | 'owner_claim_conflict'
@@ -30,8 +31,7 @@ type IdentityErrorCode =
   | 'identity_operation_unsupported'
   | 'identity_invalid';
 
-export class IdentityStateError extends Error {
-  readonly name = 'IdentityStateError';
+export class IdentityStateError extends NamedError {
 
   constructor(
     readonly code: IdentityErrorCode,

@@ -847,7 +847,8 @@ test('a gateway reconnect cannot silently rebind a deployment to another workspa
   }
 });
 
-test('gateway transport failures preserve the exact Slack operation for ambiguity handling', async () => {
+test('gateway transport failures preserve the exact Slack operation for ambiguity handling', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
   const { settings, config } = gatewayStores(() => NOW);
   const gateway = new FakeGateway();
   const keyring = generateCredentialKeyring('key_gateway');
@@ -877,6 +878,10 @@ test('gateway transport failures preserve the exact Slack operation for ambiguit
       (error: unknown) => error instanceof SlackTransportError &&
         error.operation === 'usergroups.create' && error.retryable === true,
     );
+    assert.deepEqual(warnings.mock.calls.at(-1)?.arguments, [
+      '[chickpea] shared Slack gateway request failed before response:',
+      { operation: 'usergroups.create', kind: 'Error' },
+    ]);
   } finally {
     settings.close();
     config.close();

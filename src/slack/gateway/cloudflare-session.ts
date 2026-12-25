@@ -1,3 +1,4 @@
+import { errorFacts } from '../../observability/error-facts.ts';
 import { GATEWAY_HTTP_SETTING, parseHttpDeliveryState } from './http-delivery.ts';
 import { resolveSlackPublicUrl } from '../credentials.ts';
 import { DurableObject, type DurableObjectState } from 'cloudflare:workers';
@@ -209,7 +210,7 @@ export class SlackGatewaySession extends DurableObject implements SlackGatewaySe
   async observe(): Promise<GatewaySessionStatusSnapshot> {
     this.state.waitUntil(this.wake().catch((error: unknown) => {
       console.warn({ component: 'slack_gateway', event: 'observe_wake_failed',
-        detail: error instanceof Error ? error.message : 'unknown',
+        detail: errorFacts(error),
         versionId: cloudflareWorkerVersionId(this.env) ?? null });
     }));
     return this.snapshot();

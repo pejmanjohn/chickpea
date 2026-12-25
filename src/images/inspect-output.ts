@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import type { UserMessage } from '@earendil-works/pi-ai';
 import { resolveModel } from '@flue/runtime/internal';
@@ -25,10 +26,9 @@ export interface ImageInspectionInput {
 }
 
 /** The chat model cannot read images, so no visual check can run. */
-export class VisionUnavailableError extends Error {
+export class VisionUnavailableError extends NamedError {
   constructor() {
     super('The configured chat model cannot read images.');
-    this.name = 'VisionUnavailableError';
   }
 }
 

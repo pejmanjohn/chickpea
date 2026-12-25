@@ -1,3 +1,4 @@
+import { errorFacts } from '../observability/error-facts.ts';
 import { deploymentTenancy } from '../config/installation-scope.ts';
 import {
   isCloudflareTarget,
@@ -140,7 +141,7 @@ export async function withBetterAuthAccessRevoker<T>(
   } finally {
     await opened.close().catch((error: unknown) => {
       console.error('[chickpea] Closing a Better Auth backend failed:',
-        error instanceof Error ? error.message : String(error));
+        errorFacts(error));
     });
   }
 }

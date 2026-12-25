@@ -1,3 +1,4 @@
+import { errorKind } from '../observability/error-facts.ts';
 import type { CustomAgentConfig } from '../config/types.ts';
 import { canonicalSlackReplyText, slackEscapedTextLength, slackMarkdownBlockTextLimit, slackMarkdownPartFits } from '../slack/message-format.ts';
 import { checkSlackBlocks } from '../slack/ui/block-kit-limits.ts';
@@ -224,7 +225,7 @@ export async function recordRoutinePostSurfaces(input: {
     });
   } catch (error) {
     console.warn('[chickpea] scheduled post surfaces were not recorded', JSON.stringify({
-      errorName: error instanceof Error ? error.name : 'unknown',
+      errorName: errorKind(error),
     }));
   }
 }

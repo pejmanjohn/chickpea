@@ -3,16 +3,17 @@
  * beneath it: a host refusal (a daily limit, or out of usage), an OpenAI
  * subscription problem, the provider, or the Agent itself.
  */
+import { CoreError } from '../core-error.ts';
 import { dailyLimitOf, outOfUsageOf, type DailyLimitAdmission, type OutOfUsage } from '../config/platform-funding.ts';
 
 // These fixed markers survive Flue's conversion of an engine failure to text.
 export const SUBSCRIPTION_BUSY_MARKER = 'Slack worker failed (subscription_busy).';
 
-export class SubscriptionPlanLimit extends Error {
+export class SubscriptionPlanLimit extends CoreError {
   static readonly marker = 'Slack worker failed (plan_limit).';
 }
 
-export class WebAccessUnavailable extends Error {
+export class WebAccessUnavailable extends CoreError {
   static readonly marker = 'Slack worker failed (web_access_unavailable).';
   constructor() { super(WebAccessUnavailable.marker); }
 }

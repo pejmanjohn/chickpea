@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { SlackArtifactReceipt } from '../slack/artifact-receipts.ts';
 import type { SlackTablePresentation } from '../slack/table-presentation.ts';
 import type { InteractiveSurfaceSpec } from '../slack/ui/interactive-tools.ts';
@@ -882,14 +883,13 @@ export interface RoutineStore extends RoutineDayPostStore, RoutineRecoveryStore,
   listAuditEvents(filter?: AuditEventFilter): Promise<AuditEvent[]>;
 }
 
-export class RoutineStateError extends Error {
+export class RoutineStateError extends NamedError {
   constructor(
     readonly code: string,
     message: string,
     readonly details: Record<string, string> = {},
   ) {
     super(message);
-    this.name = 'RoutineStateError';
   }
 }
 

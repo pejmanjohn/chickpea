@@ -3,6 +3,7 @@
 // flattened into one entry list with lazy reads, then one classification pass
 // decides what each entry is. Nothing here runs scripts or keeps package files.
 
+import { NamedError } from '../core-error.ts';
 import {
   MAX_SKILL_DOCUMENT_BYTES,
   parseFrontmatter,
@@ -48,11 +49,10 @@ export const MAX_UPLOAD_CANDIDATES = 100;
 const MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
 
 /** The whole upload is refused; per-file problems are issues instead. */
-export class SkillUploadError extends Error {
+export class SkillUploadError extends NamedError {
   readonly code: 'too_many_files' | 'upload_too_large';
   constructor(code: SkillUploadError['code'], message: string) {
     super(message);
-    this.name = 'SkillUploadError';
     this.code = code;
   }
 }

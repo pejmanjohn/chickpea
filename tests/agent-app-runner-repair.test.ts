@@ -1,3 +1,4 @@
+import { errorFacts } from '../src/observability/error-facts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -12,7 +13,7 @@ import { RunnerBootMarks } from '../src/observability/runtime-latency.ts';
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
 import type { SlackInstallationExecutionContext, SlackRunSpeaker } from '../src/slack/installation-execution.ts';
 import { withWebConversationBinding } from '../src/slack/web-conversation-binding.ts';
-import { drainSlackPresentationRepairs } from '../src/slack/presentation-repair.ts';
+import { drainSlackPresentationRepairs, slackPresentationRepairFailureCode } from '../src/slack/presentation-repair.ts';
 import {
   type SlackPresentationMutation,
   type SlackPresentationOwner,
@@ -169,7 +170,7 @@ async function runnerRepair(storage: FakeObjectStorage, stub: object): Promise<{
       runTurn: () => undefined, startEarlyJudgment: () => undefined,
       MAX_TURN_DRAIN_BATCH: 10,
       drainSlackPresentationRepairs,
-      sanitizeError: (error: unknown) => String(error),
+      errorFacts, slackPresentationRepairFailureCode,
       // The alarm loop, reduced to the runner's repair.
       runThreadRunnerAlarm: async ({ repair }: { repair(): Promise<unknown> }) => {
         await repair();

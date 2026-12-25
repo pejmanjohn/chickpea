@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { ConfigStore } from '../config/store.ts';
 import {
   resourceConstraintsUnreadable,
@@ -79,8 +80,7 @@ export type GoogleFileChange =
   | { kind: 'keep_created'; id: GoogleFileId; label: GoogleFileLabel }
   | { kind: 'refresh'; labels: ReadonlyMap<GoogleFileId, GoogleFileLabel> };
 
-export class GoogleFileChoiceError extends Error {
-  readonly name = 'GoogleFileChoiceError';
+export class GoogleFileChoiceError extends NamedError {
 
   constructor(readonly code: 'full' | 'unreadable' | 'changed') {
     super(code === 'full'

@@ -1,3 +1,4 @@
+import { errorFacts, errorKind, slackCode } from '../observability/error-facts.ts';
 import { describeSkillPaths } from '../config/skill-package.ts';
 import { sameMcpServerUrl } from '../config/mcp-url.ts';
 import { customSignInGrant, isCustomSignIn } from '../config/api-oauth-custom-policy.ts';
@@ -301,6 +302,7 @@ import type { SlackManagementIdentity } from './slack-tools.ts';
 import {
   agentAuthoringArtifactClass,
   emitManagementMetric,
+  routineReason,
   type ManagementMetricValue,
 } from './telemetry.ts';
 import { selectAgentCreationConnectors } from './agent-creation-welcome.ts';
@@ -2317,7 +2319,7 @@ export class WorkspaceManagementService {
       // The Agent and its creator's welcome stand; the Owners still see it in Admin.
       console.warn('[chickpea:management] Owners were not asked to add a new Agent to Slack', JSON.stringify({
         agentId: agent.id,
-        error: error instanceof Error ? error.name : 'unknown',
+        error: errorKind(error),
       }));
       return 0;
     }
@@ -2391,7 +2393,7 @@ export class WorkspaceManagementService {
       } catch (error) {
         // The Agent is created; a lost welcome is never worth failing that.
         console.warn('[chickpea:management] Agent welcome claim failed', JSON.stringify({
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorKind(error),
         }));
       }
     }
@@ -3226,7 +3228,7 @@ export class WorkspaceManagementService {
     } catch (error) {
       if (!isExpectedMutationError(error)) {
         console.warn('[chickpea:management] no setup for a connection key', JSON.stringify({
-          errorName: error instanceof Error ? error.name : typeof error,
+          errorName: errorKind(error),
         }));
       }
       return undefined;
@@ -7074,7 +7076,7 @@ export class WorkspaceManagementService {
     } catch (error) {
       // The schedule is saved; a reply in its thread then reaches Chickpea.
       console.warn('[chickpea:management] schedule thread route not saved', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
     }
   }
@@ -7109,7 +7111,7 @@ export class WorkspaceManagementService {
       // The message stays: the schedule is saved and runs in its thread, and
       // a reply turn there then reads the message from Slack.
       console.warn('[chickpea:management] schedule thread opening not recorded', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
     }
   }
@@ -7126,8 +7128,8 @@ export class WorkspaceManagementService {
       await this.stores.directScheduleThreads!.withdraw({ workspaceId: operation.workspaceId, conversationId, threadTs });
     } catch (error) {
       console.warn('[chickpea:management] schedule thread not withdrawn', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
-        reasonCode: scheduleDmFailure(error).reasonCode,
+        errorName: errorKind(error),
+        reasonCode: slackCode(scheduleDmFailure(error).reasonCode),
       }));
     }
   }
@@ -7466,10 +7468,10 @@ export class WorkspaceManagementService {
         throw Object.assign(new ManagementError(
           error.code === 'routine_version_conflict' ? 'revision_conflict' : 'invalid_request',
           error.message,
-        ), { [routineReason]: error.code });
+        ), { [routineReason]: errorFacts(error).code });
       }
       console.warn('[chickpea:management] routine mutation failed', JSON.stringify({
-        errorName: error instanceof Error ? error.name : 'unknown',
+        errorName: errorKind(error),
       }));
       throw new ManagementError('invalid_request', 'The routine mutation could not be applied.');
     }
@@ -8756,7 +8758,7 @@ export class WorkspaceManagementService {
       } catch (error) {
         if (error instanceof ManagementError) throw error;
         throw Object.assign(new ManagementError('revision_conflict', 'The routine changed.'),
-          error instanceof RoutineStateError ? { [routineReason]: error.code } : {});
+          error instanceof RoutineStateError ? { [routineReason]: errorFacts(error).code } : {});
       }
     }
     if (operation.kind === 'reassign_routine_agent') {
@@ -9146,9 +9148,6 @@ function requireManagementApplyResult(
   return result;
 }
 
-// The detail survives in-process outcome spreads but stays out of JSON receipts and RPC results.
-const routineReason = Symbol('routineReason');
-
 const SCHEDULE_OPERATIONS: ReadonlySet<string> = new Set(['save_routine', 'control_routine', 'run_routine']);
 
 function emitOperationOutcomes(
@@ -9162,8 +9161,8 @@ function emitOperationOutcomes(
       outcome: outcome.disposition,
       ...(outcome.code ? { reason: outcome.code } : {}),
       ...(routineReason in outcome && typeof outcome[routineReason] === 'string'
-        ? { routineReason: outcome[routineReason] } : {}),
-      // Only a schedule's refusals are fixed sentences. Others name a handle, an account or a file, and a digest would confirm a guess.
+        ? { [routineReason]: outcome[routineReason] } : {}),
+      // Match fixed schedule guidance only. Other instructions can name a handle, account or file.
       ...(outcome.disposition === 'failed' && outcome.instruction && SCHEDULE_OPERATIONS.has(outcome.operationKind)
         ? { failureMessage: outcome.instruction } : {}),
     });
@@ -11954,8 +11953,8 @@ function scheduleDmFailure(error: unknown): { reasonCode: string; retryable: boo
 function scheduleDmRefusal(warning: string, error: unknown): ManagementError {
   const failure = scheduleDmFailure(error);
   console.warn(`[chickpea:management] ${warning}`, JSON.stringify({
-    errorName: error instanceof Error ? error.name : 'unknown',
-    reasonCode: failure.reasonCode,
+    errorName: errorKind(error),
+    reasonCode: slackCode(failure.reasonCode),
     retryable: failure.retryable,
   }));
   if (failure.retryable) return new ManagementError('slack_unavailable', SCHEDULE_DM_UNAVAILABLE);

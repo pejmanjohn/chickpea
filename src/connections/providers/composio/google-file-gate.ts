@@ -1,3 +1,4 @@
+import { NamedError } from '../../../core-error.ts';
 import { MAX_MANAGED_RESOURCE_LABEL_NAME } from '../../../config/types.ts';
 import { isRecord } from '../../../security/content-validation.ts';
 import type { GoogleFileReach } from '../../agent-reach.ts';
@@ -17,9 +18,7 @@ export const GOOGLE_FILES_FULL =
 export const GOOGLE_IN_FILE_NAME_REFUSED =
   "That range, sheet, tab or page name isn't allowed for this Agent's chosen files.";
 
-export class GoogleFileRefusal extends Error {
-  readonly name = 'GoogleFileRefusal';
-}
+export class GoogleFileRefusal extends NamedError {}
 
 const SHEET = 'application/vnd.google-apps.spreadsheet';
 const DOC = 'application/vnd.google-apps.document';

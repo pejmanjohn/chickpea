@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { ApplicationIdentity } from './identity.ts';
 import { evaluateUpgradeCompatibility, validateUpgradeManifest } from './upgrade-compatibility.mjs';
 
@@ -19,7 +20,7 @@ export interface UpdateStatus {
   /** Earliest retry after a rate limit; manual refresh respects this time. */
   retryAt?: string;
 }
-class CheckFailure extends Error {
+class CheckFailure extends CoreError {
   constructor(readonly code: CheckError, readonly retryAt?: number) { super(code); }
 }
 interface PublishedRelease { tag: string; release: AvailableRelease }

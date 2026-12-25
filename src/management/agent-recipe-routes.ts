@@ -5,6 +5,7 @@
  * browser, a cookie, or a deployment without a host. Loaded on the first
  * call (app.ts).
  */
+import { errorKind } from '../observability/error-facts.ts';
 import { type Context, Hono } from 'hono';
 
 import { resolveModelReadiness } from '../config/model-readiness.ts';
@@ -145,7 +146,7 @@ export function createAgentRecipeRoutes(deps: AgentRecipeRoutesDeps = {}): Hono 
     } catch (error) {
       // The error's name only: a recipe route's log never names a member, a workspace or an Agent.
       console.error(JSON.stringify({
-        component: 'agent_recipes', event: 'request_failed', error: error instanceof Error ? error.name : 'unknown',
+        component: 'agent_recipes', event: 'request_failed', error: errorKind(error),
       }));
       return c.json({ error: 'internal_error' }, 500);
     }

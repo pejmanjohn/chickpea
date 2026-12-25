@@ -1,3 +1,4 @@
+import { CoreError } from '../core-error.ts';
 import type { RuntimePlanFrontDeskV1 } from '../agents/runtime-plan.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk, type FrontDeskHandoff } from './front-desk.ts';
@@ -154,7 +155,7 @@ export interface AgentDispatchResult {
   keySetupToolRan?: boolean;
 }
 
-export class AgentPromptFailure extends Error {
+export class AgentPromptFailure extends CoreError {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
   toolCallCount?: number;
   readonly kind: AgentPromptFailureKind;

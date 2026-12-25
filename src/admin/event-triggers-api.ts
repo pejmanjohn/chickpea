@@ -7,6 +7,8 @@
  * it says also needs its Channel. Changing what it does, or who can send to
  * it, is for the member it runs as alone, because its runs use their access.
  */
+import { CoreError } from '../core-error.ts';
+import { errorKind } from '../observability/error-facts.ts';
 import { randomBytes } from 'node:crypto';
 
 import type { Context } from 'hono';
@@ -174,7 +176,7 @@ const RUN_REFUSALS: Partial<Record<RoutineRuntimeError['failureClass'], string>>
   assignment_missing: 'agent_unavailable', credential_unavailable: 'connection_unavailable',
 };
 
-class Refusal extends Error {
+class Refusal extends CoreError {
   constructor(readonly status: 400 | 403 | 404 | 409 | 503, readonly code: string) {
     super(code);
   }
@@ -263,7 +265,7 @@ async function create(c: Context, request: Request): Promise<Response> {
   const kept = issued && await keepSecret(request, routineId, issued, null).catch((error: unknown) => {
     if (error instanceof RoutineStateError) throw error;
     // The trigger is saved, and says that it needs a secret.
-    console.error('[chickpea] A trigger\'s signing secret could not be saved', error instanceof Error ? error.name : typeof error);
+    console.error('[chickpea] A trigger\'s signing secret could not be saved', errorKind(error));
     return false;
   });
   return c.json({ trigger: await view(request, trigger, channel), ...(kept ? { secret: issued } : {}) }, 201);

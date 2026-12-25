@@ -1,3 +1,4 @@
+import { NamedError } from '../core-error.ts';
 import type { OrganizationRole } from '../identity/types.ts';
 import type { AuthPrincipal } from './types.ts';
 
@@ -34,8 +35,7 @@ const OWNER = new Set<Permission>([
   'auth.recover',
 ]);
 
-export class AuthorizationError extends Error {
-  readonly name = 'AuthorizationError';
+export class AuthorizationError extends NamedError {
   constructor(readonly code: 'forbidden' | 'principal_required' = 'forbidden') {
     super(code === 'forbidden' ? 'Permission forbidden.' : 'Authenticated principal required.');
   }

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { processGatewaySlackEnvelope } from '../src/channels/slack.ts';
+import { providerSetupRequired } from '../src/config/installation-model-access.ts';
+import type { StateRpcResult } from '../src/config/state-rpc.ts';
 import { closeNodeStateStores, resolveStores } from '../src/config/state-backend.ts';
 import type { GatewayDeploymentClient } from '../src/slack/gateway/client.ts';
 import { SlackTransportError } from '../src/slack/transport/types.ts';
@@ -15,6 +17,7 @@ const OWNER = {
 async function withGatewayAdmission(
   usersInfo: () => Promise<Record<string, unknown>>,
   body: (admit: (ts: string) => Promise<'accepted' | 'rejected'>, jobs: TurnJob[]) => Promise<void>,
+  enqueue?: (job: TurnJob) => Promise<StateRpcResult<null>>,
 ): Promise<void> {
   const envKeys = ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH'] as const;
   const previousEnv = envKeys.map((key) => process.env[key]);
@@ -63,7 +66,7 @@ async function withGatewayAdmission(
       },
     }, undefined, gateway, {
       stores,
-      enqueueTurn: async (job) => { jobs.push(job); return { ok: true, value: null }; },
+      enqueueTurn: enqueue ?? (async (job) => { jobs.push(job); return { ok: true, value: null }; }),
     });
     await body(admit, jobs);
   } finally {
@@ -108,5 +111,17 @@ test('a non-retryable routing failure stays fail-closed and completes the delive
   }, async (admit, jobs) => {
     assert.equal(await admit('2000'), 'accepted');
     assert.equal(jobs.length, 0);
+  });
+});
+
+test('a Worker enqueue failure logs the serialized kind without its message', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  await withGatewayAdmission(async () => ({ user: OWNER }), async admit => {
+    await assert.rejects(admit('3000'));
+    assert.deepEqual(log.mock.calls.find(call => call.arguments[0] === '[chickpea] enqueue turn failed:')?.arguments,
+      ['[chickpea] enqueue turn failed:', { kind: 'RuntimeModelReadinessError' }]);
+  }, async () => {
+    const { name, message } = providerSetupRequired('anthropic');
+    return { ok: false, error: { code: 'internal', name, message } };
   });
 });

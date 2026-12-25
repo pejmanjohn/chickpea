@@ -1,3 +1,4 @@
+import { errorKind, knownErrorKind, slackCode } from '../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
 
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -305,7 +306,7 @@ async function settleAgentWelcomeRun(
     console.warn('[chickpea:management] Agent welcome Run settlement failed', JSON.stringify({
       outboxId: record.outboxId,
       // Every Work refusal is a WorkStateError; its code says which one.
-      failureCode: error instanceof WorkStateError ? error.code : receiptDeliveryFailureCode(error),
+      failureCode: loggedReceiptCode(error instanceof WorkStateError ? error.code : receiptDeliveryFailureCode(error)),
     }));
   }
 }
@@ -391,7 +392,7 @@ export async function completeAgentWelcomeDelivery(
   if (presentationError) {
     console.warn('[chickpea:management] Agent welcome lifecycle settlement failed', JSON.stringify({
       outboxId: record.outboxId,
-      failureCode: receiptDeliveryFailureCode(presentationError),
+      failureCode: loggedReceiptCode(receiptDeliveryFailureCode(presentationError)),
     }));
     throw presentationError;
   }
@@ -560,7 +561,7 @@ async function wakeInsteadOfReceipt(
     if (web) throw error;
     console.warn('[chickpea:management] setup wake failed; posting the receipt', JSON.stringify({
       outboxId: record.outboxId,
-      error: error instanceof Error ? error.name : 'unknown',
+      error: errorKind(error),
     }));
   }
   return refuseWeb();
@@ -592,7 +593,7 @@ export async function drainManagementReceiptOutbox(input: {
     } catch (cleanupError) {
       console.warn('[chickpea:management] terminal receipt cleanup failed', JSON.stringify({
         outboxId: record.outboxId,
-        failureCode: receiptDeliveryFailureCode(cleanupError),
+        failureCode: loggedReceiptCode(receiptDeliveryFailureCode(cleanupError)),
       }));
     }
   };
@@ -602,7 +603,7 @@ export async function drainManagementReceiptOutbox(input: {
       destination: record.destination.kind,
       attempt: record.attempts,
       terminal,
-      failureCode,
+      failureCode: loggedReceiptCode(failureCode),
     }));
   };
   for (const record of claimed) {
@@ -628,7 +629,7 @@ export async function drainManagementReceiptOutbox(input: {
       } catch (error) {
         console.warn('[chickpea:management] settled receipt bookkeeping failed', JSON.stringify({
           outboxId: record.outboxId,
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorKind(error),
         }));
       }
       delivered += 1;
@@ -846,7 +847,7 @@ export async function deliverManagementReceiptToSlack(
     // or context write must never make the outbox retry and duplicate it.
     console.warn('[chickpea:management] post-delivery bookkeeping failed', JSON.stringify({
       outboxId: record.outboxId,
-      error: error instanceof Error ? error.name : 'unknown',
+      error: errorKind(error),
     }));
   }
   return {
@@ -1369,6 +1370,10 @@ function reactionDeliveryRef(record: ManagementReceiptOutboxRecord): string {
 }
 
 /** Content-free failure classification: a Slack error code or an error name. */
+function loggedReceiptCode(code: string): string {
+  return knownErrorKind(code) ? code : slackCode(code);
+}
+
 function receiptDeliveryFailureCode(error: unknown): string {
   const repairCode = slackPresentationRepairFailureCode(error);
   if (repairCode) return repairCode;
