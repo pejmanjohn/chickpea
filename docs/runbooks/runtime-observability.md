@@ -391,6 +391,40 @@ because Slack was rate-limited or the state store was being replaced; the
 attempt retries, and Slack still shows "Thinking…". Record the thread, its
 route owner, and the triggering message rather than resending the request.
 
+## Failed chat turns
+
+Search for `component: "runtime"` and `event: "run.failed"` with the
+`runRef` from `opaqueRunRef` of the **Sessions Run ID**. This is the
+canonical Work Run on the turn job. Its job ID hashes to `turnRef` on
+`turn_latency`. A Flue submission has its own reference. Only jobs without
+a canonical Run, including Slack OAuth continuations enqueued directly,
+use the job ID for `runRef`.
+
+A failed turn emits one error with `outcome: "failed"`. The original
+turn that posts a connection request, a Stop, a superseded observation
+and an attempt that will retry emit no failure ending. Follow
+`turn_latency` for those attempts. A failed attempt can still be followed
+by a successful answer.
+
+- `kind` identifies a `slack_thread`, `direct_message` (including group DMs)
+  or `web_chat`. Front desk takeovers use `handoff` and requests between
+  Agents use `agent_ask`. Setup and approval wakes and OAuth continuations
+  use `resumed`. Each runs separately from the turn that requested it.
+- `notice` is `posted` for an acknowledged failure or recovery message,
+  `not_posted` when none was sent or delivery definitively failed, and
+  `unknown` when the write could have reached the conversation.
+  Acknowledgment does not establish that a person read the message.
+- `engine`, `stage`, `cause` and recognized details follow the routine
+  table below. An unknown cause during turn preparation or execution
+  names `turn_prepare` or `turn_execution` in `swallowedAt`. A saved
+  settlement may have lost the underlying error. Search its
+  `flueSubmissionRefs` on `model_step` and `agent.execution_failed`
+  for provider facts and throw-site fingerprints.
+- `attempt` counts the terminal attempt. `elapsedMs` starts at admission
+  when available. `modelSteps` and `toolCalls` count work observed on
+  that attempt, falling back to the saved tool count on replay.
+  A zero count means no work of that kind was recorded.
+
 ## Unsuccessful routine runs
 
 Find `component: "runtime"`, `event: "run.failed"` by `runRef`. Compute it
@@ -593,7 +627,7 @@ channel IDs, settings keys or values, or error text. Emission never throws.
 | `agent_boot` | Once per Flue agent object activation (a Slack thread's Agent, a routine run, a coding worker), at the first call it serves (Cloudflare) | `agentClass` (the generated Durable Object class), `firstMethod` (`wake` for the state store waking a thread's object as it hands the turn to its runner, or a runner waking it once the turn's plan froze, `stage` for a runner staging a turn's input, `fetch` for a Flue dispatch or read, `alarm`, or `host`), `cold` (the first agent object its isolate constructed), `constructMs`, `constructToFirstCallMs`, and with `wake` or `stage`: `turnRef` and `sentToConstructMs` (the sender's clock before it addressed the object, to the constructor's start) |
 | `store_boot` | Once per `TagStateStore` activation, at the first RPC or alarm it serves (Cloudflare) | `firstMethod` (`rpc` or `alarm`), `cold` (the first state store its isolate constructed), `versionChanged` (this activation installed the schema: the first on its Worker version), `constructMs` (the constructor through its resume check), `constructToFirstCallMs` |
 | `residency_hold` | When the state store's [residency hold](operations.md#hold-a-conversations-objects-in-memory) changes (Cloudflare) | `object` (`store`), `reason` (`admission`: a person's turn was admitted; `turn_end`: the runner reported a person's turn ended; `alarm` or `first_call`: a new instance's first alarm or call found a person's window still open; `chain`: a timer of a window longer than 14 minutes fired and set the next; `expired`: the last timer fired), `windowMs`, `holdEndsAt` (when the hold lets the store go, in epoch milliseconds), `holdLeftMs`, `timerMs` (the timer this change set, at most 14 minutes; absent on `expired`), `renewed` (on `admission`, `turn_end`, `alarm` and `first_call`: a timer was already pending) |
-| `turn_latency` | Once per relay attempt of one turn (both lanes) | `turnRef`, `runRef`, `lane` (`cloudflare`, `node`), `executor` (`alarm`, `runner`, `node`), `attempt`, `modelToken` (see below), `outcome` (`returned`, `threw`, `stopped`: a stopped run's ending), `reason` (a thrown attempt only: why it ended without a final, `observation_yield`, `state_store_unavailable`, `reply_read_interrupted`, `recovery_required`, `agent_failure` or `other`), `firstWrite`, `final` (`delivered`, `deferred`, `none`), `admissionToStartMs`, `admissionToFirstWriteMs`, `admissionToFinalMs`, `receiptToAdmissionMs`, `receiptToFirstWriteMs`, `handoffMs` (a runner turn's first attempt: see below), `runnerWakeLeadMs` (a runner turn's first attempt, when the state store woke its runner at receipt: how long before the hand-off it sent the wake), `admissionStatusMs` (a runner turn's first attempt, when the state store tried to show its status before the hand-off: how long the hand-off waited for it; see below), `agentStageMs` (staging the turn's input beside the thread's Agent before dispatch, and loading the connector details its render reads: see below), `agentWakeLeadMs` (a Cloudflare turn whose Agent object was woken: how long before staging the wake was sent), `agentWakeSource` (with `agentWakeLeadMs`: `admission` or `plan`, which wake it counts from), `startToStageMs` (from the attempt's start to that staging's start: see below), `titleMs` (how long Slack took to answer the thread title's call, set or failed; absent on an attempt that sent none), `attemptMs`, `folded` (present when the turn took follow-ups: how many queued messages it read with its own), `foldedInformed` (of those, how many were a teammate's, read as information only), `read` (present when the turn replaced a mid-run 👀 with 👍: how many), `stalledReads` (present when a read of the reply had not answered after 10 s and a fresh read through a new route joined it: how many), `admissionToModelStartMs` and `receiptToModelStartMs` (to the moment the turn's first Flue dispatch is sent; absent on an attempt that sent none), `receiptToFinalMs`, `modelSteps`, `toolCalls` and `toolMs` (the model work the attempt's reply observation saw: see below), `firstAnswerText` (`stream`, `final`, `none`), `admissionToFirstAnswerTextMs`, `receiptToFirstAnswerTextMs`, `admissionToShadowAnswerTextMs`, `receiptToShadowAnswerTextMs`, `admissionToAnswerVisibleMs`, `receiptToAnswerVisibleMs` (see below) |
+| `turn_latency` | Once per relay attempt of one turn (both lanes) | `turnRef`, `runRef`, `lane` (`cloudflare`, `node`), `executor` (`alarm`, `runner`, `node`), `attempt`, `modelToken` (see below), `outcome` (`returned`, `threw`, `stopped`: a stopped run's ending), `reason` (a thrown attempt only: why it ended without a final, `observation_yield`, `state_store_unavailable`, `reply_read_interrupted`, `recovery_required`, `agent_failure` or `other`), `errorKind` (a thrown attempt's recognized error name or `unknown`), `firstWrite`, `final` (`delivered`, `deferred`, `none`), `admissionToStartMs`, `admissionToFirstWriteMs`, `admissionToFinalMs`, `receiptToAdmissionMs`, `receiptToFirstWriteMs`, `handoffMs` (a runner turn's first attempt: see below), `runnerWakeLeadMs` (a runner turn's first attempt, when the state store woke its runner at receipt: how long before the hand-off it sent the wake), `admissionStatusMs` (a runner turn's first attempt, when the state store tried to show its status before the hand-off: how long the hand-off waited for it; see below), `agentStageMs` (staging the turn's input beside the thread's Agent before dispatch, and loading the connector details its render reads: see below), `agentWakeLeadMs` (a Cloudflare turn whose Agent object was woken: how long before staging the wake was sent), `agentWakeSource` (with `agentWakeLeadMs`: `admission` or `plan`, which wake it counts from), `startToStageMs` (from the attempt's start to that staging's start: see below), `titleMs` (how long Slack took to answer the thread title's call, set or failed; absent on an attempt that sent none), `attemptMs`, `folded` (present when the turn took follow-ups: how many queued messages it read with its own), `foldedInformed` (of those, how many were a teammate's, read as information only), `read` (present when the turn replaced a mid-run 👀 with 👍: how many), `stalledReads` (present when a read of the reply had not answered after 10 s and a fresh read through a new route joined it: how many), `admissionToModelStartMs` and `receiptToModelStartMs` (to the moment the turn's first Flue dispatch is sent; absent on an attempt that sent none), `receiptToFinalMs`, `modelSteps`, `toolCalls` and `toolMs` (the model work the attempt's reply observation saw: see below), `firstAnswerText` (`stream`, `final`, `none`), `admissionToFirstAnswerTextMs`, `receiptToFirstAnswerTextMs`, `admissionToShadowAnswerTextMs`, `receiptToShadowAnswerTextMs`, `admissionToAnswerVisibleMs`, `receiptToAnswerVisibleMs` (see below) |
 | `answer_release` | With `turn_latency`, when the attempt read its reply's response from the start of a step (both lanes) | `turnRef`, `runRef`, `attempt`, `modelToken`, `outcome` (`below_hold`, `released`, `retired`, `blocked`), `block`, `late`, `holdChars`, `releaseChars`, `releaseHoldMs`, `admissionToReleaseMs`, `receiptToReleaseMs`, `releaseToLateMs`, `toolSteps`, `answerSteps`, `preToolText1`, `preToolText100`, `preToolText200`, `preToolText300`, `preToolText400`, `preToolText600`, `preToolText800`, `finalAnswerChars`, `displayParts`, `keySetupParts`, `taskCardStream`, and with host release on `hostRelease` (`released`, `retired`, `corrected`, `below_hold`, `blocked`), `hostBlock`, `hostLate`, `retiredVisibleMs` (see below) |
 | `turn_fold` | When the state store confirms that a running turn's model read messages sent while it worked (both lanes) | `turnRef`, `late` (how many messages this confirmation covers; each message is counted once), `informed` (of those, how many were a teammate's, read as information only), `turn` (of those, how many it read after a tool step rather than before its reply), `edits` (edits of messages it had already read, counted apart from `late`) |
 | `turn_fold` (edit) | Once per delivery of a person's edit of a message (both lanes) | `op` (`edit_admission`), `outcome` (`admitted`, `already_admitted` for a redelivery, `no_live_turn`, `not_foldable`, `not_author`, `stale`, `unchanged`, `unsupported` for a state store without edit admission, or `failed` when admission threw and the delivery is retried) |
@@ -1112,12 +1146,11 @@ channel IDs, settings keys or values, or error text. Emission never throws.
   - Each isolate remembers a started compaction for up to 256 Agent objects.
     A record whose start its isolate did not see has no `trigger` or
     `tokensBefore`.
-- A routine Agent's `model_step` includes available provider facts and a
+- A Slack or routine Agent's `model_step` includes available provider facts and a
   recognized `errorCode` for a failed request. An empty response with no
   tool call on an otherwise successful agent step carries `blank: true`.
   A later retry can still succeed.
-- A Slack Agent's failed model step also logs `[chickpea] agent model turn
-  failed:` with the provider's facts, never its message: `providerFailureKind`
+- On that same record, look for `providerFailureKind` set to
   `http` with `providerHttpStatus` and the error body's `providerErrorType` and
   `providerErrorCode`, or `provider_stream_error` with `providerErrorCode` for
   an error inside the stream. pi-ai drops the code of an error OpenAI sends as

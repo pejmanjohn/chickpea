@@ -51,7 +51,9 @@ import {
   parseChickpeaResponseMetadata,
 } from '../usage/response-metadata.ts';
 import { opaqueId } from '../work/admission.ts';
-import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
+import { runFailure } from '../routines/execution-failure.ts';
+import type { RunFailure } from '../observability/run-failure.ts';
+import { attemptFailureFacts } from './agent-failure-diagnostics.ts';
 import type { WorkTraceCorrelation } from '../work/trace-correlation.ts';
 import type { TurnWork } from '../observability/runtime-latency.ts';
 import type {
@@ -157,6 +159,8 @@ export interface AgentDispatchResult {
 export class AgentPromptFailure extends Error {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
   toolCallCount?: number;
+  /** Live evidence only. Never persist the error or change the settlement. */
+  diagnostic?: RunFailure;
   readonly kind: AgentPromptFailureKind;
   /** Only for the live reply. The settlement stays an ordinary failed run. */
   subscriptionLimit?: 'Claude' | 'ChatGPT';
@@ -175,7 +179,7 @@ export class AgentPromptFailure extends Error {
     readonly status = 500,
     readonly recoveryRequired = false,
     readonly retryable = false,
-    /** Only for content-free diagnostics (settlementFailureFacts). */
+    /** Only for content-free diagnostics (attemptFailureFacts). */
     cause?: unknown,
   ) {
     const kind = typeof failure === 'string' ? failure : failure.kind === 'daily_limit' ? 'daily-limit' : 'credits-exhausted';
@@ -581,7 +585,7 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
       // every reattachment attempt and replace a finished answer.
       if (error instanceof StateStoreUnavailable) throw error;
       console.warn('[chickpea] progressive relay setup failed; the reply is delivered at the end', {
-        causes: settlementFailureFacts(error),
+        causes: attemptFailureFacts(error),
       });
       progressiveRelay = undefined;
     }
@@ -675,9 +679,6 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
       throw new AgentReplyReadInterrupted(error);
     }
     const kind = classifyFlueRunFailure(error);
-    if (!await import('./prompt-failure.ts').then(m => m.stoppedJob(input.turnId, input.env)).catch(() => false)) {
-      logDispatchFailure('settlement_failed', receipt.submissionId, undefined, error);
-    }
     let checkpoint: FlueSettlementCheckpointV1;
     try {
       checkpoint = await input.state.recordSettlement({
@@ -695,8 +696,9 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     // ending seals it there, a failure final corrects it.
     await progressiveRelay?.invalidateAndDrain('run_failed');
     await input.beforeResult?.();
-    if (checkpoint.outcome === 'aborted') throw new AgentRunAborted(kind);
-    const failure = new AgentPromptFailure(kind);
+    const failure = checkpoint.outcome === 'aborted' ? new AgentRunAborted(kind) : new AgentPromptFailure(kind);
+    failure.diagnostic = runFailure(error, 'model', input.runtimePlan?.runtimeModelRoute?.source, { kind: failure.kind });
+    if (checkpoint.outcome === 'aborted') throw failure;
     failure.toolCallCount = toolCalls.count;
     const route = input.runtimePlan?.modelRoute;
     if (kind === 'agent' && route?.payer === 'workspace-subscription') {
@@ -733,7 +735,6 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
   } catch (error) {
     const failureKind = error instanceof AgentPromptFailure && error.kind === 'invalid-output'
       ? 'invalid-output' : 'agent';
-    logDispatchFailure('invalid_result', receipt.submissionId, Boolean(reply.text));
     let checkpoint: FlueSettlementCheckpointV1;
     try {
       checkpoint = await input.state.recordSettlement({
@@ -749,7 +750,10 @@ async function dispatchAndObserve(input: PromptSlackAgentInput): Promise<AgentDi
     input.state.flueSettlement = checkpoint;
     await progressiveRelay?.invalidateAndDrain('invalid_result');
     await input.beforeResult?.();
-    throw Object.assign(new AgentPromptFailure(failureKind), { toolCallCount: toolCalls.count });
+    const failure = new AgentPromptFailure(failureKind);
+    failure.diagnostic = { cause: 'result_invalid', stage: 'result' };
+    failure.toolCallCount = toolCalls.count;
+    throw failure;
   }
 
   const { displayComponents, ...settled } = completed;
@@ -1146,25 +1150,6 @@ function logRecoveryResolution(
     });
   } catch {
     // Diagnostics never change the answer.
-  }
-}
-
-/** Distinguish terminal failure boundaries without logging error or reply content. */
-function logDispatchFailure(
-  stage: 'settlement_failed' | 'invalid_result',
-  submissionId: string,
-  hasText?: boolean,
-  error?: unknown,
-): void {
-  try {
-    console.error('[chickpea] agent dispatch failed:', {
-      stage,
-      submissionRef: opaqueId('fluesubmission', submissionId),
-      ...(hasText === undefined ? {} : { hasText }),
-      ...(error === undefined ? {} : { causes: settlementFailureFacts(error) }),
-    });
-  } catch {
-    // Diagnostics must not interrupt settlement or change retry behavior.
   }
 }
 

@@ -12,7 +12,10 @@ import {
   type CreditBackReason,
   type RunRef,
 } from '../src/config/platform-funding.ts';
-import { AgentObservationYield, AgentPromptFailure } from '../src/slack/flue-dispatch.ts';
+import { opaqueRunRef } from '../src/observability/runtime-latency.ts';
+import { opaqueId } from '../src/work/opaque-id.ts';
+import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { AgentObservationYield, AgentPromptFailure, AgentReplyReadInterrupted } from '../src/slack/flue-dispatch.ts';
 import { SlackInstallationUnavailableError, type SlackRunSpeaker } from '../src/slack/installation-execution.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import type { ClefCalls } from '../src/slack/interaction-intent.ts';
@@ -147,11 +150,83 @@ test("the wake admission sent the turn's Agent object reaches the turn", async (
   assert.equal(none.runs[0]?.admissionAgentWake, undefined);
 });
 
-test('a failed first attempt is retained for a retry and ends its thread for this drain', async () => {
-  const h = fakePorts(async () => { throw new Error('model unavailable'); });
+function captureEndings(t: TestContext) {
+  const logs: unknown[][] = [];
+  for (const level of ['info', 'warn', 'error', 'log'] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => { logs.push(args); });
+  }
+  return () => {
+    assert.doesNotMatch(JSON.stringify(logs), /canary/);
+    return logs.flat().filter((line): line is Record<string, unknown> =>
+      (line as { event?: string })?.event === 'run.failed');
+  };
+}
+
+const surfaces: Array<[string, Partial<NormalizedSlackTurn>]> = [
+  ['slack_thread', { channelType: 'channel', source: 'app_mention' }],
+  ['direct_message', {}],
+  ['web_chat', { channelId: 'Dweb_aaaaaaaaaaaaaaaa' }],
+  ['handoff', { frontDesk: { fromAgentId: 'canary', via: 'handoff' } }],
+  ['agent_ask', { agentAsk: { fromAgentId: 'canary', fromAgentName: 'canary', originMessageTs: '1.1' } }],
+  ['resumed', { setupWake: { setupOperationId: 'canary', notice: 'canary' } }],
+  ['resumed', { eventId: 'oauthresume:canary', frontDesk: { fromAgentId: 'canary', via: 'click' } }],
+  ['resumed', { eventId: 'oauthresume:canary', channelId: 'Dweb_aaaaaaaaaaaaaaaa' }],
+];
+for (const [kind, fields] of surfaces) {
+  for (const subscription of [true, false]) {
+    const engine = subscription ? 'claude_subscription' : 'api_openai';
+    const label = fields.setupWake ? 'setup wake' : fields.eventId ? fields.channelId ? 'web OAuth' : 'Slack OAuth' : kind;
+    test(`a failed ${label} on ${engine} reports the original cause once after recovery`, async t => {
+      const endings = captureEndings(t);
+      const h = fakePorts(async options => {
+        if (options.replayTerminalResult) return options.onDelivered?.();
+        const message = subscription ? 'canary Slack worker failed (engine_link_lost).'
+          : '429 {"error":{"type":"rate_limit_error","code":"canary_code","message":"canary"}}';
+        throw new AgentReplyReadInterrupted(new Error(message));
+      }, async () => ({ workspaceId: 'T1', client: {}, botUserId: 'UBOT', authorizeWebTurn: async () => 'allowed' }));
+      const job = pendingJob({
+        id: fields.eventId ?? 'job_canary', runId: 'run_canary',
+        turn: { ...pendingJob().turn, text: 'canary', channelMembership: { botUserId: 'UBOT', verifiedAt: Date.now() }, ...fields },
+        runtimePlan: { model: 'openai/canary', ...(subscription && {
+          runtimeModelRoute: { source: 'native_engine', engine: 'claude-code' },
+        }) } as RuntimePlanV2,
+        attempts: MAX_POST_DISPATCH_ATTEMPTS - 1,
+        dispatchEnvelope: { instanceId: 'canary' } as never,
+        dispatchReceipt: { submissionId: 'submission_canary', uid: 'canary', acceptedAt: new Date().toISOString() },
+      });
+      assert.equal(await executeTurnJob(job, h.ports, h.options), true);
+      const records = endings();
+      assert.equal(records.length, 1);
+      const [line] = records;
+      assert.ok(Number.isFinite(line!.elapsedMs));
+      assert.deepEqual(line, {
+        ...line, component: 'runtime', outcome: 'failed', kind, engine, stage: 'model',
+        cause: subscription ? 'engine_link_lost' : 'provider_http',
+        ...(!subscription && { providerHttpStatus: 429, providerErrorType: 'rate_limit_error' }),
+        runRef: opaqueRunRef('run_canary'), notice: 'posted', attempt: MAX_POST_DISPATCH_ATTEMPTS,
+        flueSubmissionRefs: [opaqueId('fluesubmission', 'submission_canary')],
+      });
+    });
+  }
+}
+
+test('a retry that succeeds, a superseded observation and a Stop have no failure ending', async t => {
+  const endings = captureEndings(t);
+  let attempt = 0;
+  const h = fakePorts(async options => {
+    if (++attempt === 1) throw new Error('canary');
+    await options.onDelivered?.('succeeded');
+  });
   assert.equal(await executeTurnJob(pendingJob(), h.ports, h.options), false);
-  assert.deepEqual(h.calls, ['recordAttempt("turn_1",1)']);
+  assert.equal(await executeTurnJob(pendingJob({ attempts: 1 }), h.ports, h.options), true);
   assert.deepEqual(h.retries, [undefined]);
+  const yielded = fakePorts(async () => { throw new AgentObservationYield(); });
+  await executeTurnJob(pendingJob({ enqueuedAt: Date.now(), dispatchReceipt: {
+    submissionId: 'canary', uid: 'canary', acceptedAt: new Date().toISOString(),
+  } }), yielded.ports, yielded.options);
+  const stopped = fakePorts(async options => { await options.onDelivered?.('stopped'); });
+  await executeTurnJob(pendingJob(), stopped.ports, stopped.options);
+  assert.deepEqual(endings(), []);
 });
 
 test('a run that claims its follow-ups records its attempt beside the claim, and goes on only once both are in', async () => {
@@ -334,7 +409,21 @@ test('a dispatch that needs reconciliation posts the recovery notice once and se
   assert.deepEqual(h.calls, ['recordAttempt("turn_1",1)', 'markError("turn_1")']);
 });
 
-test('exhausted reattachment posts the recovery notice fresh when the presentation is stuck', async () => {
+test('a Slack OAuth resume without a Sessions Run uses its new job ID even when neither recovery post is confirmed', async t => {
+  const endings = captureEndings(t);
+  const h = fakePorts(async () => { throw new SlackTransportError('chat.postMessage', 'canary_code'); },
+    async () => ({ workspaceId: 'T1', client: { chat: { postMessage: async () => { throw new Error('canary'); } } } }));
+  const job = pendingJob({
+    id: 'oauthresume:canary', attempts: MAX_POST_DISPATCH_ATTEMPTS - 1,
+    dispatchEnvelope: { instanceId: 'canary' } as never,
+  });
+  assert.equal(await executeTurnJob(job, h.ports, h.options), false);
+  assert.deepEqual(endings().map(r => [r.runRef, r.kind, r.stage, r.cause, r.notice]),
+    [[opaqueRunRef(job.id), 'resumed', 'delivery', 'delivery_failed', 'unknown']]);
+});
+
+test('exhausted reattachment posts the recovery notice fresh when the presentation is stuck', async (t) => {
+  const endings = captureEndings(t);
   const posted: Array<Record<string, unknown>> = [];
   const client = {
     chat: {
@@ -356,6 +445,7 @@ test('exhausted reattachment posts the recovery notice fresh when the presentati
   assert.equal(await executeTurnJob(job, h.ports, h.options), false);
   assert.equal(h.runs.length, 2);
   assert.equal(h.runs[1]?.replayTerminalResult, 'failure');
+  assert.deepEqual(endings().map(line => [line.stage, line.cause, line.notice]), [['delivery', 'delivery_failed', 'posted']]);
   assert.equal(posted.length, 1, 'the notice reaches the thread once');
   assert.equal(posted[0]!.text, DURABLE_RECOVERY_FAILURE_TEXT);
   assert.equal(posted[0]!.channel, 'D1');

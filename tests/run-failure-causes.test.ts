@@ -5,7 +5,7 @@ import { AgentRunError, type AgentInstanceHandle } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../src/agents/names.ts';
-import { routineModelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
+import { modelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { prompt } from '../src/observability/prompt.ts';
 import { ModelResolutionError } from '../src/config/errors.ts';
 import { ModelSelectionReadError, providerSetupRequired, RuntimeModelReadinessError } from '../src/config/installation-model-access.ts';
@@ -128,11 +128,11 @@ function observeStep(reason: string, submissionId: string, name = canary) {
     { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name, arguments: { key: canary } }] },
     { role: 'toolResult', toolCallId: 'call', toolName: name, content: [{ type: 'text', text: canary }] },
   ] };
-  steps.observe({ ...base, type: 'turn_request', request: { input } } as never, undefined, routineModelStepFacts);
+  steps.observe({ ...base, type: 'turn_request', request: { input } } as never, undefined, modelStepFacts, true);
   steps.observe({ ...base, type: 'turn', isError: true, durationMs: 12,
     request: { providerId: 'anthropic', requestedModel: 'claude-sonnet-4-6' },
     response: { finishReason: 'error', error: { message: reason } },
-  } as never, undefined, routineModelStepFacts);
+  } as never, undefined, modelStepFacts, true);
   steps.observe({ type: 'compaction', submissionId, isError: false, durationMs: 5 } as never);
 }
 

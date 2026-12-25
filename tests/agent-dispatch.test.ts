@@ -15,7 +15,6 @@ import { canonicalSlackMarkdownText, streamableSlackMarkdownPrefix } from '../sr
 import { SLACK_STREAM_ANSWER_TOOL_NAME } from '../src/slack/presentation-intent.ts';
 import type { AgentInstanceHandle } from '@flue/runtime';
 import { AgentInstanceExistsError, AgentInstanceNotFoundError, AgentRunError } from '@flue/runtime';
-import { opaqueId } from '../src/work/admission.ts';
 import type {
   FlueDispatchEnvelopeV1,
   FlueDispatchReceiptV1,
@@ -268,27 +267,22 @@ test('dispatch persists only the completed assistant step after an interrupted p
 test('dispatch diagnostics distinguish failed settlement from an empty completed reply without logging content', async (t) => {
   const logs: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
-  for (const stage of ['settlement_failed', 'invalid_result'] as const) {
+  for (const stage of ['model', 'result'] as const) {
     const dispatchState = state();
     await assert.rejects(() => promptSlackThreadAgent(promptInput(dispatchState, handle({
       async read() {
-        if (stage === 'settlement_failed') throw new AgentRunError({
+        if (stage === 'model') throw new AgentRunError({
           outcome: 'failed', submissionId: RECEIPT.submissionId,
           cause: { type: 'internal_error', message: 'private prompt Bearer secret' },
         });
         return { text: '', data: { private: ['Bearer secret'] }, metadata: {},
           submissionId: RECEIPT.submissionId };
       },
-    }))), (error: unknown) => error instanceof AgentPromptFailure && !error.retryable);
+    }))), (error: unknown) => error instanceof AgentPromptFailure && !error.retryable &&
+      error.diagnostic?.stage === stage && error.diagnostic.cause === (stage === 'model' ? 'unknown' : 'result_invalid'));
     assert.equal(dispatchState.flueSettlement?.outcome, 'failed');
   }
-  assert.deepEqual(logs, ['settlement_failed', 'invalid_result'].map((stage) => [
-    '[chickpea] agent dispatch failed:',
-    { stage, submissionRef: opaqueId('fluesubmission', RECEIPT.submissionId),
-      ...(stage === 'invalid_result' ? { hasText: false } : {
-        causes: [{ kind: 'AgentRunError' }, { kind: 'internal_error' }],
-      }) },
-  ]));
+  assert.deepEqual(logs, [], 'only the caller knows how the turn ended');
   assert.doesNotMatch(JSON.stringify(logs), /private|Bearer|secret|submission_dispatch_test/);
 });
 

@@ -1,3 +1,5 @@
+import { TurnFailureLog } from './turn-failure.ts';
+import { knownErrorKind } from './agent-failure-diagnostics.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
 import { planAllowsConnectionFileUpload } from '../connections/file-upload-tool.ts';
@@ -457,6 +459,8 @@ export interface RunTurnOptions {
    * durable relay runs the turn; absent emits nothing.
    */
   turnLatency?: TurnLatencyContext;
+  /** Shared with the relay that decides whether a thrown attempt is terminal. */
+  failureLog?: TurnFailureLog;
   /** Set by `runTurn` itself when `turnLatency` is present. */
   onSlackWrite?: (surface: TurnFirstWrite) => void;
   /** Set by `runTurn` itself when `turnLatency` is present: Slack acknowledged streamed answer text. */
@@ -640,7 +644,8 @@ export async function runTurn(
     }, followUps, receipts));
     tracker.emit(stopped ? 'stopped' : 'returned', answerRelease?.record());
   } catch (error) {
-    tracker.emit('threw', answerRelease?.record(), attemptEndReason(error));
+    const name = error instanceof Error ? error.name : undefined;
+    tracker.emit('threw', answerRelease?.record(), attemptEndReason(error), knownErrorKind(name) ? name : 'unknown');
     throw error;
   }
 }
@@ -710,6 +715,11 @@ async function runTurnAttempt(
   receipts: readonly TurnReadReceipt[],
 ): Promise<void> {
   const timeline = options.turnLatency?.timeline;
+  const failureLog = options.failureLog ?? new TurnFailureLog({
+    turn, id: options.turnId ?? `msg:${turn.channelId}:${turn.messageTs}`,
+    ...(options.runId && { runId: options.runId }), attempts: (options.runAttempt ?? 1) - 1,
+    ...(options.runtimePlanDecision && { runtimePlan: options.runtimePlanDecision.runtimePlan }),
+  }, options.flueDispatch);
   // The person's words across the request's messages, for every reader that
   // weighs what was asked rather than which message asked it.
   const requestText = followUps.length > 0 ? foldedRequestText(turn, followUps) : turn.text;
@@ -766,6 +776,7 @@ async function runTurnAttempt(
   ]);
   if (localOnly && (await import('../agents/engine-route.ts')).failureDelivered(frozenPresentation)) {
     await options.onDelivered?.('failed');
+    if (!options.replayTerminalResult) failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
     return;
   }
   const agentAvatarUrl = agentAvatarUrlForPresentation(
@@ -810,6 +821,7 @@ async function runTurnAttempt(
     });
     await repairPresenter.deliverFinal(failureFinalText(turn, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT), 'plain_text', 'error');
     await options.onDelivered?.();
+    if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: 'model_connection_missing' }, 'posted');
     await repairPresenter.markCanonicalPresentationFinalized();
     return;
   }
@@ -1407,7 +1419,7 @@ async function runTurnAttempt(
               }
               throw error;
             }
-            return { modelRepairText };
+            return { modelRepairText, modelRepairError: error };
           })
         : held && (wrongChat || retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
             !skipMemory && !options.flueDispatch?.flueSettlement
@@ -1429,6 +1441,7 @@ async function runTurnAttempt(
         sandboxUnavailableFallback: false,
         workLifecycle: undefined,
         modelRepairText: frozen.modelRepairText,
+        modelRepairError: 'modelRepairError' in frozen ? frozen.modelRepairError : undefined,
       };
     }
     const runtimePlanDecision = frozen?.decision ?? options.runtimePlanDecision;
@@ -1467,6 +1480,7 @@ async function runTurnAttempt(
       sandboxUnavailableFallback,
       workLifecycle,
       modelRepairText: undefined,
+      modelRepairError: undefined,
     };
   };
   let earlyStatusTurn: ReturnType<typeof registerStatusTurn> | undefined;
@@ -1594,6 +1608,7 @@ async function runTurnAttempt(
     modelRepairText,
   } = prepared;
   deliveryLifecycle = workLifecycle;
+  if (runtimePlanDecision) failureLog.plan = runtimePlanDecision.runtimePlan;
   const engineRoute = runtimePlanDecision?.runtimePlan.runtimeModelRoute;
   const reviewRunId = options.runId ?? options.turnId;
   // Asked now so the answer overlaps the context reads; awaited where the Agent is prompted.
@@ -1868,12 +1883,15 @@ async function runTurnAttempt(
   const finishDelivery = async (
     outcome?: 'succeeded' | 'no_op' | 'failed' | 'stopped',
     reviewOutcome: RunReviewOutcome | undefined = outcome,
+    onFailure?: () => void,
   ): Promise<void> => {
     await usageRecording;
     await publicDeliveries;
     // Delivery gets its durable tombstone before the best-effort repair so a
     // slow reporting backend can never make Slack retry already-delivered work.
     await options.onDelivered?.(outcome);
+    // Only the relay knows whether replaying its recovery notice ends the attempt.
+    if (!options.replayTerminalResult) onFailure?.();
     await presenter.markCanonicalPresentationFinalized();
     await usageRecorder?.repairAfterDelivery();
     const intent = turn.interactionIntent;
@@ -2069,7 +2087,7 @@ async function runTurnAttempt(
       await statusTurn.prepareFinal();
       await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
-      await finishDelivery('failed');
+      await finishDelivery('failed', 'failed', () => failureLog.end({ stage: 'authorization', cause: 'access_denied' }, 'posted'));
       await contextReadSettled;
       return;
     }
@@ -2083,7 +2101,9 @@ async function runTurnAttempt(
       await statusTurn.prepareFinal();
       await presenter.deliverFinal(failureFinalText(turn, modelRepairText), 'plain_text', 'error');
       await finishStatus('failure');
-      await finishDelivery('failed');
+      await finishDelivery('failed', 'failed', () => prepared.modelRepairError
+        ? failureLog.failed(prepared.modelRepairError, 'posted', 'prepare')
+        : failureLog.end({ stage: 'prepare', cause: 'model_route_unavailable' }, 'posted'));
       return;
     }
     // The network call is already chained behind status and lease. Record
@@ -2587,7 +2607,10 @@ async function runTurnAttempt(
             ...(isWebConversationId(turn.channelId)
               ? { dispatchAllowed: async () => await options.installationContext?.confirmWebTurn?.() === true }
               : {}),
-            ...(options.onTurnWork ? { onTurnWork: options.onTurnWork } : {}),
+            onTurnWork: work => {
+              failureLog.work = work;
+              options.onTurnWork?.(work);
+            },
             ...(options.onStalledRead ? { onStalledRead: options.onStalledRead } : {}),
             // What the reply waits for starts beside its settlement record.
             onSettlementObserved: (settled) => {
@@ -2693,7 +2716,6 @@ async function runTurnAttempt(
         await agentViewPresentation?.recordExecutionFailure(
           'agent execution stopped before the active milestone finished.',
         );
-        console.error('[chickpea] agent run failed:', sanitizeError(err));
         const modelNotInvoked = agentFailureBeforeModelInvocation(err);
         await workLifecycle?.settleExecution({
           outcome: modelNotInvoked ? 'not_submitted' : 'failed',
@@ -2715,7 +2737,7 @@ async function runTurnAttempt(
             });
           }
           await finishStatus('failure');
-          await finishDelivery('failed');
+          await finishDelivery('failed', 'failed', () => failureLog.failed(err, 'not_posted', 'model'));
           return;
         }
         const recoveredText = await options.beforeDelivery?.();
@@ -2765,7 +2787,7 @@ async function runTurnAttempt(
           : presenter.deliverFinal(shownText, 'plain_text', 'error'));
         if (refusalReply?.ownerNote) await presenter.deliverPrivateNote(refusalReply.ownerNote);
         await finishStatus('failure');
-        await finishDelivery('failed');
+        await finishDelivery('failed', 'failed', () => failureLog.failed(err, 'posted', 'model'));
         return;
       }
     }
@@ -2837,7 +2859,9 @@ async function runTurnAttempt(
       if (!finalized.created &&
           (finalized.outbox.status === 'delivered' || finalized.outbox.status === 'failed')) {
         await finishStatus(finalized.outbox.status === 'delivered' ? 'answer' : 'failure');
-        await finishDelivery(undefined, finalized.outbox.status === 'delivered' ? 'succeeded' : 'failed');
+        await finishDelivery(undefined, finalized.outbox.status === 'delivered' ? 'succeeded' : 'failed',
+          finalized.outbox.status === 'failed'
+            ? () => failureLog.end({ stage: 'delivery', cause: 'delivery_failed' }, 'unknown') : undefined);
         return;
       }
       await options.onDeferredTerminal?.();
@@ -2923,7 +2947,7 @@ async function runTurnAttempt(
       await statusTurn.prepareFinal();
       await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
-      await finishDelivery('failed');
+      await finishDelivery('failed', 'failed', () => failureLog.end({ stage: 'authorization', cause: 'access_denied' }, 'posted'));
       return;
     }
     // Access ended: only a coding turn's recovered notice still posts, never the draft.

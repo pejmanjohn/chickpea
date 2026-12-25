@@ -10,10 +10,6 @@ async function recorded(read: () => Promise<boolean>) {
   finally { clearTimeout(timer); }
 }
 
-export function stoppedJob(id: string, env?: PlatformEnv) {
-  return recorded(async () => (await getSlackStateStore(env).turnJobView?.(id))?.job?.stop?.role === 'stopped');
-}
-
 export function stoppedSubmission(instance?: string, submission?: string) {
   return recorded(async () => {
     if (!instance || !submission) return false;

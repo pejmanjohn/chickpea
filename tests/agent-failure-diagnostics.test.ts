@@ -3,7 +3,8 @@ import { test } from 'node:test';
 
 import { normalizeContext, type AssistantMessageEvent, type Model } from '@earendil-works/pi-ai';
 import type { FlueObservation } from '@flue/runtime';
-import { agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics, settlementFailureFacts } from '../src/slack/agent-failure-diagnostics.ts';
+import { ModelStepMarks } from '../src/observability/runtime-latency.ts';
+import { agentFailureDiagnosticsInterceptor, modelStepFacts, settlementFailureFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { opaqueId } from '../src/work/admission.ts';
 import { AgentPromptFailure, StateStoreUnavailable } from '../src/slack/flue-dispatch.ts';
@@ -65,7 +66,7 @@ function terminalEvent(overrides: Partial<ModelTurn> = {}): ModelTurn {
     submissionId: 'private-submission', turnId: 'private-turn', durationMs: 1,
     v: 3, eventIndex: 1, timestamp: '2026-09-03T18:00:00Z',
     request: { providerId: 'cloudflare', providerName: 'private-provider',
-      requestedModel: 'private-model', api: 'private-api' },
+      requestedModel: 'synthetic', api: 'private-api' },
     response: {
       finishReason: 'length', providerFinishReason: 'length',
       output: { role: 'assistant', content: [{ type: 'thinking', thinking: 'private reasoning' }] },
@@ -89,23 +90,19 @@ test('a retried turn names the failure it retries and its cause, never the text'
   )), [{ kind: 'WorkStateError', workStateCode: 'work_execution_conflict' }]);
 });
 
-test('empty model completion diagnostics retain finish and token facts but no content', (t) => {
-  const logs: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
-  observeAgentResultDiagnostics(terminalEvent(), context);
-  assert.deepEqual(logs, [[
-    '[chickpea] agent model returned no text:', {
-      submissionRef: opaqueId('fluesubmission', 'private-submission'),
-      finishReason: 'length', providerFinishReason: 'length',
-      requestedMaxTokens: null, inputTokens: 200, cacheReadTokens: 0, outputTokens: 256, hasText: false,
-      hasThinking: true, hasToolCalls: false,
-    },
-  ]]);
-  assert.doesNotMatch(JSON.stringify(logs), /private|reasoning/);
-});
+function observedStep(event: ModelTurn) {
+  const logs: Record<string, unknown>[] = [];
+  new ModelStepMarks(Date.now, { info(line) { logs.push(line); } }).observe(event, undefined, modelStepFacts);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]!.event, 'model_step');
+  assert.equal(logs[0]!.flueSubmissionRef, opaqueId('fluesubmission', 'private-submission'));
+  assert.doesNotMatch(JSON.stringify(logs), /private|reasoning|canary/);
+  return logs[0]!;
+}
 
-test('model diagnostics ignore valid text, normal tool calls, compaction and other agents', (t) => {
-  const logger = t.mock.method(console, 'error', () => {});
+test('only an empty Agent completion marks the model step blank', () => {
+  const line = observedStep(terminalEvent());
+  assert.deepEqual([line.blank, line.outcome, line.inputTokens, line.outputTokens], [true, 'length', 200, 256]);
   for (const event of [
     terminalEvent({ response: { finishReason: 'stop', output: {
       role: 'assistant', content: [{ type: 'text', text: 'done' }],
@@ -114,9 +111,7 @@ test('model diagnostics ignore valid text, normal tool calls, compaction and oth
       role: 'assistant', content: [{ type: 'toolCall', id: 'private', name: 'private', arguments: {} }],
     } } }),
     terminalEvent({ purpose: 'compaction' }),
-  ]) observeAgentResultDiagnostics(event, context);
-  observeAgentResultDiagnostics(terminalEvent(), { ...context, agentName: 'other-agent' });
-  assert.equal(logger.mock.callCount(), 0);
+  ]) assert.equal(observedStep(event).blank, undefined);
 });
 
 test('serialized provider failures retain fixed transport facts without error bodies', (t) => {
@@ -133,10 +128,9 @@ test('serialized provider failures retain fixed transport facts without error bo
     ['OpenAI API error (999): private', {}],
     ['constructor', {}],
   ] as const) {
-    observeAgentResultDiagnostics(terminalEvent({ isError: true, response: {
+    const facts = observedStep(terminalEvent({ isError: true, response: {
       finishReason: 'error', error: { type: 'unknown', message },
-    } }), context);
-    const facts = logs.at(-1)![1] as Record<string, unknown>;
+    } }));
     assert.deepEqual(Object.fromEntries(Object.entries(facts).filter(([key]) =>
       key === 'providerFailureKind' || key === 'providerHttpStatus')), expected);
   }
@@ -147,10 +141,8 @@ test('an HTTP provider failure keeps only the fixed error type and code from its
   const logs: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
   const facts = (message: string) => {
-    observeAgentResultDiagnostics(terminalEvent({ isError: true, response: {
-      finishReason: 'error', error: { type: 'unknown', message },
-    } }), context);
-    const record = logs.at(-1)![1] as Record<string, unknown>;
+    const record = settlementFailureFacts({ type: 'unknown', message })[0]!;
+    logs.push([record]);
     return Object.fromEntries(Object.entries(record).filter(([key]) =>
       ['providerFailureKind', 'providerHttpStatus', 'providerBodyKind', 'providerErrorType', 'providerErrorCode', 'providerEdgeErrorCode'].includes(key)));
   };
@@ -191,33 +183,23 @@ test('an HTTP provider failure keeps only the fixed error type and code from its
   assert.doesNotMatch(JSON.stringify(logs), /private|prose|edge page|html|trailer/);
 });
 
-// Defects caught: only three stream codes recognized, so a policy code read
-// as `errorCode other` with no provider fact (#775's activity log).
-test('a failed response keeps any provider code token, never its message', (t) => {
-  const logs: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
+test('a failed model step retains only known provider code tokens', () => {
   const facts = (message: string) => {
-    observeAgentResultDiagnostics(terminalEvent({ isError: true, response: {
+    const record = observedStep(terminalEvent({ isError: true, response: {
       finishReason: 'error', error: { type: '_OTHER', message },
-    } }), context);
-    const record = logs.at(-1)![1] as Record<string, unknown>;
+    } }));
     return [record.providerFailureKind, record.providerErrorCode, record.errorCode];
   };
-  for (const code of ['invalid_prompt', 'misalignment_policy_violation', 'bio_policy', 'context_length_exceeded']) {
-    assert.deepEqual(facts(`${code}: private policy prose`), ['provider_stream_error', code, 'other'], code);
-    assert.deepEqual(facts(`Error Code ${code}: private`), ['provider_stream_error', code, 'other'], code);
+  for (const code of ['invalid_prompt', 'misalignment_policy_violation', 'context_length_exceeded']) {
+    assert.deepEqual(facts(`${code}: private policy prose`), ['provider_stream_error', code, undefined]);
+    assert.deepEqual(facts(`Error Code ${code}: private`), ['provider_stream_error', code, undefined]);
   }
-  assert.deepEqual(facts('Error Code overloaded: private'), ['provider_stream_error', 'overloaded', 'other'],
-    'after pi-ai\'s prefix, a one-word code too');
-  for (const prose of [
-    'private: prose', 'Private prose: x', 'two words: private', `a_${'x'.repeat(39)}: private`,
-    'invalid_prompt private', '_leading: private', 'trailing_: private',
-  ]) {
-    assert.deepEqual(facts(prose), [undefined, undefined, 'other'], prose);
+  assert.deepEqual(facts('canary_code: private'), ['provider_stream_error', undefined, undefined]);
+  for (const prose of ['private: prose', 'Private prose: x', 'invalid_prompt private', '_leading: private', 'trailing_: private']) {
+    assert.deepEqual(facts(prose), [undefined, undefined, undefined], prose);
   }
   assert.deepEqual(settlementFailureFacts({ type: 'operation_failed', meta: { reason: 'invalid_prompt: private' } }),
     [{ kind: 'operation_failed', providerFailureKind: 'provider_stream_error', providerErrorCode: 'invalid_prompt' }]);
-  assert.doesNotMatch(JSON.stringify(logs), /private|prose/);
 });
 
 // Defects caught: the code of an error OpenAI sends inside the stream lost
@@ -261,10 +243,9 @@ test('an error OpenAI sends inside the stream reaches the failure line with its 
     return last?.type === 'error' ? last.error.errorMessage : undefined;
   };
   const failed = (turnId: string, message: string | undefined) => {
-    observeAgentResultDiagnostics(terminalEvent({ turnId, isError: true, response: {
+    const record = observedStep(terminalEvent({ turnId, isError: true, response: {
       finishReason: 'error', error: { type: '_OTHER', ...(message === undefined ? {} : { message }) },
-    } }), context);
-    const record = logs.at(-1)![1] as Record<string, unknown>;
+    } }));
     return [record.providerFailureKind, record.providerErrorCode];
   };
 
@@ -278,24 +259,6 @@ test('an error OpenAI sends inside the stream reaches the failure line with its 
   assert.equal(await step(), 'private policy prose');
   assert.equal(requests, 2);
   assert.doesNotMatch(JSON.stringify(logs), /private/);
-});
-
-test('model diagnostics bound arbitrary provider facts and cannot interrupt execution', (t) => {
-  const logs: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
-  const event = terminalEvent({
-    request: { ...terminalEvent().request, maxTokens: Infinity },
-    response: { finishReason: 'private', providerFinishReason: 'private',
-      usage: { ...terminalEvent().response.usage!, output: -1 } },
-  });
-  observeAgentResultDiagnostics(event, context);
-  assert.deepEqual(logs[0]?.[1], {
-    submissionRef: opaqueId('fluesubmission', 'private-submission'),
-    finishReason: 'other', providerFinishReason: 'other', requestedMaxTokens: null,
-    inputTokens: 200, cacheReadTokens: 0, outputTokens: null, hasText: false, hasThinking: false, hasToolCalls: false,
-  });
-  t.mock.method(console, 'error', () => { throw new Error('unavailable'); });
-  assert.doesNotThrow(() => observeAgentResultDiagnostics(event, context));
 });
 
 test('Agent failure diagnostics retain throw-site metadata before Flue replaces unexpected errors', async (t) => {
@@ -314,9 +277,8 @@ test('Agent failure diagnostics retain throw-site metadata before Flue replaces 
     (actual) => actual === error,
   );
   assert.deepEqual(logs, [[
-    '[chickpea] agent execution failed:',
     {
-      submissionRef: opaqueId('fluesubmission', context.submissionId),
+      component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: opaqueId('fluesubmission', context.submissionId),
       causes: [
         { kind: 'Error', frames: [] },
         {
@@ -342,8 +304,8 @@ test('diagnostics bound cyclic causes, discard arbitrary fields, and never repla
     () => agentFailureDiagnosticsInterceptor(operation, context, async () => { throw error; }),
     (actual) => actual === error,
   );
-  assert.deepEqual(logs[0]?.[1], {
-    submissionRef: opaqueId('fluesubmission', context.submissionId),
+  assert.deepEqual(logs[0]?.[0], {
+    component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: opaqueId('fluesubmission', context.submissionId),
     causes: [{ kind: 'unknown', frames: [] }],
   });
   t.mock.method(console, 'error', () => { throw new Error('logging unavailable'); });
@@ -383,68 +345,44 @@ test('diagnostic output is bounded for deep chains, large stacks, and non-Error 
     (actual) => actual === error,
   );
   const expectedFrame = { fileRef: opaqueId('errorfile', 'index.js'), line: 100, column: 12 };
-  assert.deepEqual(logs[0]?.[1], {
-    submissionRef: opaqueId('fluesubmission', context.submissionId),
+  assert.deepEqual(logs[0]?.[0], {
+    component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: opaqueId('fluesubmission', context.submissionId),
     causes: Array.from({ length: 4 }, () => ({ kind: 'Error', frames: Array(4).fill(expectedFrame) })),
   });
   await assert.rejects(
     () => agentFailureDiagnosticsInterceptor(operation, context, async () => { throw { message: 'private' }; }),
     (actual) => typeof actual === 'object',
   );
-  assert.deepEqual(logs[1]?.[1], {
-    submissionRef: opaqueId('fluesubmission', context.submissionId),
+  assert.deepEqual(logs[1]?.[0], {
+    component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: opaqueId('fluesubmission', context.submissionId),
     causes: [{ kind: 'non_error', frames: [] }],
   });
   assert.doesNotMatch(JSON.stringify(logs), /private/);
 });
 
 
-test('failed model turns retain bounded facts even after partial text and tools', (t) => {
-  const logs: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
-  observeAgentResultDiagnostics(terminalEvent({ isError: true, response: {
-    ...terminalEvent().response,
-    finishReason: 'error', providerFinishReason: 'private vendor finish',
-    output: { role: 'assistant', content: [
-      { type: 'text', text: 'private output' },
-      { type: 'thinking', thinking: 'private reasoning' },
-      { type: 'toolCall', id: 'private-id', name: 'private-tool', arguments: { credential: 'private' } },
-    ] },
-    error: { type: 'cloudflare_ai_binding_error', message: 'private provider body',
-      stack: '/private/path', meta: { status: 429, statusText: 'private text', arbitrary: 'private' } },
-  } }), context);
-  assert.deepEqual(logs, [['[chickpea] agent model turn failed:', {
-    submissionRef: opaqueId('fluesubmission', 'private-submission'),
-    finishReason: 'error', providerFinishReason: 'other', requestedMaxTokens: null,
-    inputTokens: 200, cacheReadTokens: 0, outputTokens: 256,
-    hasText: true, hasThinking: true, hasToolCalls: true,
-    errorCode: 'cloudflare_ai_binding_error', status: 429,
-  }]]);
-  assert.doesNotMatch(JSON.stringify(logs), /private|credential|provider body|reasoning/);
-});
-
-test('failed finish states are observed without error flags and arbitrary error codes never escape', (t) => {
-  const logs: unknown[][] = [];
-  t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
-  for (const finishReason of ['error', 'aborted']) {
-    observeAgentResultDiagnostics(terminalEvent({ isError: false, response: {
-      finishReason, error: { type: 'private type', code: 'private code', message: 'ECONNRESET private body',
-        meta: { status: 1000 } },
-      usage: { ...terminalEvent().response.usage!, input: NaN, cacheRead: -1, output: Infinity },
-    } }), context);
+test('failed steps keep only bounded evidence after partial text and tools, even without the error flag', () => {
+  for (const finishReason of ['error', 'aborted'] as const) {
+    const line = observedStep(terminalEvent({ response: {
+      ...terminalEvent().response, finishReason, providerFinishReason: 'private vendor finish',
+      output: { role: 'assistant', content: [
+        { type: 'text', text: 'private output' },
+        { type: 'thinking', thinking: 'private reasoning' },
+        { type: 'toolCall', id: 'private-id', name: 'private-tool', arguments: { credential: 'private' } },
+      ] },
+      error: { type: 'cloudflare_ai_binding_error', message: 'private provider body',
+        stack: '/private/path', meta: { status: 429, statusText: 'private text', arbitrary: 'private' } },
+    } }));
+    assert.deepEqual([line.outcome, line.errorCode, line.providerHttpStatus, line.toolCalls],
+      [finishReason, 'cloudflare_ai_binding_error', 429, 1]);
   }
-  for (const entry of logs) {
-    assert.equal(entry[0], '[chickpea] agent model turn failed:');
-    assert.deepEqual({ ...(entry[1] as object), finishReason: 'ignored' }, {
-      submissionRef: opaqueId('fluesubmission', 'private-submission'),
-      finishReason: 'ignored', providerFinishReason: null, requestedMaxTokens: null,
-      inputTokens: null, cacheReadTokens: null, outputTokens: null,
-      hasText: false, hasThinking: false, hasToolCalls: false, errorCode: 'other', status: null,
-    });
-  }
-  assert.doesNotMatch(JSON.stringify(logs), /private|ECONNRESET/);
-  t.mock.method(console, 'error', () => { throw new Error('private logger failure'); });
-  assert.doesNotThrow(() => observeAgentResultDiagnostics(terminalEvent({ isError: true }), context));
+  const bounded = observedStep(terminalEvent({ isError: true, response: {
+    finishReason: 'error', error: { type: 'private', code: 'canary_code', meta: { status: 1000 } },
+    usage: { ...terminalEvent().response.usage!, input: NaN, output: Infinity },
+  } }));
+  assert.deepEqual([bounded.providerHttpStatus, bounded.inputTokens, bounded.outputTokens], [undefined, undefined, undefined]);
+  const unavailable = new ModelStepMarks(Date.now, { info() { throw new Error('private logger failure'); } });
+  assert.doesNotThrow(() => unavailable.observe(terminalEvent({ isError: true }), undefined, modelStepFacts));
 });
 
 test('the installed provider SDK pipeline yields the edge code through the doubled status prefix', async (t) => {
@@ -466,10 +404,8 @@ test('the installed provider SDK pipeline yields the edge code through the doubl
   const logs: unknown[][] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => { logs.push(args); });
   const facts = (message: string) => {
-    observeAgentResultDiagnostics(terminalEvent({ isError: true, response: {
-      finishReason: 'error', error: { type: 'unknown', message },
-    } }), context);
-    const record = logs.at(-1)![1] as Record<string, unknown>;
+    const record = settlementFailureFacts({ type: 'unknown', message })[0]!;
+    logs.push([record]);
     return Object.fromEntries(Object.entries(record).filter(([key]) =>
       ['providerFailureKind', 'providerHttpStatus', 'providerBodyKind', 'providerErrorType', 'providerErrorCode', 'providerEdgeErrorCode'].includes(key)));
   };

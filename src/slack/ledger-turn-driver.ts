@@ -1,3 +1,4 @@
+import { TurnFailureLog } from './turn-failure.ts';
 import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
@@ -243,6 +244,7 @@ export function createLedgerSlackRunHandler(
           return { kind: 'settled', reasonCode: WEB_TURN_REFUSED_REASON, terminalDisposition: 'skipped' };
         }
         await options.turns.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+        if (job.stop?.role !== 'stopped') new TurnFailureLog(job, job).end({ cause: 'credential_unavailable', stage: 'authorization' }, 'not_posted');
         await clearActiveWork(options, job);
         return { kind: 'recovery_required', reasonCode: 'slack_installation_unavailable' };
       }
@@ -251,6 +253,7 @@ export function createLedgerSlackRunHandler(
     const client = installationContext?.client ?? options.client;
     if (!client) {
       await options.turns.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+      if (job.stop?.role !== 'stopped') new TurnFailureLog(job, job).end({ cause: 'credential_unavailable', stage: 'authorization' }, 'not_posted');
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'slack_installation_unavailable' };
     }
@@ -286,6 +289,7 @@ export function createLedgerSlackRunHandler(
         ? { stageTurnInput: options.turns.stageTurnInput.bind(options.turns) }
         : {}),
     };
+    const failureLog = new TurnFailureLog(job, flueDispatch);
     try {
       await executeTurn(job.turn, job.assignment, options.platformEnv, {
         client,
@@ -307,6 +311,7 @@ export function createLedgerSlackRunHandler(
           ? { getThreadContinuation: options.turns.getThreadContinuation.bind(options.turns) }
           : {}),
         flueDispatch,
+        failureLog,
         workStore: options.work,
         ...(options.presentationState
           ? {
@@ -364,7 +369,7 @@ export function createLedgerSlackRunHandler(
       if (error instanceof AgentPromptFailure && error.recoveryRequired) {
         return deliverDurableRecoveryFailure(
           options, claim, job, client, installationContext,
-          'flue_dispatch_reconciliation_required', flueDispatch, frozenPlan,
+          'flue_dispatch_reconciliation_required', flueDispatch, frozenPlan, failureLog, error,
         );
       }
       if (error instanceof WebTurnUnstaged && webWaitOpen(job, now())) {
@@ -375,12 +380,12 @@ export function createLedgerSlackRunHandler(
         if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
           return deliverDurableRecoveryFailure(
             options, claim, job, client, installationContext,
-            'post_dispatch_attempts_exhausted', flueDispatch, frozenPlan,
+            'post_dispatch_attempts_exhausted', flueDispatch, frozenPlan, failureLog, error,
           );
         }
         return { kind: 'requeue', reasonCode: 'flue_reattachment_interrupted' };
       }
-      return classifyExecutionFailure(options, claim, job, client, attempt, now);
+      return classifyExecutionFailure(options, claim, job, client, attempt, now, failureLog, error);
     }
     const run = await options.work.getRun(claim.run.id);
     if (run?.status === 'settled') {
@@ -391,10 +396,11 @@ export function createLedgerSlackRunHandler(
     if (run?.status === 'recovery_required') {
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
+      failureLog.failed(undefined, 'unknown');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
-    return classifyExecutionFailure(options, claim, job, client, attempt, now);
+    return classifyExecutionFailure(options, claim, job, client, attempt, now, failureLog);
   };
 }
 
@@ -407,6 +413,8 @@ async function deliverDurableRecoveryFailure(
   reasonCode: string,
   dispatch: Pick<SlackFlueDispatchState, 'dispatchReceipt' | 'flueSettlement'>,
   plan: RuntimePlanV2 | undefined,
+  failureLog: TurnFailureLog,
+  error: unknown,
 ): Promise<RunDriverHandlerResult> {
   const recoveryText = await givenUpRecoveryText(options.platformEnv, dispatch, plan, job.turn.channelId);
   try {
@@ -433,6 +441,7 @@ async function deliverDurableRecoveryFailure(
         await clearActiveWork(options, job);
       },
     });
+    failureLog.failed(error, 'posted');
     // The user now has a terminal explanation, but the original dispatched
     // execution is still ambiguous. Keep the canonical Run in recovery so the
     // driver releases its lease with the true execution outcome instead of
@@ -441,7 +450,7 @@ async function deliverDurableRecoveryFailure(
   } catch {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     // The thread must not end on a truncated prefix with no word.
-    await postRecoveryNoticeBestEffort({
+    const posted = await postRecoveryNoticeBestEffort({
       client,
       state: options.presentationState,
       runId: claim.run.id,
@@ -451,6 +460,7 @@ async function deliverDurableRecoveryFailure(
       text: recoveryText,
     });
     await options.turns.markRecoveryRequired(job.id, reasonCode);
+    failureLog.failed(error, posted ? 'posted' : 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode };
   }
@@ -464,6 +474,7 @@ async function deliverPersistedResponse(
   attempt: number,
   now: () => number,
 ): Promise<RunDriverHandlerResult> {
+  const failureLog = new TurnFailureLog(job, job);
   let run = await options.work.getRun(claim.run.id);
   const rendered = run?.renderedPayloadRef
     ? await options.work.getContent(run.renderedPayloadRef)
@@ -471,6 +482,7 @@ async function deliverPersistedResponse(
   if (!run || !rendered?.body) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);
+    failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode: 'ledger_render_missing' };
   }
@@ -516,6 +528,7 @@ async function deliverPersistedResponse(
     } catch (error) {
       if (error instanceof PersistedSlackDeliveryError || attempt >= MAX_TURN_ATTEMPTS) {
         await options.turns.markRecoveryRequired(job.id, 'slack_file_fallback_unavailable');
+        failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
         await clearActiveWork(options, job);
         return { kind: 'recovery_required', reasonCode: 'slack_file_fallback_unavailable' };
       }
@@ -534,6 +547,7 @@ async function deliverPersistedResponse(
   )) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markRecoveryRequired(job.id, 'slack_presentation_effect_unresolved');
+    failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode: 'slack_presentation_effect_unresolved' };
   }
@@ -564,6 +578,10 @@ async function deliverPersistedResponse(
     });
     await recordRecoveredPublicReply(options, job, run, presentation.stream.messageTs);
     await options.turns.markDelivered(job.id);
+    if (presentation?.schemaVersion === 3 && presentation.terminalDelivery.state === 'intended' &&
+        presentation.terminalDelivery.result === 'failure') {
+      failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
+    }
     await markRecoveredPresentationFinalized(options.presentationState, presentation);
     await clearActiveWork(options, job);
     return { kind: 'completed' };
@@ -596,6 +614,7 @@ async function deliverPersistedResponse(
     // repair path. Stop claims until its external effect is reconciled.
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markRecoveryRequired(job.id, 'slack_presentation_effect_unresolved');
+    failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode: 'slack_presentation_effect_unresolved' };
   }
@@ -637,6 +656,10 @@ async function deliverPersistedResponse(
     await recordRecoveredPublicReply(options, job, run,
       parseSlackDeliveryRef(delivered.deliveryRef)?.messageTs);
     await options.turns.markDelivered(job.id);
+    if (presentation?.schemaVersion === 3 && presentation.terminalDelivery.state === 'intended' &&
+        presentation.terminalDelivery.result === 'failure') {
+      failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
+    }
     await markRecoveredPresentationFinalized(
       options.presentationState,
       settledPresentation,
@@ -665,12 +688,14 @@ async function deliverPersistedResponse(
     } catch {
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
+      failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'delivery_receipt_persist_unknown' };
     }
     if (failure.outcome === 'unknown') {
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
+      failureLog.end({ cause: 'delivery_failed', stage: 'delivery' }, 'unknown');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -684,6 +709,7 @@ async function deliverPersistedResponse(
       });
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
+      failureLog.failed(error, 'not_posted', 'delivery');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -851,11 +877,14 @@ async function classifyExecutionFailure(
   client: WebClient,
   attempt: number,
   now: () => number,
+  failureLog: TurnFailureLog,
+  error?: unknown,
 ): Promise<RunDriverHandlerResult> {
   const run = await options.work.getRun(claim.run.id);
   if (!run) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);
+    failureLog.failed(error, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'recovery_required', reasonCode: 'ledger_run_missing' };
   }
@@ -867,6 +896,7 @@ async function classifyExecutionFailure(
   if (run.status === 'recovery_required' || run.deliveryStatus === 'unknown') {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);
+    failureLog.failed(error, 'unknown');
     await clearActiveWork(options, job);
     return { kind: 'completed' };
   }
@@ -881,6 +911,7 @@ async function classifyExecutionFailure(
       });
       await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
       await options.turns.markError(job.id);
+      failureLog.failed(error, 'not_posted', 'delivery');
       await clearActiveWork(options, job);
       return { kind: 'completed' };
     }
@@ -893,6 +924,7 @@ async function classifyExecutionFailure(
       if (attempt >= MAX_TURN_ATTEMPTS) {
         await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
         await options.turns.markError(job.id);
+        failureLog.failed(error, 'unknown');
         await clearActiveWork(options, job);
         return { kind: 'recovery_required', reasonCode: 'ledger_turn_attempts_exhausted' };
       }
@@ -901,6 +933,7 @@ async function classifyExecutionFailure(
   }
   await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
   await options.turns.markError(job.id);
+  failureLog.failed(error, 'unknown');
   await clearActiveWork(options, job);
   return { kind: 'recovery_required', reasonCode: 'ledger_turn_outcome_ambiguous' };
 }

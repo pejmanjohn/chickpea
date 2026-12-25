@@ -1,5 +1,5 @@
-import { classifyPromptFailure, prompt } from '../observability/prompt.ts';
-import type { FlueEventContext, FlueExecutionInterceptor, FlueObservation } from '@flue/runtime';
+import { prompt } from '../observability/prompt.ts';
+import type { FlueExecutionInterceptor, FlueObservation } from '@flue/runtime';
 
 import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME, CHICKPEA_SLACK_AGENT_NAME } from '../agents/names.ts';
 import { takeProviderStreamErrorCode } from '../model-compat/provider-stream-errors.ts';
@@ -19,10 +19,6 @@ const ERROR_KINDS = new Set([
 const SLACK_ERROR_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 const WORK_STATE_CODE = /^[a-z][a-z0-9_]{0,47}$/;
-
-const FINISH_REASONS = new Set([
-  'stop', 'length', 'toolUse', 'error', 'aborted', 'tool_calls', 'function_call', 'eos',
-]);
 
 // Exact structured codes only. Never infer a code from provider error prose.
 const MODEL_ERROR_CODES = new Set([
@@ -272,7 +268,7 @@ const PROVIDER_WORDS = new Set([
   'api_error', 'authentication_error', 'billing_error', 'invalid_request_error', 'not_found_error',
   'overloaded_error', 'permission_error', 'rate_limit_error', 'server_error', 'tokens',
   'context_length_exceeded', 'invalid_api_key', 'invalid_prompt', 'insufficient_quota', 'model_not_found',
-  'rate_limit_exceeded', 'request_too_large', 'service_unavailable', 'timeout',
+  'rate_limit_exceeded', 'misalignment_policy_violation', 'request_too_large', 'service_unavailable', 'timeout',
 ]);
 
 export function closedProviderFacts(facts: Record<string, unknown>) {
@@ -288,8 +284,29 @@ export function closedProviderFacts(facts: Record<string, unknown>) {
   };
 }
 
-/** Keep a routine's diagnostics on the step itself, including steps Flue later retries. */
-export function routineModelStepFacts(event: Extract<FlueObservation, { type: 'turn' }>) {
+const TURN_SLACK_CODES = new Set([
+  'msg_too_long', 'channel_not_found', 'not_in_channel', 'is_archived', 'invalid_auth', 'token_revoked',
+  'missing_scope', 'ratelimited', 'invalid_blocks', 'message_not_found', 'thread_not_found', 'fatal_error',
+  'internal_error', 'request_timeout', 'service_unavailable', 'slack_unreachable', 'gateway_rate_limited',
+]);
+
+export function knownTurnSlackCode(value: unknown): value is string {
+  return typeof value === 'string' && TURN_SLACK_CODES.has(value);
+}
+
+// Attempt logs get the same closed vocabulary as the terminal record.
+export function attemptFailureFacts(error: unknown) {
+  return settlementFailureFacts(error).map(facts => ({
+    kind: facts.kind, ...closedProviderFacts(facts),
+    ...(facts.platformReset ? { platformReset: facts.platformReset } : {}),
+    ...(facts.presentationFailureKind ? { presentationFailureKind: facts.presentationFailureKind } : {}),
+    ...(knownTurnSlackCode(facts.slackErrorCode) ? { slackErrorCode: facts.slackErrorCode } : {}),
+    ...(facts.slackEffectOutcome ? { slackEffectOutcome: facts.slackEffectOutcome } : {}),
+  }));
+}
+
+/** Keep the Agent's diagnostics on the step itself, including steps Flue later retries. */
+export function modelStepFacts(event: Extract<FlueObservation, { type: 'turn' }>) {
   const { error, finishReason, output } = event.response;
   if (!event.isError && finishReason !== 'error' && finishReason !== 'aborted') {
     return event.purpose === 'agent' && !output?.content.some(part =>
@@ -303,55 +320,6 @@ export function routineModelStepFacts(event: Extract<FlueObservation, { type: 't
     ...closedProviderFacts(!facts.providerFailureKind && stream
       ? { providerFailureKind: 'provider_stream_error', providerErrorCode: stream } : facts),
   };
-}
-
-/** Retain failed/empty model-turn facts, including attempts later recovered by Flue. */
-export function observeAgentResultDiagnostics(
-  event: FlueObservation,
-  context: Pick<FlueEventContext, 'agentName'>,
-): void {
-  if (context.agentName !== CHICKPEA_SLACK_AGENT_NAME || event.type !== 'turn' ||
-      event.purpose !== 'agent') return;
-  try {
-    if (prompt.getStore()?.stopped) return;
-    const content = event.response.output?.content ?? [];
-    const hasText = content.some((block) => block.type === 'text' && block.text.length > 0);
-    const hasToolCalls = content.some((block) => block.type === 'toolCall');
-    const failed = event.isError || event.response.finishReason === 'error' ||
-      event.response.finishReason === 'aborted';
-    if (!failed && (hasText || (event.response.finishReason === 'toolUse' && hasToolCalls))) return;
-    const finishReason = (value: string | undefined) =>
-      value === undefined ? null : FINISH_REASONS.has(value) ? value : 'other';
-    const tokenCount = (value: number | undefined) =>
-      value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
-    const errorCode = event.response.error?.code ?? event.response.error?.type;
-    const status = event.response.error?.meta?.status;
-    const messageFacts = failed ? serializedProviderFailure(event.response.error?.message) : {};
-    // The code of an error OpenAI sent inside the stream, which the message lacks.
-    const streamErrorCode = takeProviderStreamErrorCode(event.turnId);
-    classifyPromptFailure(stopped => !stopped && console.error(failed ? '[chickpea] agent model turn failed:' : '[chickpea] agent model returned no text:', {
-      submissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : null,
-      finishReason: finishReason(event.response.finishReason),
-      providerFinishReason: finishReason(event.response.providerFinishReason),
-      requestedMaxTokens: tokenCount(event.request.maxTokens),
-      inputTokens: tokenCount(event.response.usage?.input),
-      cacheReadTokens: tokenCount(event.response.usage?.cacheRead),
-      outputTokens: tokenCount(event.response.usage?.output),
-      hasText,
-      hasThinking: content.some((block) => block.type === 'thinking'),
-      hasToolCalls,
-      ...(failed ? {
-        ...(messageFacts.providerFailureKind === undefined && streamErrorCode
-          ? { providerFailureKind: 'provider_stream_error', providerErrorCode: streamErrorCode }
-          : messageFacts),
-        errorCode: errorCode === undefined ? null : MODEL_ERROR_CODES.has(errorCode) ? errorCode : 'other',
-        status: typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
-          ? status : null,
-      } : {}),
-    }));
-  } catch {
-    // Never interrupt execution, even when diagnostics are unavailable.
-  }
 }
 
 // Catch before Flue serializes unexpected errors to a generic internal_error.
@@ -378,8 +346,7 @@ export const agentFailureDiagnosticsInterceptor: FlueExecutionInterceptor = asyn
     try {
       const submissionRef = context.submissionId ? opaqueId('fluesubmission', context.submissionId) : null;
       const causes = (await import('./prompt-failure.ts')).failureDiagnostics(error, ERROR_KINDS);
-      if (routine) console.error({ component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: submissionRef, causes });
-      else console.error('[chickpea] agent execution failed:', { submissionRef, causes });
+      console.error({ component: 'runtime', event: 'agent.execution_failed', flueSubmissionRef: submissionRef, causes });
     } catch {
       // Diagnostics must never replace the execution failure or affect retries.
     }

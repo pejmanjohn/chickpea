@@ -1210,7 +1210,8 @@ test('a Flue reconciliation conflict quarantines the ledger Run and retains its 
   }
 });
 
-test('a delivered recovery notice still quarantines the ambiguous canonical Run', async () => {
+test('a delivered recovery notice still quarantines the ambiguous canonical Run', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
@@ -1249,6 +1250,8 @@ test('a delivered recovery notice still quarantines the ambiguous canonical Run'
       kind: 'recovery_required',
       reasonCode: 'flue_dispatch_reconciliation_required',
     });
+    const endings = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(endings.map(r => [r.stage, r.notice]), [['dispatch', 'posted']]);
     assert.equal(executions, 2);
     assert.equal(replayed.length, 1);
     assert.match(replayed[0]?.text ?? '', /couldn't finish this request after retrying/i);

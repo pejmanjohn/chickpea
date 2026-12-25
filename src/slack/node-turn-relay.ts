@@ -1,5 +1,6 @@
+import { TurnFailureLog } from './turn-failure.ts';
 import type { WebClient } from '@slack/web-api';
-import { settlementFailureFacts } from './agent-failure-diagnostics.ts';
+import { attemptFailureFacts } from './agent-failure-diagnostics.ts';
 
 import {
   getSlackStateStore,
@@ -577,6 +578,7 @@ function createNodeThreadDrain(
             logWebTurnRefused();
           } else {
             await markTurnRecoveryRequired(job.id, 'slack_installation_unavailable');
+            if (job.stop?.role !== 'stopped') new TurnFailureLog(job, job).end({ cause: 'credential_unavailable', stage: 'authorization' }, 'not_posted');
           }
           if (job.turn.interactionIntent?.disposition === 'work') {
             await state.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
@@ -629,13 +631,14 @@ function createNodeThreadDrain(
           markTurnRecoveryRequired(job.id, reason),
         ...(state.stageTurnInput ? { stageTurnInput: state.stageTurnInput.bind(state) } : {}),
       };
+      const failureLog = new TurnFailureLog(job, flueDispatch);
       const turnLatency = {
         ...(job.enqueuedAt === undefined ? {} : { admittedAt: job.enqueuedAt }),
         ...(job.receivedAt === undefined ? {} : { receivedAt: job.receivedAt }),
         lane: 'node',
         executor: 'node',
       } as const;
-      const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
+      const deliverRecoveryFailure = async (reasonCode: string, error: unknown): Promise<boolean> => {
         try {
           await executeTurn(job.turn, job.assignment, env, {
             ...(installationContext
@@ -657,6 +660,7 @@ function createNodeThreadDrain(
               if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
             },
           });
+          failureLog.failed(error, 'posted');
           return true;
         } catch {
           // Same contract as the Cloudflare relay: the recovery notice shares
@@ -674,8 +678,9 @@ function createNodeThreadDrain(
             });
           }
           // The thread must not end on a truncated prefix with no word.
+          let posted = false;
           if (recoveryClient) {
-            await postRecoveryNoticeBestEffort({
+            posted = await postRecoveryNoticeBestEffort({
               client: recoveryClient,
               state: presentationState,
               ...(job.runId ? { runId: job.runId } : {}),
@@ -686,6 +691,7 @@ function createNodeThreadDrain(
             });
           }
           await markTurnRecoveryRequired(job.id, reasonCode);
+          failureLog.failed(error, posted ? 'posted' : 'unknown');
           if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
           return false;
         }
@@ -769,6 +775,7 @@ function createNodeThreadDrain(
               }
             : {}),
           flueDispatch,
+          failureLog,
           ...(setupWakeAdmitter ? { admitSetupWake: (request: SetupWakeRequest) => setupWakeAdmitter!(request, env) } : {}),
           ...(presentationState
             ? { presentationState, progressiveAttributionProven: true }
@@ -852,7 +859,7 @@ function createNodeThreadDrain(
           // ending, which posts the note once. Past the bound it gives up
           // quietly. As in executeTurnJob.
           if (terminalDelivered) return true;
-          console.warn('[chickpea] stopped ending will retry', { causes: settlementFailureFacts(error) });
+          console.warn('[chickpea] stopped ending will retry', { causes: attemptFailureFacts(error) });
           if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
             if (job.runId && slackClient) {
               await abandonTerminalSlackPresentationBestEffort({
@@ -873,17 +880,17 @@ function createNodeThreadDrain(
         }
         if (flueDispatch.dispatchEnvelope) {
           console.error('[chickpea] durable reattachment failed:', {
-            causes: settlementFailureFacts(error),
+            causes: attemptFailureFacts(error),
           });
           // The row now owns the only legal redrive: replay the same keyed
           // admission, re-read its receipt, or replay its saved settlement.
           if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
           if (error instanceof AgentPromptFailure && error.recoveryRequired) {
             console.error('[chickpea] node Flue turn requires operator reconciliation');
-            return deliverRecoveryFailure('flue_dispatch_reconciliation_required');
+            return deliverRecoveryFailure('flue_dispatch_reconciliation_required', error);
           } else if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
             console.error('[chickpea] node Flue turn exhausted durable reattachment attempts');
-            return deliverRecoveryFailure('post_dispatch_attempts_exhausted');
+            return deliverRecoveryFailure('post_dispatch_attempts_exhausted', error);
           } else {
             // Production drains receive an automatic, bounded retry like the
             // Cloudflare alarm. Injected test/store drains stay caller-owned.
@@ -899,7 +906,7 @@ function createNodeThreadDrain(
         await state.release(`decision:${job.msgKey}`);
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         await discardTurn(job.id);
-        console.error('[chickpea] node turn relay failed:', sanitizeError(error));
+        failureLog.failed(error, 'not_posted');
         return true;
       }
     };

@@ -1,3 +1,4 @@
+import { TurnFailureLog } from './turn-failure.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type {
@@ -16,7 +17,7 @@ import type { ProductTelemetryCapture } from '../telemetry/client.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
 import type { UsageStore } from '../usage/types.ts';
 import type { WorkStore } from '../work/types.ts';
-import { isPlatformReset, settlementFailureFacts } from './agent-failure-diagnostics.ts';
+import { isPlatformReset, attemptFailureFacts } from './agent-failure-diagnostics.ts';
 import type { AdmissionAgentWake } from './admission-agent-wake.ts';
 import type { SlackPresentationStatePort } from './agent-view-presentation.ts';
 import { alarmYieldIsFree, type AlarmTurnJobControl } from './alarm-turn-drain.ts';
@@ -47,7 +48,6 @@ import { createAgentAskCollector, type SlackAgentAskDispatcher } from './agent-a
 import type { SlackFrontDeskHandoffDispatcher, SlackFrontDeskHandoffRequest } from './front-desk.ts';
 import {
   deliverAgentFailureFinal,
-  sanitizeError,
   type runTurn,
   type startEarlyJudgment,
   type RunTurnOptions,
@@ -316,6 +316,7 @@ export async function executeTurnJob(
       logWebTurnRefused();
     } else {
       await ports.turnJobs.markRecoveryRequired(job.id, 'slack_installation_unavailable');
+      if (job.stop?.role !== 'stopped') new TurnFailureLog(job, job).end({ cause: 'credential_unavailable', stage: 'authorization' }, 'not_posted');
     }
     if (job.turn.interactionIntent?.disposition === 'work') {
       await ports.slack.setActiveWork(
@@ -392,6 +393,7 @@ export async function executeTurnJob(
       ports.turnJobs.markRecoveryRequired(job.id, reason),
   };
   const presentationState = ports.presentationState;
+  const failureLog = new TurnFailureLog(job, flueDispatch);
   const turnLatency = {
     ...(job.enqueuedAt === undefined ? {} : { admittedAt: job.enqueuedAt }),
     ...(job.receivedAt === undefined ? {} : { receivedAt: job.receivedAt }),
@@ -400,7 +402,7 @@ export async function executeTurnJob(
   // The plan this job froze, kept current as runTurn freezes it.
   let frozenPlan = job.runtimePlan;
   let startMembers: string[] | undefined;
-  const deliverRecoveryFailure = async (reasonCode: string): Promise<boolean> => {
+  const deliverRecoveryFailure = async (reasonCode: string, error: unknown): Promise<boolean> => {
     const recoveryText = await givenUpRecoveryText(ports.env, flueDispatch, frozenPlan, job.turn.channelId);
     try {
       await ports.runTurn(job.turn, job.assignment, ports.env, {
@@ -425,6 +427,7 @@ export async function executeTurnJob(
           if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
         },
       });
+      failureLog.failed(error, 'posted');
       return true;
     } catch {
       // The recovery notice shares the run's V3 presentation. When that
@@ -442,7 +445,7 @@ export async function executeTurnJob(
         });
       }
       // The thread must not end on a truncated prefix with no word.
-      await postRecoveryNoticeBestEffort({
+      const posted = await postRecoveryNoticeBestEffort({
         client,
         state: presentationState,
         ...(job.runId ? { runId: job.runId } : {}),
@@ -452,6 +455,7 @@ export async function executeTurnJob(
         text: recoveryText,
       });
       await ports.turnJobs.markRecoveryRequired(job.id, reasonCode);
+      failureLog.failed(error, posted ? 'posted' : 'unknown');
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
       return false;
     }
@@ -613,6 +617,7 @@ export async function executeTurnJob(
           }
         : {}),
       flueDispatch,
+      failureLog,
       presentationState,
       progressiveAttributionProven: true,
       onUsagePersistence: (event) => {
@@ -776,7 +781,7 @@ export async function executeTurnJob(
           // A code update resets this runner and what it reads together, so
           // the platform's reset can surface before the yield does. Name it.
           console.info('[chickpea] Flue turn yielded for reattachment by the next alarm', {
-            interruptedBy: settlementFailureFacts(interruption),
+            interruptedBy: attemptFailureFacts(interruption),
           });
         }
         return false;
@@ -790,7 +795,7 @@ export async function executeTurnJob(
       // The stopped ending posts its note and nothing else, never a failure
       // text or recovery notice: a later attempt replays the same ending,
       // which posts the note once. Past the bound it gives up quietly.
-      console.warn('[chickpea] stopped ending will retry', { causes: settlementFailureFacts(err) });
+      console.warn('[chickpea] stopped ending will retry', { causes: attemptFailureFacts(err) });
       if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
         if (job.runId) {
           await abandonTerminalSlackPresentationBestEffort({
@@ -809,17 +814,17 @@ export async function executeTurnJob(
     }
     if (err instanceof AgentPromptFailure && err.recoveryRequired) {
       console.error('[chickpea] Flue turn requires operator reconciliation');
-      return deliverRecoveryFailure('flue_dispatch_reconciliation_required');
+      return deliverRecoveryFailure('flue_dispatch_reconciliation_required', err);
     }
     if (flueDispatch.dispatchEnvelope) {
       console.error('[chickpea] durable reattachment failed:', {
-        causes: settlementFailureFacts(err),
+        causes: attemptFailureFacts(err),
       });
       // A dispatched turn is never discarded or replaced. A later alarm
       // replays its admission key, receipt read, or terminal settlement.
       if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
         console.error('[chickpea] Flue turn exhausted durable reattachment attempts');
-        return deliverRecoveryFailure('post_dispatch_attempts_exhausted');
+        return deliverRecoveryFailure('post_dispatch_attempts_exhausted', err);
       } else {
         // A rate-limited Slack/gateway call carries its own Retry-After.
         options.onRetry(retryableDependencyRetryAfterMs(err));
@@ -828,16 +833,12 @@ export async function executeTurnJob(
       console.warn('[chickpea] Flue turn retained for durable reattachment');
       return false;
     }
-    console.error(
-      `[chickpea] relay turn attempt ${attempt} failed:`,
-      sanitizeError(err),
-    );
     if (attempt >= MAX_TURN_ATTEMPTS) {
       // Terminal: best-effort sanitized final so the thread is not left
       // silent, then release the claims (parity with the node .catch's
       // "failed delivery frees the claim") and tombstone so no further
       // attempt runs.
-      await deliverAgentFailureFinal(
+      const posted = await deliverAgentFailureFinal(
         job.turn,
         job.assignment,
         client,
@@ -854,12 +855,11 @@ export async function executeTurnJob(
           ...(job.runId ? { runId: job.runId } : {}),
           ...(ports.settingsStore ? { settingsStore: ports.settingsStore } : {}),
         },
-      ).catch((finalErr) => {
-        console.error('[chickpea] relay terminal final failed:', sanitizeError(finalErr));
-      });
+      ).then(() => true, () => false);
       // The failure final may be posted: settle the row first, so a failed
       // release below can never let a later attempt post a second final.
       await ports.turnJobs.markError(job.id);
+      failureLog.failed(err, posted ? 'posted' : 'unknown');
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
       // The turn is settled; a claim that cannot be released now only keeps
       // deduplicating until the terminal row ages out.
