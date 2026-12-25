@@ -57,6 +57,7 @@ function batchCall(n) {
   return call;
 }
 let slackRead;
+let rawEvents;
 let script;
 let injected = [];
 let restored = 0;
@@ -92,6 +93,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
     if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
     if (mode === 'slack-rejected') assert.equal(params.experimentalRawEvents, true);
     selected = params.model;
+    rawEvents = params.experimentalRawEvents;
     slackRead = params.dynamicTools.find(tool => tool.name.includes('mcp__'))?.name;
     send({ id, result: {
       isolatedDynamicTools: mode !== 'defaults', model: selected, modelProvider: 'bridge',
@@ -99,6 +101,8 @@ createInterface({ input: process.stdin }).on('line', async line => {
       sandbox: { type: 'readOnly', networkAccess: false },
     } });
   } else if (method === 'turn/start') {
+    // 0.179.0 announces injected items under a turn of its own, before this reply.
+    if (rawEvents) for (const item of injected ?? []) notify('rawResponseItem/completed', { turnId: 'auto-compact-0', item });
     if (mode === 'intercept' || mode === 'early-start' || mode === 'early-mismatch') {
       notify('turn/started', { turn: { id: mode === 'early-mismatch' ? 'wrong' : 'turn', status: 'inProgress' } });
     }
