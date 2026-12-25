@@ -9,7 +9,12 @@ import { isQaLane } from './lib/qa-lanes.mjs';
 import { readEnvironmentRegistry } from './lib/environment-registry.mjs';
 import { cloudflareDiagnosticScript, localDiagnosticQuery, projectDiagnosticSession, resolveDiagnosticRequest } from './lib/request-diagnostics.mjs';
 
-const HELP = `Usage: npm run diagnose -- <prepare|query> [options]
+const HELP = `Usage: npm run diagnose -- <run|prepare|query> [options]
+
+run --run-id ID --worker NAME [--companion NAME] [--from UTC] [--to UTC] [--json]
+  Explain one Run through the current Cloudflare CLI session, read only.
+  Defaults to the last 30 minutes and NAME-native-engine. Use UTC ending Z.
+  Exit 2 means incomplete logs. Without a session, prints queries to run.
 
 prepare --target amber|cobalt|violet --account-id ID --admin-origin https://HOST
         --slack-url URL [--run-id ID] [--from UTC --to UTC] [--trace-id ID]
@@ -49,12 +54,22 @@ export async function runDiagnosticCli(argv, io = {}) {
   try {
     const { values: flags, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
       ...Object.fromEntries(['target', 'worker', 'workspace', 'account-id', 'admin-origin', 'slack-url',
-        'run-id', 'from', 'to', 'trace-id', 'output-root', 'record', 'session'].map((name) => [name, { type: 'string' }])),
-      local: { type: 'boolean' }, 'no-session': { type: 'boolean' }, help: { type: 'boolean' },
+        'companion', 'run-id', 'from', 'to', 'trace-id', 'output-root', 'record', 'session'].map((name) => [name, { type: 'string' }])),
+      json: { type: 'boolean' }, local: { type: 'boolean' }, 'no-session': { type: 'boolean' }, help: { type: 'boolean' },
     } });
     if (flags.help) { output(HELP); return 0; }
-    if (positionals.length !== 1) throw new Error('Choose prepare or query. Use --help for usage.');
+    if (positionals.length !== 1) throw new Error('Choose run, prepare or query. Use --help for usage.');
     const command = positionals[0];
+    if (command === 'run') {
+      if (Object.keys(flags).some(key => !['worker', 'companion', 'run-id', 'from', 'to', 'json'].includes(key))) {
+        throw new Error('Use run with a Run ID, Worker, optional companion and UTC window.');
+      }
+      const { diagnoseRun, formatRun } = await import('./lib/run-diagnostics.mjs');
+      const report = await diagnoseRun(flags, io);
+      output((flags.json ? JSON.stringify(report, null, 2) : formatRun(report)) + '\n');
+      return report.gaps.length ? 2 : 0;
+    }
+    if (flags.companion !== undefined || flags.json) throw new Error('--companion and --json belong to run.');
     let result;
     if (command === 'prepare') {
       if (flags.record || flags.session || flags['no-session']) throw new Error('Evidence inputs belong to query.');
@@ -102,7 +117,7 @@ export async function runDiagnosticCli(argv, io = {}) {
         next: local
           ? 'POST local-query.json to url; preserve the response as reportFile. Use the saved session timeline alongside it. No rows or a 300-row result means coverage is incomplete.'
           : 'Discover the current telemetry API schema with cloudflare-api search, then execute this script with the explicit accountId. Save its projected result as reportFile. Record Slack/provider acceptance separately.' };
-    } else throw new Error('Choose prepare or query. Use --help for usage.');
+    } else throw new Error('Choose run, prepare or query. Use --help for usage.');
     output(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (cause) {

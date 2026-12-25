@@ -5,6 +5,38 @@ including live verification. Start with retained evidence, not new diagnostics.
 Logs explain causes; actual Slack/Admin/provider readback proves acceptance.
 Successful actions do not require routine log inspection.
 
+## Explain one failed Run
+
+After resolving the account, Workers and version below, use the existing
+Cloudflare CLI session for that account. Copy the Run ID from Sessions.
+
+```sh
+npm run diagnose -- run --run-id <id> --worker <main-worker>
+```
+
+The command reads the last 30 minutes in five-minute slices. Pass `--to`
+to end earlier or `--from` to start at a specific time (UTC ending in Z,
+at most 30 minutes per lookup). Use `--companion <name>` to override
+`<main-worker>-native-engine`. Use `npm run --silent diagnose -- run` with
+`--json` for machine-readable output. Keep reports and queries private.
+
+The first sentence describes the latest failure, followed by the Run's
+timeline and the next check from the tables below. A companion error can
+explain a generic ending. An earlier attempt can also have its own error.
+A posted notice means the service acknowledged it. Check Sessions and the
+actual conversation to establish the final outcome. With no failure record,
+the command reports only the last observed state or absence in that window.
+[Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+retain at most seven days and an account can retain less.
+
+Exit code 2 marks incomplete coverage. Each unreadable slice is listed.
+If `cf` or its session is unavailable, run the printed queries with an
+authorized session. Substitute each reference from `run.failed.flueSubmissionRefs`
+for `<flueSubmissionRef>`. For a full 100-event page, set `offset` to the
+last event's `$metadata.id` and `offsetDirection` to `next` in the query body.
+Keep raw responses private. The command discards unrecognized fields and
+reports their names when safe.
+
 ## Diagnose one request
 
 Use `npm run diagnose -- --help` to prepare a repeatable investigation from a
@@ -560,19 +592,20 @@ Two events describe attempts whose ending is still open.
   Recovery ignores old refusals after a completed settlement. A marker alone
   cannot confirm the refusal.
 
-| Where to investigate | Causes |
-| --- | --- |
-| Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` |
-| Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` |
-| Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` |
-| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy fallback `engine_step_failed`. Current markers include `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` |
-| Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` |
-| Model connection | `model_route_unavailable` (the Claude, ChatGPT or key connection this run needs is gone or changed), `model_connection_missing` (no default model, or no key for another provider), `model_connection_unread` (it could not be read until the deadline), `model_unsupported` (the model is not offered) |
-| Flue submission | `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` |
-| Tool validation | `tool_input_validation`, `tool_output_validation` |
-| Run withdrawn or replaced | `cancelled`, `superseded` |
-| External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` |
-| Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `routine_execution`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` |
+| Where to investigate | Causes | Next check |
+| --- | --- | --- |
+| Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` | Check the trigger, admission decision and available usage at the scheduled time. |
+| Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` | Check the requester’s access, connection and deadline at admission. |
+| Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` | Compare the status and error code on the last model_step with the provider’s response. |
+| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy fallback `engine_step_failed`. Current markers include `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` | Compare step_failed with the companion’s link and request outcomes. |
+| Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` | Check the refusal against the bound route, seat and renewal decision. |
+| Model connection | `model_route_unavailable` (the Claude, ChatGPT or key connection this run needs is gone or changed), `model_connection_missing` (no default model, or no key for another provider), `model_connection_unread` (it could not be read until the deadline), `model_unsupported` (the model is not offered) | Check that the selected model is available through the configured connection. |
+| Flue submission | `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` | Follow the submission reference through run.correlation and agent.execution_failed. |
+| Tool validation | `tool_input_validation`, `tool_output_validation` | Check the tool schema against the validation failure at the failing step. |
+| Run withdrawn or replaced | `cancelled`, `superseded` | Check Sessions for a stop or a replacement run. |
+| External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` | Confirm the external write and delivery receipt before retrying. |
+| Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `routine_execution`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` | Check swallowedAt and the last model_step and agent.execution_failed for this submission. |
+| Storage | `storage_failed` | Check the saved settlement and platform reset before treating the outcome as final. |
 
 Search each of the last eight available `flueSubmissionRefs` as a singular
 `flueSubmissionRef` on `model_step`, `compaction`, `agent.execution_failed`
