@@ -194,6 +194,18 @@ test('restores confirmed history before asking to continue', async () => {
   await run.erase();
 });
 
+test('restored calls are announced under another turn, and are neither a violation nor a rejected call', async () => {
+  using f = fixture();
+  const rejected: unknown[] = [];
+  f.turn.restore = [...restore, { ...restore[0]!, callId: 'withdrawn', name: 'tool_no_longer_mounted' }];
+  f.turn.rejectedTool = async (...call) => { rejected.push(call); };
+  const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
+  assert.equal(await run.result, 'OK');
+  assert.equal(f.frames().find(m => m.method === 'thread/start')?.params.experimentalRawEvents, true);
+  assert.deepEqual(rejected, []);
+  await run.erase();
+});
+
 test('turn/started may arrive before the turn/start reply', async () => {
   using f = fixture('early-start');
   const run = (await codexDriver.prepare(f.launch)).claim(f.turn);
