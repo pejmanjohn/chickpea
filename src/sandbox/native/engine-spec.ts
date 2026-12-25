@@ -43,7 +43,7 @@ export const specs = {
     provider: 'anthropic/', reserved: /^cp_/, api: 'anthropic-messages',
     binary: CLAUDE_BINARY, version: CLAUDE_VERSION,
     placeholder: 'claude-oauth', prefix: 'sk-ant-oat01-cpe-', fixedTools: false,
-    pictures: 'standard', followUpOrder: 2, modelList: false, failureTelemetry: undefined,
+    pictures: 'standard', followUpOrder: 2, modelList: false, failureTelemetry: 'sdk',
   },
   // Picker-visible slugs in Codex 0.179.0. The installation catalog still
   // decides which subscription models may run. Keep 5.5 for frozen plans.

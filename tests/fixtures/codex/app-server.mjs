@@ -4,6 +4,11 @@ import { createInterface } from 'node:readline';
 
 const [mode, log, endpoint] = process.argv.slice(2);
 let selected;
+if (mode === 'kill-before-output') {
+  process.stderr.write('private-exit-canary\n');
+  process.kill(process.pid, 'SIGKILL');
+}
+
 async function model(viewed) {
   if (mode !== 'intercept' && !mode.startsWith('slack-')) return;
   const { tokens } = JSON.parse(readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8'));
@@ -145,6 +150,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
           '/opt/chickpea/engine/codex/bin/codex-code-mode-host: host executable was not found. Code mode will fail closed; ' +
           'enable `features.code_mode_host` and install `codex-code-mode-host`.' });
         return finish();
+      case 'term-during-request': return process.kill(process.pid, 'SIGTERM');
       case 'warning': return notify('warning', { message: 'sensitive' });
       case 'turn-error':
       case 'stream-error':

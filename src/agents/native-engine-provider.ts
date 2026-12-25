@@ -142,7 +142,7 @@ function stepCause(error: unknown, report?: EngineReport) {
   if (error instanceof SubscriptionBusy) return 'subscription_busy';
   if (error instanceof WebAccessUnavailable) return 'web_access_unavailable';
   if (error instanceof HistoryOverflow) return 'context_too_long';
-  if (error instanceof EngineLinkRefused) return error.monthlyHours ? 'monthly_hours' : linkCause(error.reason);
+  if (error instanceof EngineLinkRefused) return error.monthlyHours ? 'monthly_hours' : linkCause(error.reason, error.failure);
   if (error instanceof ModelAccessError && error.code === 'scope_missing') return 'engine_scope_missing';
   return 'other';
 }

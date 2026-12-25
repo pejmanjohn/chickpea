@@ -6,6 +6,10 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 
 const [mode, reportFile, ...argv] = process.argv.slice(2);
+if (mode === 'exit-silent') {
+  process.stderr.write('private-exit-canary\n');
+  process.exit(8);
+}
 const requested = argv[0]?.startsWith('--') ? undefined : argv.shift();
 const report = { pid: process.pid, argv, env: { ...process.env }, cwd: process.cwd(), mcp: [], calls: [] };
 const save = () => {
@@ -99,6 +103,7 @@ for await (const line of lines) {
     if (!uuid || client_composed !== true || session_id !== session) process.exit(2);
     (report.followUps ??= []).push(message.content);
     save();
+    if (mode === 'hang-steer') continue;
     print({ type: 'command_lifecycle', command_uuid: uuid, state: 'queued', session_id: session });
     if (mode !== 'refuse-steer') {
       received = [uuid];
@@ -228,8 +233,20 @@ async function respond() {
     delta('partial');
     process.exit(1);
   }
+  if (mode === 'duplicate-result') {
+    answer('private-exit-canary');
+    return answer('private-exit-canary');
+  }
+  if (mode.startsWith('api-')) {
+    const error = mode.slice(4);
+    print({ type: 'assistant', parent_tool_use_id: null, error, message: { content: [] }, session_id: session });
+    print({ type: 'result', subtype: 'success', is_error: true, result: 'private-exit-canary', session_id: session,
+      terminal_reason: error === 'invalid_request' ? 'prompt_too_long' : 'api_error',
+      api_error_status: { authentication_failed: 401, rate_limit: 429, server_error: 503 }[error] });
+    process.exit(0);
+  }
   if (mode === 'is-error') {
-    print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401', session_id: session });
+    print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401 private-exit-canary', session_id: session });
     process.exit(0);
   }
 

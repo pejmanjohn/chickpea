@@ -6,7 +6,7 @@ import { test } from 'node:test';
 
 import { EngineTiming } from '../src/sandbox/native/engine-timing.ts';
 import { engineDaemon, runsAs, serveEngineDaemon, sweepEngineUser, type DaemonOutput } from '../src/sandbox/native/daemon.ts';
-import { ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
+import { ENGINE_DAEMON_PROTOCOL, ENGINE_KEY_HEADER, EXIT_TIMING_HEADER, type EngineLaunch } from '../src/sandbox/native/daemon-protocol.ts';
 import { MAX_ENGINE_LINK_BYTES, MAX_ENGINE_MEDIA_LINK_BYTES, readProgress, type WorkerExecution } from '../src/sandbox/native/practice-worker.ts';
 import { privatePreview } from './fixtures/engine-media.ts';
 
@@ -445,4 +445,23 @@ test('the daemon HTTP reader reserves the larger body limit for picture results'
   assert.deepEqual(await response.json(), { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot-1', ok: false, error: 'foreign' });
   assert.equal((await post(message(poll).padEnd(MAX_ENGINE_LINK_BYTES + 1))).status, 413);
   assert.equal((await post(body.padEnd(MAX_ENGINE_MEDIA_LINK_BYTES + 1))).status, 413);
+});
+
+test('v6 HTTP readers keep their original timing and strict reply when the image adds exit observations', async () => {
+  const timing = new EngineTiming();
+  timing.driverFailure('codex_protocol', 'process');
+  const old = timing.snapshot();
+  timing.processExit(1, null, 'before_output');
+  const reply = { job: jobFor(), progress: { kind: 'stopped' } };
+  const body = { v: ENGINE_DAEMON_PROTOCOL, boot: 'boot', ok: true, reply, timing: timing.snapshot() } as const;
+  await using daemon = serveEngineDaemon(async () => ({ status: 200, body }), 0);
+  await once(daemon, 'listening');
+  const address = daemon.address();
+  assert.ok(address && typeof address === 'object');
+  for (const current of [false, true]) {
+    const response: Response = await fetch('http://127.0.0.1:' + address.port + '/link', {
+      method: 'POST', headers: current ? { [EXIT_TIMING_HEADER]: '1' } : {},
+    });
+    assert.deepEqual(await response.json(), { ...body, timing: current ? body.timing : old });
+  }
 });

@@ -1,3 +1,4 @@
+import { exitCause, exitCauses } from './engine-exit.ts';
 import { CoreError } from '../core-error.ts';
 import type { EngineLinkRefusal, EngineReport } from '../sandbox/native/engine-contract.ts';
 import { ENGINE_BLOCKS, ENGINE_STOPS, engineStop } from '../sandbox/native/engine-ending.ts';
@@ -29,7 +30,7 @@ export const engineStepCauses = [
   'engine_summary_usage', 'engine_summary_tool', 'engine_summary_blank', 'engine_launch_refused',
   'engine_report_unavailable', 'engine_credential_rejected', 'engine_credential_renewal', 'engine_reply_invalid',
   'engine_reply_foreign', 'engine_scope_missing', 'engine_purpose_refused',
-  ...Object.values(links), 'other',
+  ...exitCauses, ...Object.values(links), 'other',
 ] as const;
 export type EngineStepCause = typeof engineStepCauses[number];
 
@@ -43,7 +44,8 @@ export class EngineStepError extends CoreError {
   }
 }
 
-export function linkCause(reason: EngineLinkRefusal) {
+export function linkCause(reason: EngineLinkRefusal, failure?: unknown) {
+  if (reason === 'lost') return exitCause(failure) ?? links.lost;
   return Object.hasOwn(links, reason) ? links[reason] : 'other';
 }
 

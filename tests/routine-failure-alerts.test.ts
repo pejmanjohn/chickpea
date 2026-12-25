@@ -99,7 +99,8 @@ const silent = [
   'model_connection_missing', 'model_unsupported', 'model_route_unavailable', 'engine_route_changed',
   'engine_member_inactive', 'engine_agent_changed', 'engine_plan_limit', 'monthly_hours', 'subscription_busy',
   'engine_capacity', 'engine_stopped', 'web_access_unavailable', 'engine_access_ended', 'engine_routine_access',
-  'schedule_skipped', 'cancelled', 'superseded',
+  'schedule_skipped', 'cancelled', 'superseded', 'codex_limit', 'codex_context', 'codex_model',
+  'claude_limit', 'claude_context', 'claude_model',
 ] as const satisfies readonly RunFailureCause[];
 
 test('customer actions, usage limits and withdrawn runs stay silent even under a generic failure class', async t => {
@@ -182,4 +183,14 @@ test('a failed incident write cannot delay or change settlement, and says so', a
     .map(call => call.arguments[0]!).filter(line => line.event === 'routine.operator_incident_lost');
   assert.deepEqual(lost, [{ component: 'runtime', event: 'routine.operator_incident_lost', cause: 'provider_timeout',
     stage: 'model', runRef: opaqueRunRef(run.canonicalRunId ?? run.id), errorKind: 'Error' }]);
+});
+
+test('subscription failures use the fault and alert policy for the same condition elsewhere', () => {
+  for (const [cause, equivalent] of [
+    ['codex_limit', 'engine_plan_limit'], ['codex_context', 'context_too_long'], ['codex_model', 'model_unsupported'],
+    ['codex_auth', 'engine_credential_rejected'], ['codex_connection', 'provider_connection_failed'],
+    ['codex_internal', 'provider_http'], ['claude_api', 'provider_http'], ['claude_auth', 'engine_credential_rejected'],
+    ['claude_limit', 'engine_plan_limit'], ['claude_context', 'context_too_long'], ['claude_model', 'model_unsupported'],
+    ['claude_result', 'result_invalid'],
+  ] as const) assert.deepEqual(runFailurePolicy[cause], runFailurePolicy[equivalent], cause);
 });

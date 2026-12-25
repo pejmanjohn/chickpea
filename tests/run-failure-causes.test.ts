@@ -658,3 +658,16 @@ test('a step marker must end the error and come from a subscription engine', asy
     assert.equal(runFailure(new Error(stepFailure + suffix), 'model', 'native_engine').cause, 'unknown');
   }
 });
+
+for (const cause of ['claude_status', 'codex_connection', 'engine_container_gone']) {
+  test('a scheduled subscription logs ' + cause + ' with the matching submission', async t => {
+    const logs = capture(t);
+    const subject = await occurrence(t, 'engine_step_failed');
+    await execute(subject, 'engine_step_failed', async () => {
+      throw new AgentRunError({ outcome: 'failed', submissionId, cause: { type: 'operation_failed', message: canary,
+        meta: { reason: 'Slack worker failed (' + cause + ').' } } });
+    });
+    assert.deepEqual(logs('run.failed').map(l => [l.cause, l.flueSubmissionRefs]),
+      [[cause, [opaqueId('fluesubmission', subject.engine!.subject.submissionId)]]]);
+  });
+}

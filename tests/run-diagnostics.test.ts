@@ -300,12 +300,19 @@ test('ordinary engine traffic and cleanup neither cast doubt on the ending nor f
     line(120, { component: 'engine_egress', event: 'request', decision: 'local', status: 404 }),
     line(130, { component: 'engine_egress', event: 'request', decision: 'forwarded', status: 429 }),
     line(140, { event: 'chickpea.native_engine.link_exit', stage: 'route', outcome: 'returned' }),
+    line(150, { event: 'chickpea.native_engine.cli_exit', exitClass: 'zero', stage: 'after_answer' }),
+    line(160, { event: 'chickpea.native_engine.cli_exit', exitClass: 'sigkill', stage: 'during_request' }),
+    line(170, { event: 'chickpea.claude.failure', errorCode: 'claude_result', reason: 'exited' }),
+    line(180, { event: 'chickpea.claude.failure', errorCode: 'claude_connection', reason: 'daemon_unavailable' }),
     line(900, { event: 'chickpea.native_engine.trace' }),
   ] : [failed({ cause: 'result_invalid', stage: 'result' }), line(850, { event: 'chickpea.native_engine.closed' }, main)]), [], false);
   assert.match(out.split('\n')[0]!, /because the Agent ended its run without handing in a usable result/);
   assert.doesNotMatch(out, /uncertain|link_entry|link_exit|native_engine\.trace/);
   assert.match(out, /429/);
-  assert.match(out, /4 ordinary engine lines are not shown/);
+  assert.match(out, /5 ordinary engine lines are not shown/);
+  assert.match(out, /cli_exit +during_request +- +sigkill/);
+  assert.match(out, /claude\.failure +- +exited +claude_result/);
+  assert.match(out, /daemon_unavailable +claude_connection/);
 });
 
 test('out-of-range facts are discarded, while null and intentionally omitted fields stay quiet', async () => {
