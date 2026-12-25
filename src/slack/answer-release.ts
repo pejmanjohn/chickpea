@@ -3,7 +3,7 @@ import type { ConversationStreamChunk } from '@flue/runtime';
 
 import { SLACK_AGENT_CREATION_TERMINAL_DATA_NAME } from './agent-creation-terminal.ts';
 import { DEFAULT_ANSWER_RELEASE_CHARS } from './answer-release-setting.ts';
-import { FILE_DELIVERY_DATA_NAME, SANDBOX_WRITE_TOOLS } from './file-delivery-completion.ts';
+import { COMPLETE_FILE_DELIVERY_TOOL, FILE_DELIVERY_DATA_NAME, SANDBOX_WRITE_TOOLS } from './file-delivery-completion.ts';
 import { streamableSlackMarkdownPrefix } from './message-format.ts';
 import {
   DRAFT_REPLACING_TOOL_NAMES,
@@ -37,7 +37,7 @@ export function answerReleasePoint(stepText: string, holdChars = RELEASE_AFTER_C
 export type AnswerReleaseBlock =
   /** The host may replace the draft: workspace changes, a front-desk hand-off. */
   | 'draft_replacing_tool'
-  /** A file upload, or a file-delivery result with files. */
+  /** A file upload, a file-delivery result with files, or an answer while sandbox files are unchecked. */
   | 'file_delivery'
   /** ask_user, request_form, offer_actions. */
   | 'interactive_component'
@@ -152,6 +152,7 @@ export class AnswerReleaseShadow {
   #position: { batch: number; index: number } | undefined;
   #step: Step | undefined;
   #state: ShadowState = { phase: 'holding' };
+  #unchecked = false;
   #ended = false;
   #faulted = false;
   #toolSteps = 0;
@@ -258,6 +259,7 @@ export class AnswerReleaseShadow {
         });
       }
       const late = PRESENTATION_TOOL_NAMES.has(chunk.toolName) ? 'presentation_tool' : 'tool';
+      this.#unchecked = filesUnchecked(this.#unchecked, chunk.toolName);
       this.#follow(toolBlock(chunk.toolName), late);
       return;
     }
@@ -279,6 +281,10 @@ export class AnswerReleaseShadow {
     if (this.#state.phase !== 'holding' || step.toolCalled) return;
     const chars = answerReleasePoint(step.text, this.#holdChars);
     if (chars === undefined) return;
+    if (this.#unchecked) {
+      this.#state = { phase: 'blocked', block: 'file_delivery' };
+      return;
+    }
     const at = this.now();
     this.#state = { phase: 'released', release: { at, chars, holdMs: at - (step.firstTextAt ?? at) } };
   }
@@ -308,12 +314,19 @@ export function releaseCheckDue(step: ReleaseStep, delta: string, holdChars: num
   return true;
 }
 
+/**
+ * Whether sandbox files are still unchecked after this call. An answer written
+ * meanwhile may be replaced by the file check, so it stays unreleased. The
+ * model confirming its files lifts that; writing more brings it back.
+ */
+export function filesUnchecked(unchecked: boolean, toolName: string): boolean {
+  return SANDBOX_WRITE_TOOLS.has(toolName) || (unchecked && toolName !== COMPLETE_FILE_DELIVERY_TOOL);
+}
+
 /** The blocking condition a tool call is, if it is one. */
 export function toolBlock(toolName: string): AnswerReleaseBlock | undefined {
   if (DRAFT_REPLACING_TOOL_NAMES.has(toolName)) return 'draft_replacing_tool';
-  // The relay sees a draft's text even without streamed model prefixes.
-  // It cannot know that the would-stop check has settled from tool input alone.
-  if (SANDBOX_WRITE_TOOLS.has(toolName) || isArtifactUploadTool(toolName)) return 'file_delivery';
+  if (isArtifactUploadTool(toolName)) return 'file_delivery';
   if (INTERACTIVE_TOOL_NAMES.has(toolName)) return 'interactive_component';
   return undefined;
 }

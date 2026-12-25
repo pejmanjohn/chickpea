@@ -242,6 +242,19 @@ test('each blocking condition before a release keeps the response terminal', asy
   }
 });
 
+test('confirming sandbox files lets the answer release, and writing more holds it again', async () => {
+  for (const tool of ['bash', 'write', 'edit']) {
+    const confirmed = response().step().text(['Working.']).tool(tool).complete()
+      .step().tool('complete_file_delivery').complete().step().text(prose(900)).complete();
+    await confirmed.close();
+    assert.deepEqual(confirmed.reports, [{ outcome: 'released' }], tool);
+    const again = response().step().tool(tool).complete().step().tool('complete_file_delivery').complete()
+      .step().tool(tool).complete().step().text(prose(900)).complete();
+    await again.close();
+    assert.deepEqual(again.reports, [{ outcome: 'blocked', block: 'file_delivery' }], tool);
+  }
+});
+
 test('data parts after which the answer is delivered as written pass, before and after a release', async () => {
   const passing: Array<[string, unknown]> = [
     [SLACK_MEMORY_UPDATE_DATA_NAME, {}],

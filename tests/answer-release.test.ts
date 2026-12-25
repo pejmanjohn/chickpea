@@ -206,6 +206,16 @@ test('each blocking condition blocks before a release and retires after one', ()
     assert.deepEqual([after.record().outcome, after.record().late], ['retired', late], `${block} retires`);
   }
 
+  const work = (...tools: string[]) => {
+    const run = response();
+    for (const tool of tools) run.step().tool(tool).complete();
+    return run.step().text(prose(900)).complete().record();
+  };
+  assert.equal(work('bash', 'complete_file_delivery').outcome, 'released', 'the model confirmed its files');
+  for (const tools of [['bash'], ['write'], ['edit', 'complete_file_delivery', 'bash']]) {
+    assert.deepEqual([work(...tools).outcome, work(...tools).block], ['blocked', 'file_delivery'], tools.join());
+  }
+
   const notBlocking = response().step()
     .data(FILE_DELIVERY_DATA_NAME, { unresolved: false, files: [] })
     .tool('complete_file_delivery').tool('present_table').complete()
