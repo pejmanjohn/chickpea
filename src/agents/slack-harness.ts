@@ -1,3 +1,4 @@
+import type { ExitCause } from '../observability/engine-exit.ts';
 import { engineLog, submissionFields } from '../observability/engine-log.ts';
 import { EngineStepError } from '../observability/engine-failure.ts';
 import { CoreError } from '../core-error.ts';
@@ -53,6 +54,7 @@ type RelaunchReason = 'summary' | 'memory' | 'file_check' | 'tools' | 'result';
 export type ClaimRetry = { signal: AbortSignal; permit(): Promise<void> };
 
 export interface SlackHarnessLink {
+  readonly failure?: ExitCause | undefined;
   readonly rejectedTool?: number | undefined;
   /** A rejected first claim left no session to stop or erase. */
   readonly unclaimed?: boolean;
@@ -785,7 +787,9 @@ export class SlackHarnessTurn {
         return event;
       }
       if (latest && (!host || answerOnly)) throw new EngineStepError('engine_prefix_interrupted');
-      if (event.kind !== 'model' && event.kind !== 'read') throw new EngineStepError('engine_worker_stopped');
+      if (event.kind !== 'model' && event.kind !== 'read') {
+        throw new EngineStepError(event.kind === 'stopped' && session.link.failure || 'engine_worker_stopped');
+      }
       if (event.seq !== session.nextSeq++) throw new EngineStepError('engine_sequence');
       if (event.kind === 'model') {
         if (permitted) throw new EngineStepError('engine_second_request');

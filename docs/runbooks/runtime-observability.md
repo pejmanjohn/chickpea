@@ -265,10 +265,86 @@ an unbound request or a legacy peer may have no submission reference.
   `rejection_proof` means a hosted credential rejection lacked proof.
 - Filter `event` to `chickpea.native_engine.trace` and group by `launchRef`
   for container, daemon and provider timings. Here `turnRef` hashes the
-  turn job. `chickpea.codex.launch` and `chickpea.codex.failure` identify
-  ChatGPT starts and failures. Page events distinguish a withheld capability,
+  turn job. `chickpea.codex.launch` and `chickpea.claude.launch` identify
+  ChatGPT and Claude starts. Page events distinguish a withheld capability,
   a read and a render. Spare, release and cleanup events describe capacity
   and teardown.
+
+### Subscription exit diagnostics
+
+Start with `run.failed`. Search each value in `flueSubmissionRefs` as
+`flueSubmissionRef` on the main Worker for `chickpea.native_engine.step_failed`.
+Repeat the same search and time range on the companion. Group by `launchRef`
+to separate a replacement from its predecessor. Match the step's `reason`
+to `errorCode` on `chickpea.claude.failure` or `chickpea.codex.failure`.
+The companion's `reason` identifies the check within that stage. A Codex
+`method` is a recognized app-server method or `other`. A missing submission
+reference can occur for an unbound spare or a legacy peer.
+
+See [engine step causes](#engine-step-causes) for the meaning and source
+of each code. For a provider error, compare the last model request and its
+HTTP status with the companion's failure. For a limit, check the plan and
+request size. For a driver failure, check the last successful timing span
+before the reported stage. For container loss, find the container exit
+event for the same launch.
+
+Claude uses structured fields on a failed result to identify a plan or rate
+limit, a rejected sign-in, an oversized prompt, an unavailable model or
+another API error. A generic result failure leaves responsibility unknown.
+The driver never classifies error text. A Codex limit can also mean server
+overload. Check provider availability before assuming a plan is exhausted.
+
+Claude reasons are `timeout` (deadline), `exited` (child ended), `refused`
+(claim declined), `option_not_applied` or `settings_not_applied` (specific
+claim refusals), `failed` (other stage error), `binary` (wrong executable),
+`spawn` (launch check or process creation), `model` (invalid route),
+`server` (unexpected tool endpoint), `catalog` (missing or wrong tools),
+`catalog_changed` (tools changed before input), `not_applied` (server
+configuration did not take effect), `error_result` (failed or malformed
+result), `incomplete` (blank continuation exhausted), `duplicate_result`
+(second terminal result), or `other` (no site). On either driver,
+`daemon_unavailable` means the companion received no detailed failure.
+That fallback uses `claude_connection` or `codex_connection` on the
+companion and does not establish a network fault.
+
+Read `chickpea.native_engine.cli_exit` for the child process. Its `exitClass`
+is `zero` (0), `one` (1), `sigterm` (SIGTERM), `sigkill` (SIGKILL), or
+`other` (any other exit or signal). Its `stage` is `before_output` (no
+stdout yet), `before_request` (startup output only), `during_request`
+(first model input released through tools and continuations) or
+`after_answer` (the driver accepted the final result). This event never
+sets the step cause. After Chickpea interrupts the CLI, Claude has returned
+`one` and Codex `zero`, even after a failed turn. The exit class alone
+cannot distinguish Stop from a crash. Check the driver failure and Stop
+events. A blank answer or deadline with no driver failure keeps
+`engine_worker_stopped` and the companion's `daemon_unavailable` fallback.
+
+Read `chickpea.native_engine.container_exit` separately for the container.
+`zero` means the monitor resolved, which also happens for a clean destroy.
+`one` and `other` classify reported nonzero exit codes. `unknown` means
+there was no usable code, including when the object restarted after loss.
+A parked spare that idles out logs once at info. Losing an active container
+logs a warning. The exit codes for destroyed, idle-expired and out-of-memory
+containers have not been observed on the deployed platform. The API does
+not identify OOM, eviction or deploy replacement. Never infer one from an
+exit code, a signal, a changed image or an error message.
+
+The daemon appends numeric driver and process observations to the bounded
+timing snapshot. A companion advertises support with
+`x-chickpea-exit-timing: 1`. Without that header, the daemon sends the
+original v6 timing phases and Codex failures. Older images ignore the header.
+The companion deduplicates consecutive snapshots and sends
+an optional closed cause beside the existing link result. The main Worker
+uses it only to refine a failed step. Progress, grant state and usage reports
+keep their existing formats. Neither CLI output nor platform error text
+belongs in a log or a failure marker.
+
+The companion uses the [Durable Object Container API](https://developers.cloudflare.com/containers/api/durable-object-container/#monitor)
+only after observing a stopped container. A pending monitor on a live
+container would delay object eviction. `inspect()` returns only image and
+labels or null. The owner tracks seat leases and cannot attest to a process
+exit. A change in the configured image alone does not prove a deploy killed
+the container.
 
 These are application events. Automatic invocation logs and platform traces
 stay off to avoid request metadata. Logpush, tail consumers and container
@@ -684,6 +760,37 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 
 | Cause | Throw or classification site | Meaning |
 | --- | --- | --- |
+| `claude_startup` | `claude-code.ts` | Claude could not start or prepare its working files |
+| `claude_proof` | `claude-code.ts` | Chickpea could not verify the Claude process and its permissions |
+| `claude_claim` | `claude-code.ts` | Claude could not accept the turn or apply its settings |
+| `claude_restore` | `claude-code.ts` | Claude could not restore the earlier conversation |
+| `claude_initialize` | `claude-code.ts` | Claude could not initialize the restored session |
+| `claude_attach` | `claude-code.ts` | Claude could not reconnect to the tool server |
+| `claude_status` | `claude-code.ts` | Chickpea could not confirm that Claude had the expected tools |
+| `claude_permit` | `claude-code.ts` | Claude could not obtain permission for the next model request |
+| `claude_steer` | `claude-code.ts` | Claude did not confirm the queued follow-up |
+| `claude_tool` | `claude-code.ts` | Claude could not complete the tool exchange |
+| `claude_result` | `claude-code.ts` | Claude stopped before returning a usable result |
+| `claude_drain` | `claude-code.ts` | Claude returned a result but did not finish cleanly |
+| `claude_cleanup` | `claude-code.ts` | Chickpea could not stop Claude or clear its working files |
+| `claude_limit` | `claude-code.ts` | Claude reported a rate or usage limit |
+| `claude_auth` | `claude-code.ts` | The provider rejected the Claude sign-in |
+| `claude_context` | `claude-code.ts` | The prompt was too long for Claude |
+| `claude_model` | `claude-code.ts` | Claude could not find the selected model |
+| `claude_api` | `claude-code.ts` | Claude reported an error from the model service |
+| `codex_invalid_request` | `codex-driver.ts` | Codex rejected the request |
+| `codex_params` | `codex-driver.ts` | Codex rejected the request settings |
+| `codex_internal` | `codex-driver.ts` | Codex reported an internal error |
+| `codex_model` | `codex-driver.ts` | Codex could not find the selected model |
+| `codex_auth` | `codex-driver.ts` | The provider rejected the ChatGPT sign-in |
+| `codex_limit` | `codex-driver.ts` | Codex reported a rate or usage limit or an overloaded service |
+| `codex_connection` | `codex-driver.ts` | Codex could not establish or keep the model connection |
+| `codex_context` | `codex-driver.ts` | The conversation was too long for the selected ChatGPT model |
+| `codex_sandbox` | `codex-driver.ts` | Codex reported a problem with its execution environment |
+| `codex_warning` | `codex-driver.ts` | Codex sent an unexpected warning |
+| `codex_turn` | `codex-driver.ts` | Codex reported that the turn failed |
+| `codex_protocol` | `codex-driver.ts` | Chickpea could not complete the expected exchange with Codex |
+| `engine_container_gone` | `engine-container.ts` | The container running the AI program stopped |
 | `engine_tool_history_limit` | `slack-harness.ts` | There were too many previous tool calls to repeat safely |
 | `engine_tool_binding_invalid` | `slack-harness.ts` | Chickpea could not identify which tool to use |
 | `engine_session_ended` | `slack-harness.ts` | The AI session expired or was replaced |

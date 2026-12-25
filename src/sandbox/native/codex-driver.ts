@@ -9,6 +9,7 @@ import type { RestoredCall, RestoredFileCheck } from './daemon-protocol.ts';
 import { CODEX_BINARY } from './engine-spec.ts';
 import { DROP, SETPRIV, verifyCli } from './engine-bootstrap.ts';
 import type { DriverLaunch, DriverTurn, EngineDriver, PreparedProcess } from './engine-driver.ts';
+import type { ExitStage } from './engine-timing.ts';
 import type { CodexFailure, CodexReason } from './codex-timing.ts';
 import { MAX_ENGINE_RESULT_LENGTH, ToolFailure, type EngineReadResult } from './practice-worker.ts';
 
@@ -426,6 +427,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
       if (done.status !== 'completed' || done.error != null) return protocolFailure('turn_error', failureCode(done.error));
       check(text && !queued && !completed, 'answer');
       completed = true;
+      stage = 'after_answer';
       answer.resolve(text);
       return;
     }
@@ -488,8 +490,15 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     } else check(false, 'unhandled');
   }
 
-  child.once('exit', () => timing?.start('cli', 'exit')());
-  child.stdout.once('data', () => timing?.start('cli', 'first_stdout')());
+  let stage: ExitStage = 'before_output';
+  child.once('exit', (code, signal) => {
+    timing?.start('cli', 'exit')();
+    timing?.processExit(code, signal, stage);
+  });
+  child.stdout.once('data', () => {
+    stage = 'before_request';
+    timing?.start('cli', 'first_stdout')();
+  });
   child.once('close', () => { timing?.start('cli', 'close')(); running = false; closed.resolve(); protocolFailure('closed'); });
   child.on('error', () => protocolFailure('child'));
   child.stdin.on('error', () => protocolFailure('stdin'));
@@ -559,6 +568,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         await request('thread/inject_items', { threadId, items: earlier.concat(items) });
         await verify();
       }
+      stage = 'during_request';
       timing?.start('cli', 'input_released')();
       await request('turn/start', { threadId, input: [{ type: 'text', text: message }], effort: input.effort ?? 'medium' });
       const result = await Promise.race([answer.promise, failed.promise]);

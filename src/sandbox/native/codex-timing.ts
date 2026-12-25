@@ -1,10 +1,7 @@
 import { codexMethods, type CodexMethod } from './codex-methods.ts';
 import type { EngineSpan, TimingRefs } from './engine-timing.ts';
+import { codexPhases as failurePhases } from '../../observability/engine-exit.ts';
 
-const failurePhases = [
-  'codex_invalid_request', 'codex_params', 'codex_internal', 'codex_model', 'codex_auth', 'codex_limit',
-  'codex_connection', 'codex_context', 'codex_sandbox', 'codex_warning', 'codex_turn', 'codex_protocol',
-] as const;
 export type CodexFailure = typeof failurePhases[number];
 // Append only, like daemonPhases. The method indices follow the pinned fixture.
 const codexReasons = [

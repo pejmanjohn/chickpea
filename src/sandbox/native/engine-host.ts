@@ -1,3 +1,4 @@
+import { exitCause, type ExitCause } from '../../observability/engine-exit.ts';
 import { engineLog, submissionFields } from '../../observability/engine-log.ts';
 import { EngineStepError } from '../../observability/engine-failure.ts';
 import { CoreError } from '../../core-error.ts';
@@ -43,7 +44,7 @@ const RELEASE_DEADLINE_MS = 6_000;
 export type EngineSandbox = Pick<EngineRpc, 'engineLink'>;
 
 export class EngineLinkRefused extends CoreError {
-  constructor(readonly reason: EngineLinkRefusal, readonly monthlyHours?: number) {
+  constructor(readonly reason: EngineLinkRefusal, readonly monthlyHours?: number, readonly failure?: ExitCause) {
     super('The engine link refused a command.');
     this.name = 'EngineLinkRefused';
   }
@@ -450,10 +451,12 @@ function createHost(
       }
       let followUp = false;
       let rejectedTool: number | undefined;
+      let failure: ExitCause | undefined;
       // A denied first authority check precedes start. There is no session to erase.
       let unclaimed = hostedOccurrence && !replaces;
       return {
         get renderPage() { return pageBoot && maxImageBytes ? renderPage : undefined; },
+        get failure() { return failure; },
         get rejectedTool() { return rejectedTool; },
         get followUp() { return followUp; },
         get unclaimed() { return unclaimed; },
@@ -559,7 +562,8 @@ function createHost(
               command: ['start', 'attach', 'poll', 'permit', 'result', 'stop', 'erase'].includes(kind) ? kind : 'unknown',
               reason: closedReason(result.reason) });
             if (unclaimed && result.reason === 'capacity' && hours === undefined) throw new SubscriptionBusy();
-            throw new EngineLinkRefused(result.reason);
+            throw new EngineLinkRefused(result.reason, undefined,
+              result.reason === 'lost' && kind !== 'stop' && kind !== 'erase' ? exitCause(result.failure) : undefined);
           }
           if (result.spent === undefined) throw new EngineLinkRefused('unavailable');
           followUp = !attempt && !firstJobId && result.followUp === true;
@@ -578,6 +582,7 @@ function createHost(
           spent = Math.max(spent, result.spent);
           // The companion attaches its newest report to every answer. Only this step's request counts.
           if (result.report?.refusal || result.report?.seq === permit) report = result.report;
+          failure = exitCause(result.failure);
           rejectedTool = result.rejectedTool;
           return result.reply;
         },

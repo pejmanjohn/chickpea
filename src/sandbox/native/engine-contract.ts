@@ -1,3 +1,4 @@
+import type { ExitCause } from '../../observability/engine-exit.ts';
 import { claimSource, sourceGeneration, type ClaimSource } from './engine-source-contract.ts';
 import { ENGINE_BLOCKS, ENGINE_STOPS } from './engine-ending.ts';
 import { payer } from './engine-pool.ts';
@@ -218,9 +219,10 @@ export type Spare = Extract<Live, { turn: EngineTurnRef }>;
 export type Prepare = Extract<EngineLinkCall, { op: 'prepare' }>;
 export type Claim = Extract<EngineLinkCall, { op: 'claim' }>;
 export type EngineLinkRefusal = 'capacity' | 'busy' | 'no_grant' | 'expired' | 'lost' | 'unavailable' | 'launch_limit';
-export type EngineLinkResult =
+export type EngineLinkResult = { failure?: ExitCause } & (
   | { ok: true; installationId?: string; sourceVersion?: 1; rejectedTool?: number; bindingDigest?: string; sourceRevision?: string; pageBoot?: string; seq?: number; jpeg?: Uint8Array; history?: true; followUp?: true; occurrenceReport?: 1; media?: true; maxImageBytes?: number; released?: true; found?: 'parked' | 'booting' | 'none'; reply?: unknown; spent?: number; report?: EngineReport; listRenewal?: string }
-  | (Capacity | { ok: false; reason: Exclude<EngineLinkRefusal, 'capacity'> }) & { pendingCleanup?: true };
+  | (Capacity | { ok: false; reason: Exclude<EngineLinkRefusal, 'capacity'> }) & { pendingCleanup?: true }
+);
 export type EngineEgressResult = { allow: true; listEpoch?: string; installationId?: string; deploymentId?: string; bindingDigest?: string; seal?: string; seq: number; source?: ClaimSource; occurrenceReport?: 1; claude?: NonNullable<EngineGrant['claude']>; binding?: { model: string; effort: string; digest: string }; timing?: TimingRefs } | { allow: false; resealed?: { v: 1; seal: string } };
 
 export interface EngineRpc {

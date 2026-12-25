@@ -2,6 +2,7 @@ import { runFailurePolicy } from '../../src/observability/run-failure-policy.ts'
 import { closedProviderFacts, knownErrorKind, knownPlatformReset, knownTurnSlackCode } from '../../src/observability/error-facts.ts';
 import { submissionRefFields } from '../../src/observability/engine-log.ts';
 import { appServerTelemetry } from '../../src/sandbox/native/codex-timing.ts';
+import { claudeTelemetry } from '../../src/sandbox/native/claude-timing.ts';
 import { closedEnding } from '../../src/observability/engine-failure.ts';
 import { ENGINE_STOPS } from '../../src/sandbox/native/engine-ending.ts';
 
@@ -27,7 +28,7 @@ const runStatus = words('queued admitting running succeeded no_op failed skipped
 const submission = value => !!submissionRefFields(value).flueSubmissionRef;
 export const knownEvent = words(`run.failed run.deferred run.correlation agent.execution_failed routine.persistence routine.operator_incident_lost
     model_step compaction turn_latency answer_release presentation.finalized chickpea.mcp.connection_unavailable
-    chickpea.codex.launch chickpea.codex.failure request engine_token_rejected
+    chickpea.codex.launch chickpea.codex.failure chickpea.claude.launch chickpea.claude.failure request engine_token_rejected
     chickpea.native_engine.step_failed chickpea.native_engine.link_entry chickpea.native_engine.link_exit
     chickpea.native_engine.link_attempt chickpea.native_engine.link_refused chickpea.native_engine.trace
     chickpea.native_engine.tool_rejected chickpea.native_engine.blank_reply chickpea.native_engine.page_offer
@@ -36,14 +37,16 @@ export const knownEvent = words(`run.failed run.deferred run.correlation agent.e
     chickpea.native_engine.release_unconfirmed chickpea.native_engine.destroy_past_claim_expiry
     chickpea.native_engine.steering chickpea.native_engine.step_refused chickpea.native_engine.launch_refused chickpea.native_engine.hosted_refusal
     chickpea.native_engine.renewal chickpea.native_engine.summary chickpea.native_engine.submission_shadow
-    chickpea.native_engine.early_start chickpea.native_engine.closed chickpea.native_engine.cleanup_unconfirmed`);
+    chickpea.native_engine.early_start chickpea.native_engine.closed chickpea.native_engine.cleanup_unconfirmed
+    chickpea.native_engine.cli_exit chickpea.native_engine.container_exit`);
 const fields = {
   event: knownEvent,
   component: words('runtime routines engine_egress'),
   kind: value => typeof value === 'string' && (Object.hasOwn(kinds, value) || ['history', 'update', 'prefix'].includes(value)),
   engine: value => typeof value === 'string' && Object.hasOwn(engines, value),
   notice: words('posted not_posted unknown'),
-  stage: words('admission prepare dispatch model tool result delivery authorization storage verify route pop take boot preflight scope rpc reply'),
+  stage: words('admission prepare dispatch model tool result delivery authorization storage verify route pop take boot preflight scope rpc reply'
+    + ' before_output before_request during_request after_answer'),
   cause,
   refusal: words('not_staged route_changed not_owner agent_changed member_inactive turn_ended relaunch'),
   engineRefusal: words('capacity plan_limit route_changed renewal_failed member_inactive agent_changed'),
@@ -61,7 +64,8 @@ const fields = {
     renewed stale paced transient lost busy current waited proceeded_on_current unmatched fixed_over no_cut oversized still_over
     joined fallback requested expired handoff web not_head dispatched inactive binding route model owner reference`),
   decision: words('denied_request denied_grant denied_content failed forwarded upstream_refused models local'),
-  reason: words([...Object.keys(runFailurePolicy), ...appServerTelemetry.reasons,
+  exitClass: words('zero one other sigterm sigkill unknown'),
+  reason: words([...Object.keys(runFailurePolicy), ...appServerTelemetry.reasons, ...claudeTelemetry.reasons,
     `capacity renewal_failed generation instance submission agent runtime_model payer scope installation
     session task operation conversation no_prompt alternate_authority alternate_host relaunch revision_missing
     no_cell no_attempt compaction restricted_tool model_mismatch ended active_instance active_submission
@@ -89,7 +93,7 @@ const fields = {
     'observation_yield state_store_unavailable reply_read_interrupted recovery_required agent_failure',
     'grant_check grant_authority responses_binding models_binding models_reservation grant_spend grant_source rejection_proof',
   ].join(' ')),
-  errorCode: words([...appServerTelemetry.phases, 'codex_egress cloudflare_ai_binding_error operation_failed AbortError TimeoutError',
+  errorCode: words([...appServerTelemetry.phases, ...claudeTelemetry.phases, 'claude_connection codex_egress cloudflare_ai_binding_error operation_failed AbortError TimeoutError',
     'ECONNRESET ECONNREFUSED ETIMEDOUT UND_ERR_CONNECT_TIMEOUT context_length_exceeded rate_limit_exceeded'].join(' ')),
   method: value => appServerTelemetry.methods.includes(value),
   noticeErrorKind: knownErrorKind, noticeSlackErrorCode: knownTurnSlackCode,

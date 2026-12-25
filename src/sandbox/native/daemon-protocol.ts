@@ -7,6 +7,7 @@ export const ENGINE_DAEMON_PORT = 4319;
 export const ENGINE_DAEMON_PROTOCOL = 6;
 export { ENGINE_TURN_MAX_MS } from './engine-clock.ts';
 export const MAX_TURN_MODEL_REQUESTS = 65_536;
+export const EXIT_TIMING_HEADER = 'x-chickpea-exit-timing';
 export const ENGINE_KEY_HEADER = 'x-chickpea-engine-key';
 export const ENGINE_IMAGE_BYTES_HEADER = 'x-chickpea-image-bytes';
 export const THREAD_HISTORY_HEADER = 'x-chickpea-thread-history';

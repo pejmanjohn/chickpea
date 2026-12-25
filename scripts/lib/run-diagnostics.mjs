@@ -45,7 +45,7 @@ function describe(failure, timeline, gaps) {
     row.event === 'chickpea.codex.failure' && row.errorCode === 'codex_protocol'
     && row.flueSubmissionRef === lastRef && row.time <= failure.time);
   if (protocol) detail.push('ChatGPT reported a protocol error');
-  const why = guide.meaning.replace(/^(?!(?:Chickpea|Slack|Claude|ChatGPT|Cloudflare)\b)[A-Z](?=[a-z])/, letter => letter.toLowerCase());
+  const why = guide.meaning.replace(/^(?!(?:Chickpea|Slack|Claude|ChatGPT|Codex|Cloudflare)\b)[A-Z](?=[a-z])/, letter => letter.toLowerCase());
   const reason = guide === guidance.get('unknown') ? `, but ${why}` : ` because ${why}`;
   const parts = [`The ${subject} ${action} ${when}${reason}` + (detail.length ? ` (${detail.join(', ')})` : '')];
   if (kind !== 'scheduled' && kind !== 'event' && outcome !== 'unconfirmed') {
@@ -129,6 +129,7 @@ function routine(row) {
     case 'chickpea.native_engine.link_entry': case 'chickpea.native_engine.trace': return true;
     case 'chickpea.native_engine.link_exit': case 'chickpea.native_engine.link_attempt': return row.outcome === 'returned';
     case 'request': return row.decision === 'local' || row.decision === 'models' && status < 400 || row.decision === 'forwarded' && status < 400;
+    case 'chickpea.native_engine.cli_exit': return row.exitClass === 'zero' && row.stage === 'after_answer';
     default: return false;
   }
 }
@@ -145,7 +146,7 @@ export function formatRun(report) {
     if (row.mismatch && row.reason) details.push(`mismatch=${row.mismatch}`);
     rows.push([row.time, row.worker, row.event, row.stage ?? row.site,
       row.cause ?? row.refusal ?? row.reason ?? row.outcome ?? row.decision ?? row.mismatch,
-      row.providerHttpStatus ?? row.status ?? row.errorCode ?? row.failureClass ?? row.errorClass ?? row.errorKind,
+      row.providerHttpStatus ?? row.status ?? row.exitClass ?? row.errorCode ?? row.failureClass ?? row.errorClass ?? row.errorKind,
       row.elapsedMs ?? row.durationMs ?? row.ms ?? row.attemptMs ?? row.sessionMs ?? row.renderMs, details.join(' ')].map(value => String(value ?? '-')));
   }
   const widths = rows[0].map((_, i) => rows.reduce((max, row) => Math.max(max, row[i].length), 0));

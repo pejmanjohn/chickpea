@@ -365,6 +365,8 @@ export type MissingStepFixture = AllCovered<Exclude<EngineStepCause, Covered>>;
 for (const [cause, error] of [
   ...typed.map(word => [word, new EngineStepError(word)] as const),
   ...links.map(word => [`engine_link_${word}`, new EngineLinkRefused(word)] as const),
+  ['engine_container_gone', new EngineLinkRefused('lost', undefined, 'engine_container_gone')],
+  ['claude_startup', new EngineLinkRefused('lost', undefined, 'claude_startup')],
   ['subscription_busy', new SubscriptionBusy()],
   ['web_access_unavailable', new WebAccessUnavailable()],
   ['engine_plan_limit', new SubscriptionPlanLimit()],
