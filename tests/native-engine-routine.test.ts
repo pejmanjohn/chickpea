@@ -734,7 +734,7 @@ for (const scenario of cases) {
           assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
           assert.ok(!seen.catalogs.flat().some(name => name.startsWith('workspace_') || name === 'generate_image'));
           if (looking) {
-            assert.match(catalogs[0]!.instructions, /image generation, and a second launch to repair files are unavailable on this turn\. Say so if requested\./);
+            assert.match(catalogs[0]!.instructions, /image generation, and a second launch to repair files are unavailable on this turn\. Running a command .* do it as usual\. Say so if requested\./);
             assert.doesNotMatch(catalogs[0]!.instructions, /Read text files with read_slack_file|image generation and inspection|PDF page rendering/);
             assert.ok(!seen.catalogs.flat().includes('read_slack_file'));
             assert.deepEqual(seen.viewed[0]?.[1], { type: 'image', mimeType: 'image/jpeg', data: viewport.toString('base64') });
