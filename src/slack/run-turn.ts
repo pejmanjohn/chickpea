@@ -528,7 +528,7 @@ export const WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT =
   'The Workspace default model needs attention. An owner or admin can repair it in Settings → Model providers.';
 
 export const PINNED_MODEL_REPAIR_TEXT =
-  "This Agent's AI model isn't available. An owner or admin can connect its provider in Settings → Model providers, or choose another model for this Agent.";
+  "This Agent's AI model isn't available right now. If this keeps happening, an owner or admin can check its provider in Settings → Model providers, or choose another model for this Agent.";
 
 /** Use the frozen policy source. Older turns may have no source we can name. */
 function modelRepairReplyText(attribution: ResolvedAssignment['modelAttribution']): string | undefined {
