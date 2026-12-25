@@ -71,7 +71,7 @@ import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from '../src
 import { resolveSlackInstallationExecutionContext } from '../src/slack/installation-execution.ts';
 import { registerNodeSetupWakeAdmitter, setNodeTurnRelayWakeDefaults } from '../src/slack/node-turn-relay.ts';
 import { observePresentationToolPolicy, presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
-import { freezeRuntimePlanForTurn, runTurn } from '../src/slack/run-turn.ts';
+import { freezeRuntimePlanForTurn, PINNED_MODEL_REPAIR_TEXT, runTurn } from '../src/slack/run-turn.ts';
 import { resolveAgentRunPlan } from '../src/agents/run-plan-resolution.ts';
 import { createWorkspaceTools } from '../src/sandbox/workspace-tools.ts';
 import { codingSandbox, checkout, clone } from './helpers/engine-workspace.ts';
@@ -317,7 +317,7 @@ function expireAbortWindow(t: TestContext) {
 // history or memory in the same group, in order, under one test deadline.
 const slackGroups = {
   routing: 'a Slack turn of an engine Agent runs through the production provider, interceptor, authorization and engine host',
-  disconnect: 'Disconnect fences the next subscription permit and restores ordinary Slack turns',
+  disconnect: 'Disconnect gives a pinned Agent repair reply, fences the next permit and restores ordinary Slack turns',
   members: 'Slack engine member controls, creator messages and subscription funding',
   tools: 'Slack engine tools, streaming, plan changes and memory replay',
   media: 'Slack engine pictures, files and image generation',
@@ -1896,9 +1896,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           }
         });
         setVariable(true);
-        await t.test('Codex funding and a Claude-only allow-list reserve one creator failure', async () => {
+        await t.test('Codex funding and a Claude-only allow-list give the creator one pinned Agent repair reply', async () => {
           const turn = await say({ user: OWNER, text: 'Check order 43.' });
-          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, AGENT_FAILURE_TEXT]]);
+          assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, PINNED_MODEL_REPAIR_TEXT]]);
           assert.deepEqual([turn.launches, turn.replyRows], [[], []]);
           assert.equal(resolutions, 0);
           assert.equal(pi.replies.length, ordinary);
@@ -1996,7 +1996,8 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         errors.mock.restore();
         const failures = errors.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'run.failed');
         assert.deepEqual(failures.map(line => [line.stage, line.cause, line.notice, line.errorKind]),
-          [['prepare', 'model_connection_missing', 'unknown', 'RuntimeModelReadinessError']]);
+          [['prepare', 'model_connection_missing', 'posted', 'RuntimeModelReadinessError']]);
+        assert.deepEqual(missing.finals, [[PUBLIC_CHANNEL, missing.root, PINNED_MODEL_REPAIR_TEXT]]);
         assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
 
         const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },
@@ -3905,7 +3906,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           }
         });
 
-        await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one failure', async () => {
+        await t.test('a creator mentioning a blocked Agent in another Agent’s thread gets one pinned Agent repair reply', async () => {
           setVariable(false);
           const thread = timestamp();
           const other = await lane.stores.config.getAgent('agent_chickpea');
@@ -3914,12 +3915,12 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             agentGeneration: other.configurationGeneration ?? other.revision, ownerIncarnation: 1,
           });
           const result = await say({ user: OWNER, thread, text: '<!subteam^SSPROUT|@sprout> Check the parcel.' });
-          assert.deepEqual(result.finals, [[PUBLIC_CHANNEL, thread, AGENT_FAILURE_TEXT]]);
+          assert.deepEqual(result.finals, [[PUBLIC_CHANNEL, thread, PINNED_MODEL_REPAIR_TEXT]]);
           assert.deepEqual([resolutions, pi.requests], [0, []]);
         });
 
         for (const condition of ['binding', 'variable', 'legacy', 'engine', 'model'] as const) {
-          await t.test('decoy key is never resolved on refusal: ' + condition, async () => {
+          await t.test('a refused route gives repair guidance without resolving the decoy key: ' + condition, async () => {
             const config = lane.stores.config;
             setVariable(condition !== 'variable');
             if (condition === 'binding') delete laneEnv!.ENGINE;
@@ -3931,8 +3932,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             const text = 'Check the parcel.';
             const turn = await say({ user: OWNER, text });
             assert.equal(turn.finals.length, 1);
-            if (condition === 'model') assert.match(turn.finals[0]![2]!, /model needs attention/);
-            else assert.equal(turn.finals[0]![2], AGENT_FAILURE_TEXT);
+            assert.equal(turn.finals[0]![2], PINNED_MODEL_REPAIR_TEXT);
             assert.deepEqual([turn.replyRows, turn.launches], [[], []]);
             await deliver({ type: 'message', channel: PUBLIC_CHANNEL, channel_type: 'channel', user: OWNER,
               ts: turn.root, text: '<!subteam^SSPROUT|@sprout> ' + text });

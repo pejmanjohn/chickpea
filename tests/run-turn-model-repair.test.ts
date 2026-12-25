@@ -8,7 +8,7 @@ import type { WebClient } from '@slack/web-api';
 
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { enroll, frozenSubscription } from './fixtures/engine-binding.ts';
 import { activityStatus } from '../src/activity/status.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { RuntimeModelReadinessError } from '../src/config/runtime-model.ts';
@@ -24,15 +24,12 @@ import type { AgentDispatchResult } from '../src/slack/flue-dispatch.ts';
 import { SlackRunPresentationStoreLogic, type SlackPresentationOwner } from '../src/slack/run-presentations.ts';
 import { runTurn, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT } from '../src/slack/run-turn.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { mintWebConversationId } from '../src/slack/web-conversation-id.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { withEnv } from './helpers/env.ts';
 
-/**
- * A turn whose model cannot run until Model providers is repaired (its key was
- * removed, or the model is no longer offered) ends at once with the existing
- * Workspace-default repair reply, under the run's own sender, instead of
- * failing every attempt and posting the generic failure.
- */
+const PINNED_REPLY =
+  "This Agent's AI model isn't available. An owner or admin can connect its provider in Settings → Model providers, or choose another model for this Agent.";
 
 const directory = mkdtempSync(join(tmpdir(), 'chickpea-model-repair-'));
 const statePath = join(directory, 'state.sqlite');
@@ -72,6 +69,10 @@ function inheriting(model: string, subject: ResolvedAssignment['agent'] = agent)
   };
 }
 
+function pinned(model: string): ResolvedAssignment {
+  return { ...inheriting(model), modelAttribution: { source: 'pinned', providerId: model.split('/')[0]! } };
+}
+
 const PERSONA = {
   name: 'Repair Analyst',
   avatarUrl: 'https://chickpea.example/assets/agents/repair/avatar/1',
@@ -106,7 +107,7 @@ async function message(
   assignment: ResolvedAssignment,
   options: {
     actor?: string;
-    frozen?: 'ordinary' | 'engine';
+    frozen?: 'ordinary' | 'engine' | 'retired';
     retry?: boolean;
     recovery?: boolean;
     freezeError?: Error;
@@ -127,7 +128,7 @@ async function message(
     channelType: 'im',
     eventId: `Ev_MODEL_REPAIR_${turns}`,
     messageTs,
-    threadTs: messageTs,
+    threadTs: options.frozen ? '1788099999.000001' : messageTs,
     userId: 'U_MODEL_REPAIR',
     ...(options.actor ? { actorMembershipId: options.actor } : {}),
     text: 'reply with the word amber',
@@ -252,6 +253,7 @@ async function message(
     }
     const runtimePlan = options.frozen && compileRuntimePlanV2({
       turn, assignment, instructions: 'Answer directly.', memoryEpoch: 1,
+      ...(options.frozen === 'retired' ? { runtimeModel: 'chatgpt-plan/retired' } : {}),
       ...(options.frozen === 'engine' ? { runtimeModel: 'claude-code/claude-sonnet-4-6',
         runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const } } : {}),
     });
@@ -350,7 +352,7 @@ test('a selected Agent\'s repair reply comes from that Agent', async () => {
   assert.deepEqual(outcomes, ['failed']);
 });
 
-test('a Workspace default the provider no longer serves gets the same repair reply', async (t) => {
+test('a model the provider no longer offers gets the repair reply for its pin or Workspace default', async (t) => {
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ data: [] });
   invalidateProviderModelCache('openrouter');
@@ -358,11 +360,16 @@ test('a Workspace default the provider no longer serves gets the same repair rep
     globalThis.fetch = previousFetch;
     invalidateProviderModelCache('openrouter');
   });
-  const { posts, dispatched } = await message(inheriting('openrouter/acme/retired-model'), {
-    openRouterKey: 'openrouter-test-key',
-  });
-  assert.equal(dispatched, 0);
-  assert.equal(posts.filter((post) => replyText(post).includes(WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT)).length, 1);
+  const model = 'openrouter/acme/retired-model';
+  for (const [assignment, reply] of [[inheriting(model), WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT], [pinned(model), PINNED_REPLY]] as const) {
+    const first = await message(assignment, { openRouterKey: 'openrouter-test-key' });
+    // This held plan needs no route lookup. Admission alone marked the model unavailable.
+    const followUp = await message({ ...assignment, modelUnavailable: true }, { frozen: 'ordinary' });
+    for (const result of [first, followUp]) {
+      assert.equal(result.dispatched, 0);
+      assert.deepEqual(result.posts.map(replyText), [reply]);
+    }
+  }
 });
 
 test('a provider that could not be checked just now fails the attempt, to be retried', async (t) => {
@@ -373,37 +380,37 @@ test('a provider that could not be checked just now fails the attempt, to be ret
     globalThis.fetch = previousFetch;
     invalidateProviderModelCache('openrouter');
   });
-  await assert.rejects(
-    message(inheriting('openrouter/acme/cold-model'), { openRouterKey: 'openrouter-test-key' }),
-    (error: unknown) => error instanceof RuntimeModelReadinessError && error.transient,
-  );
+  for (const assignment of [inheriting('openrouter/acme/cold-model'), pinned('openrouter/acme/cold-model')]) {
+    await assert.rejects(
+      message(assignment, { openRouterKey: 'openrouter-test-key' }),
+      (error: unknown) => error instanceof RuntimeModelReadinessError && error.transient,
+    );
+  }
 });
 
-test('a pinned model whose key was removed is not called a Workspace default problem', async () => {
-  const pinned: ResolvedAssignment = {
-    ...inheriting('openai/gpt-5.6-luna'),
-    modelAttribution: { source: 'pinned', providerId: 'openai' },
-  };
-  await assert.rejects(
-    message(pinned),
-    (error: unknown) => error instanceof RuntimeModelReadinessError && error.status === 'provider_setup_required',
-  );
+test('a missing pinned key gives Agent repair instructions once and keeps Configure on the Agent', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const result = await message(pinned('openai/gpt-5.6-luna'), { retry: true });
+  assert.deepEqual(result.posts.map(replyText), [PINNED_REPLY]);
+  assert.deepEqual(result.configureLinks, ['https://chickpea.example/admin/agents/agent_model_repair']);
+  assert.equal(result.outcomes[0], 'failed');
+  assert.equal(result.dispatched, 0);
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.stage, r.cause, r.notice]), [
+    ['prepare', 'model_connection_missing', 'posted'], ['prepare', 'model_connection_missing', 'posted'],
+  ]);
 });
 
-test('a hosted installation whose Workspace default is still a Workers AI model gets the repair reply', async () => {
-  // Hosted run 1: an installation seeded with Workers AI on a deployment
-  // serving many installations, which offers only customer-keyed providers.
+test('a hosted deployment without Workers AI distinguishes an unavailable pin from the Workspace default', async () => {
   const hostedEnv = {
     ...Object.fromEntries(Object.values(PROVIDER_KEY_ENV_VARS).map((name) => [name, undefined])),
     CHICKPEA_TENANCY: 'installation',
   };
-  const workersAi = inheriting('cloudflare/@cf/zai-org/glm-4.7-flash');
-  // The cause: the deployment does not offer the provider.
-  await assert.rejects(
-    message({ ...workersAi, modelAttribution: { source: 'pinned', providerId: 'cloudflare' } }, { env: hostedEnv }),
-    (error: unknown) => error instanceof RuntimeModelReadinessError &&
-      error.status === 'unsupported' && error.providerId === 'cloudflare',
-  );
+  const model = 'cloudflare/@cf/zai-org/glm-4.7-flash';
+  const workersAi = inheriting(model);
+  const unavailable = await message(pinned(model), { env: hostedEnv });
+  assert.deepEqual(unavailable.posts.map(replyText), [PINNED_REPLY]);
+  assert.equal(unavailable.dispatched, 0);
   const { posts, outcomes, dispatched, statuses, presentation } = await message(
     workersAi,
     { env: hostedEnv, admitted: true },
@@ -434,27 +441,40 @@ test('a hosted installation whose Workspace default is still a Workers AI model 
   );
 });
 
-
-test('after a rejected sign-in the same model repair rules apply as for a missing key', async t => {
+test('Slack and web chat give the pin or Workspace default repair reply on first use and after a held subscription disconnects', async t => {
   const settings = new SqliteSettingsStore(statePath);
   const key = 'provider.anthropic.connection';
   t.after(async () => { await settings.deleteSetting(key); settings.close(); });
-  const inherited = inheriting('anthropic/claude-sonnet-4-6');
+  const model = 'anthropic/claude-sonnet-4-6';
+  const inherited = inheriting(model);
   await settings.setSetting(key, JSON.stringify({
     version: 2, vendor: 'anthropic', installationId: 'fixture', workspaceId: inherited.workspaceId,
     revision: crypto.randomUUID(), method: 'subscription', retired: true,
   }));
-  for (const pinned of [true, false]) {
-    const assignment: ResolvedAssignment = pinned
-      ? { ...inherited, modelAttribution: { source: 'pinned', providerId: 'anthropic' } } : inherited;
-    const result = await message(assignment, { actor: agent.creatorMembershipId! });
-    assert.deepEqual(result.posts.map(replyText), [pinned ? AGENT_FAILURE_TEXT : WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT]);
-    assert.equal(result.dispatched, 0);
-    assert.equal(result.keyReads, 0);
+  for (const [assignment, reply] of [[inherited, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT], [pinned(model), PINNED_REPLY]] as const) {
+    const actor = agent.creatorMembershipId!;
+    for (const channelId of [assignment.channelId, mintWebConversationId()]) {
+      const current = { ...assignment, channelId };
+      const held = { ...current, modelRoute: frozenSubscription(current.workspaceId, 'claude-code') };
+      for (const result of [
+        await message(current, { actor }),
+        await message(held, { actor, frozen: 'engine' }),
+      ]) {
+        assert.deepEqual(result.posts.map(replyText), [reply]);
+        assert.equal(result.dispatched, 0);
+        assert.equal(result.keyReads, 0);
+      }
+    }
   }
 });
 
-test('a missing subscription is terminal for both members and a retry or replay of its delivery never posts again', async t => {
+test('a retired plan still gives the generic failure even if the assignment lost its route', async () => {
+  const result = await message({ ...pinned('openai/gpt-5.6-luna'), modelUnavailable: true }, { frozen: 'retired' });
+  assert.deepEqual(result.posts.map(replyText), [AGENT_FAILURE_TEXT]);
+  assert.equal(result.dispatched, 0);
+});
+
+test('a missing pinned subscription gives either member one repair reply, while a legacy engine plan stays generic on replay', async t => {
   const store = new SqliteConfigStore(statePath, agentRoutineDeletion, { agents: [] });
   t.after(() => store.close());
   const actor = agent.creatorMembershipId!;
@@ -462,18 +482,20 @@ test('a missing subscription is terminal for both members and a retry or replay 
   const freezeError = new Error('persist failed');
   await assert.rejects(message(inheriting('local-stub/fixture'), { actor, freezeError }), error => error === freezeError);
   await enroll(store, agent.id);
-  const assignment: ResolvedAssignment = { ...inheriting(model, await store.getAgent(agent.id)), modelAttribution: { source: 'pinned', providerId: 'anthropic' } };
+  const assignment = { ...pinned(model), agent: await store.getAgent(agent.id) };
   for (const frozen of [undefined, 'ordinary', 'engine'] as const) {
+    const expected = frozen === 'engine' ? AGENT_FAILURE_TEXT : PINNED_REPLY;
     const errors = t.mock.method(console, 'error', () => {});
     const result = await message(assignment, { actor, retry: true, ...(frozen ? { frozen } : {}) });
     assert.equal(result.dispatched, 0);
     assert.equal(result.keyReads, 0);
     const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
     assert.equal(lines.length, 2, 'the relay owns the third, recovery-only attempt');
+    assert.deepEqual([lines[0].stage, lines[0].cause], ['prepare', 'model_route_unavailable']);
     errors.mock.restore();
-    assert.deepEqual(result.posts.map(replyText), [AGENT_FAILURE_TEXT]);
+    assert.deepEqual(result.posts.map(replyText), [expected]);
     assert.equal(result.outcomes[0], 'failed');
     const foreign = await message(assignment, { actor: 'someone_else', ...(frozen ? { frozen } : {}) });
-    assert.deepEqual([foreign.posts.map(replyText), foreign.dispatched, foreign.keyReads], [[AGENT_FAILURE_TEXT], 0, 0]);
+    assert.deepEqual([foreign.posts.map(replyText), foreign.dispatched, foreign.keyReads], [[expected], 0, 0]);
   }
 });

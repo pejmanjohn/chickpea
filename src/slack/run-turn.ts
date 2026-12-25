@@ -527,18 +527,13 @@ export interface SlackStopEnding {
 export const WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT =
   'The Workspace default model needs attention. An owner or admin can repair it in Settings → Model providers.';
 
-/**
- * The reply for a turn whose model cannot run until someone repairs Model
- * providers: its provider has no key, or the deployment does not offer the
- * model. Only a model inherited from the Workspace default has a reply, and
- * it matches Admin's "Repair required"; a pinned model's turn, and a provider
- * that could not be checked just now, keep the generic failure.
- */
-function modelRepairReplyText(error: unknown, assignment: ResolvedAssignment): string | undefined {
-  if (!(error instanceof RuntimeModelReadinessError) || error.transient) return undefined;
-  return assignment.modelAttribution?.source === 'workspace_default'
-    ? WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT
-    : undefined;
+export const PINNED_MODEL_REPAIR_TEXT =
+  "This Agent's AI model isn't available. An owner or admin can connect its provider in Settings → Model providers, or choose another model for this Agent.";
+
+/** Use the frozen policy source. Older turns may have no source we can name. */
+function modelRepairReplyText(attribution: ResolvedAssignment['modelAttribution']): string | undefined {
+  if (attribution?.source === 'workspace_default') return WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT;
+  if (attribution?.source === 'pinned') return PINNED_MODEL_REPAIR_TEXT;
 }
 
 function resolveManagementApprovalDependencies(
@@ -819,7 +814,8 @@ async function runTurnAttempt(
         ? { onPublicDelivery: options.onPublicMessageDelivered }
         : {}),
     });
-    await repairPresenter.deliverFinal(failureFinalText(turn, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT), 'plain_text', 'error');
+    const repairText = modelRepairReplyText(assignment.modelAttribution) ?? WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT;
+    await repairPresenter.deliverFinal(failureFinalText(turn, repairText), 'plain_text', 'error');
     try { await options.onDelivered?.(); }
     finally {
       if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: 'model_connection_missing' }, 'posted');
@@ -1389,6 +1385,22 @@ async function runTurnAttempt(
       (isWebConversationId(turn.channelId) || isWebConversationId(held.conversation.channelId)) &&
       (held.conversation.channelId !== turn.channelId || held.conversation.workspaceId !== turn.workspaceId ||
         !held.actorMembershipId || held.actorMembershipId !== turn.actorMembershipId || held.agentId !== assignment.agentId);
+    const checkHeldRoute = async () => {
+      if (!held || skipMemory || options.flueDispatch?.flueSettlement) return;
+      if (wrongChat || retiredPlan(held) || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) {
+        return { modelRepairText: agentFailureTextIn(turn.channelId) };
+      }
+      if (!assignment.modelUnavailable) {
+        if (!held.modelRoute && !/^(anthropic|openai)\//.test(held.model)) return;
+        const { resolveModelRoute } = await import('../config/model-routing.ts');
+        const route = await resolveModelRoute(held.model, options.appStores?.config ?? getConfigStore(platformEnv),
+          platformEnv, held.modelRoute, undefined, turn);
+        if (route && (held.modelRoute || route.harness === 'standard')) return;
+      }
+      return {
+        modelRepairText: modelRepairReplyText(held.modelAttribution ?? assignment.modelAttribution) ?? agentFailureTextIn(turn.channelId),
+      };
+    };
     const [preparedMemory, frozen] = await Promise.all([
       memory,
       !options.runtimePlanDecision && memoryEpoch && resolvedModel
@@ -1414,23 +1426,15 @@ async function runTurnAttempt(
             if (error instanceof (await import('../agents/engine-route.ts')).EngineReplyRefused) {
               return { modelRepairText: agentFailureTextIn(turn.channelId) };
             }
-            const modelRepairText = modelRepairReplyText(error, assignment);
-            if (modelRepairText === undefined) {
-              if (error instanceof (await import('../config/installation-model-access.ts')).ModelRouteUnavailableError) {
-                return { modelRepairText: agentFailureTextIn(turn.channelId) };
-              }
-              throw error;
+            if (!(error instanceof RuntimeModelReadinessError) || error.transient) throw error;
+            const modelRepairText = modelRepairReplyText(assignment.modelAttribution);
+            if (modelRepairText) return { modelRepairText, modelRepairError: error };
+            if (error instanceof (await import('../config/installation-model-access.ts')).ModelRouteUnavailableError) {
+              return { modelRepairText: agentFailureTextIn(turn.channelId) };
             }
-            return { modelRepairText, modelRepairError: error };
+            throw error;
           })
-        : held && (wrongChat || retiredPlan(held) || assignment.modelUnavailable || (!held.modelRoute && held.runtimeModelRoute?.source === 'native_engine')) &&
-            !skipMemory && !options.flueDispatch?.flueSettlement
-          ? { modelRepairText: agentFailureTextIn(turn.channelId) }
-        : held && (held.modelRoute || /^(anthropic|openai)\//.test(held.model)) && !skipMemory && !options.flueDispatch?.flueSettlement
-          ? (await import('../config/model-routing.ts')).resolveModelRoute(held.model,
-              options.appStores?.config ?? getConfigStore(platformEnv), platformEnv, held.modelRoute, undefined, turn)
-            .then(route => route && (held.modelRoute || route.harness === 'standard') ? undefined : { modelRepairText: agentFailureTextIn(turn.channelId) })
-          : undefined,
+        : checkHeldRoute(),
     ]);
     const conversationKey = preparedMemory?.conversationKey ?? slackAgentThreadKey(turn, assignment);
     const agentConversationKey = options.continuityKey ?? conversationKey;

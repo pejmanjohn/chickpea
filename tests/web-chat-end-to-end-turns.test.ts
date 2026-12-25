@@ -3,7 +3,9 @@ import { test } from 'node:test';
 
 import { getIdentityStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { createLiveWorkspaceManagementService } from '../src/management/live-service.ts';
+import { PINNED_MODEL_REPAIR_TEXT } from '../src/slack/run-turn.ts';
 import { WEB_CHAT_AGENT_FAILURE_TEXT, WEB_CHAT_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
+import { withEnv } from './helpers/env.ts';
 import { AGENT, ModelRunFailed, opened, PUBLIC_CHANNEL, said, TEAM, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
 // Defect caught: Stop reaching no running turn, or a stopped turn leaving the thread's next turn stopped too.
@@ -38,6 +40,24 @@ test('Stop ends the running turn as stopped, and the next message in the convers
     assert.equal(lane.ran.length, 2);
   });
 });
+
+for (const [reason, model] of [
+  ['its key is missing', 'openai/gpt-5.6-luna'],
+  ['the catalog no longer offers it', 'openai/unknown-model'],
+] as const) {
+  test('web chat gives one repair reply per message for a pinned model when ' + reason, async () => {
+    await withEnv({ OPENAI_API_KEY: undefined }, () => withLane(async lane => {
+      const agent = await lane.stores.config.getAgent(AGENT);
+      await lane.stores.config.updateAgent(AGENT, { model }, agent.revision);
+      const conversation = await opened(lane);
+      const first = await said(lane, conversation, 'What is on today?');
+      assert.deepEqual(texts(first), ['What is on today?', PINNED_MODEL_REPAIR_TEXT]);
+      const followUp = await said(lane, conversation, 'And tomorrow?');
+      assert.deepEqual(texts(followUp).slice(2), ['And tomorrow?', PINNED_MODEL_REPAIR_TEXT]);
+      assert.deepEqual(lane.ran, []);
+    }));
+  });
+}
 
 // Defect caught: a failed web turn's reply telling a person in Admin about a Slack thread or a Slack connection.
 test('a turn that fails in web chat says so without naming Slack, when its run fails and when the relay gives up on it', async () => {
