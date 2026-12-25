@@ -728,7 +728,7 @@ for (const scenario of cases) {
           assert.equal(seen.starts, 0);
           assert.deepEqual(seen.link, []);
         } else if (!failed) {
-          assert.match(catalogs[0]!.instructions, /unavailable on this turn\. Say so if requested\./);
+          assert.match(catalogs[0]!.instructions, /unavailable on this turn\. Running a command .* do it as usual\. Say so if requested\./);
           assert.doesNotMatch(catalogs[0]!.instructions, /say you need an API key for that and do the rest/);
           assert.ok(seen.spends > 0);
           assert.ok(checks.length >= 2 && checks.every(c => c.kind === 'occurrence' && !c.claimBy));
