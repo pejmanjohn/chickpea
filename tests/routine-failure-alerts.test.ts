@@ -135,7 +135,30 @@ test('an ordinary skip cannot alert even with a platform failure diagnostic', as
   assert.deepEqual(await store.listUnreportedOperatorIncidents(), []);
 });
 
-test('a failed incident write cannot delay or change settlement', async t => {
+test('a run that ends because its schedule was deleted, or for want of capacity, alerts nobody', async t => {
+  const { db, store, admit, routine } = await fixture(t);
+  const end = async (failureClass: 'capacity_limited' | 'result_invalid') => {
+    const run = await admit();
+    await store.transitionRun({ occurrenceId: run.id, from: ['admitting'], to: 'failed', at: run.queuedAt + 1, failureClass });
+  };
+  await end('capacity_limited');
+  const last = await admit();
+  db.run('UPDATE routines SET deleted_at = ? WHERE id = ?', midnight, routine.id);
+  await store.transitionRun({ occurrenceId: last.id, from: ['admitting'], to: 'failed', at: last.queuedAt + 1,
+    failureClass: 'result_invalid' });
+  assert.deepEqual(await store.listUnreportedOperatorIncidents(), []);
+});
+
+test('an admission the heartbeat gives up on alerts once', async t => {
+  const { store, admit, routine } = await fixture(t);
+  const run = await admit(midnight - 2 * quarter);
+  await store.cleanupRetention();
+  assert.equal((await store.getRun(run.id))?.failureClass, 'admission_unknown');
+  assert.deepEqual((await store.listUnreportedOperatorIncidents()).map(i => [i.kind, i.incidentKey]),
+    [['run_failed', `failed:${routine.id}:admission_failed:2026-11-30`]]);
+});
+
+test('a failed incident write cannot delay or change settlement, and says so', async t => {
   const { db, logic, admit } = await fixture(t);
   const run = await admit();
   const write = db.run.bind(db);
@@ -155,4 +178,8 @@ test('a failed incident write cannot delay or change settlement', async t => {
   assert.equal(attempts, 1);
   assert.deepEqual(logic.getRun(run.id), ended);
   assert.equal(logic.getRoutine(run.routineId)?.consecutiveFailures, 1);
+  const lost = (console.warn as unknown as { mock: { calls: { arguments: Record<string, unknown>[] }[] } }).mock.calls
+    .map(call => call.arguments[0]!).filter(line => line.event === 'routine.operator_incident_lost');
+  assert.deepEqual(lost, [{ component: 'runtime', event: 'routine.operator_incident_lost', cause: 'provider_timeout',
+    stage: 'model', runRef: opaqueRunRef(run.canonicalRunId ?? run.id), errorKind: 'Error' }]);
 });

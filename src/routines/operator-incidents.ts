@@ -6,6 +6,7 @@
  */
 import type { RunFailureSignal } from '../observability/run-failure.ts';
 import { runFailurePolicy } from '../observability/run-failure-policy.ts';
+import { settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
 import type { StateDb } from '../state/state-db.ts';
 import { isOpaqueRoutineId } from './ids.ts';
 import type { RoutineOperatorIncident, RoutineOperatorIncidentKind } from './recovery-types.ts';
@@ -64,6 +65,8 @@ export function queueFailureIncident(
   queueMicrotask(() => {
     try {
       const routine = store.getRoutineOrTrigger(run.routineId);
+      // Deleting a schedule ends its queued runs. Nothing went wrong.
+      if (!routine || routine.deletedAt) return;
       if (owner === 'observer' && run.status === 'failed' && occurrenceIncidentKind(run, routine)) return;
       const at = run.finishedAt!;
       const day = new Date(at).toISOString().slice(0, 10);
@@ -74,12 +77,16 @@ export function queueFailureIncident(
         failedStage: stage, resultStatus: cause, deliveryStatus: run.deliveryStatus,
         confirmedWrites: effects?.confirmedWrites ?? 0, uncertainWrites: effects?.uncertainWrites ?? 0,
         effectCategories: effects?.categories.filter(c => EFFECTS.has(c)) ?? [],
-        scheduleState: routine?.state ?? 'deleted',
+        scheduleState: routine.state,
         nextRecoveryStep: null, at,
       });
       emitRoutineOperatorIncidentTelemetry(incident);
-    } catch {
-      // Best effort. The ending is already committed.
+    } catch (error) {
+      // The ending is already committed. An alert that was lost must still show.
+      try {
+        console.warn({ component: 'runtime', event: 'routine.operator_incident_lost', cause, stage, runRef,
+          errorKind: settlementFailureFacts(error)[0]?.kind ?? 'unknown' });
+      } catch { /* Logging cannot reach the run either. */ }
     }
   });
 }

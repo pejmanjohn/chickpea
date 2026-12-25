@@ -196,4 +196,7 @@ and `listRecoveryEvents({ routineId?, occurrenceId?, since?, limit? })`. A
 follow-up Cloud change drains them from `host/scheduled.ts` to the operator
 webhook. Core also logs `routine.recovery` (info) and
 `routine.operator_incident` (error) with the same content-free fields, so a
-standalone operator sees them in Workers logs. No customer UI shows them.
+standalone operator sees them in Workers logs. No customer UI shows them. A
+failure incident that could not be written logs `routine.operator_incident_lost`
+(warn) with the cause and `runRef`. A run that ends because its schedule was
+deleted opens none.
