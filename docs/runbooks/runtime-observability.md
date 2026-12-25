@@ -14,11 +14,26 @@ Cloudflare CLI session for that account. Copy the Run ID from Sessions.
 npm run diagnose -- run --run-id <id> --worker <main-worker>
 ```
 
-The command reads the last 30 minutes in five-minute slices. Pass `--to`
-to end earlier or `--from` to start at a specific time (UTC ending in Z,
-at most 30 minutes per lookup). Use `--companion <name>` to override
-`<main-worker>-native-engine`. Use `npm run --silent diagnose -- run` with
-`--json` for machine-readable output. Keep reports and queries private.
+For a scheduled or event run without a Session, use its occurrence ID
+(`rrun_...`). For a shared schedule, find `runs[].id` in the authenticated
+Admin response to `GET /admin/api/audit/scheduled_work/routines/<routineId>`.
+The authorized routine store also has `routine_runs.id`, including event
+occurrences. The command checks both the occurrence reference and its
+derived Sessions reference. It does not need database access.
+
+For a Slack request, use the original message permalink and workspace ID.
+
+```sh
+npm run diagnose -- run --worker <main-worker> --workspace <workspace-id> --slack-url <request-permalink>
+```
+
+The default window is the last 30 minutes, or 30 minutes starting one minute
+before the Slack request. Pass `--from` and `--to` in UTC ending in Z for up
+to 24 hours. With only `--to`, the window ends there. With only `--from`, it
+runs to the present or 24 hours, whichever comes first. Use `--companion <name>`
+to override `<main-worker>-native-engine`. Use `npm run --silent diagnose -- run`
+with `--json` for machine-readable output. Progress goes to stderr.
+Keep reports and queries private.
 
 The first sentence describes the latest failure, followed by the Run's
 timeline and the next check from the tables below. A companion error can
@@ -29,13 +44,19 @@ the command reports only the last observed state or absence in that window.
 [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
 retain at most seven days and an account can retain less.
 
-Exit code 2 marks incomplete coverage. Each unreadable slice is listed.
+If the Run is missing, one check for any event from that Worker distinguishes
+an active log window from a silent Worker, wrong name or wrong account.
+Only the existence of a line is used. The command searches up to six hours
+per query and splits full 100-event slices, using cursors for dense bursts.
+It tries a read up to three times with a five-second timeout per attempt.
+After two consecutive unreadable slices it stops requesting data.
+Exit code 2 marks incomplete coverage. Each missed slice is listed.
 If `cf` or its session is unavailable, run the printed queries with an
 authorized session. Substitute each reference from `run.failed.flueSubmissionRefs`
 for `<flueSubmissionRef>`. For a full 100-event page, set `offset` to the
 last event's `$metadata.id` and `offsetDirection` to `next` in the query body.
-Keep raw responses private. The command discards unrecognized fields and
-reports their names when safe.
+Keep raw responses private. The command counts discarded fields.
+Only JSON names rejected fields, and only for names known to Core.
 
 ## Diagnose one request
 
@@ -592,20 +613,40 @@ Two events describe attempts whose ending is still open.
   Recovery ignores old refusals after a completed settlement. A marker alone
   cannot confirm the refusal.
 
-| Where to investigate | Causes | Next check |
+For subscription failures, long conversations and installation refusals, see
+[engine step causes](#engine-step-causes).
+
+| Cause | Meaning | Next check |
 | --- | --- | --- |
-| Schedule, admission or funding | `schedule_skipped`, `admission_failed`, `installation_not_admitted`, `event_not_kept`, `out_of_usage` | Check the trigger, admission decision and available usage at the scheduled time. |
-| Authorization, setup or time limit | `access_denied`, `credential_unavailable`, `keyring_unavailable`, `deadline_exceeded` | Check the requester’s access, connection and deadline at admission. |
-| Provider request or stream | `provider_http`, `context_too_long`, `provider_timeout`, `provider_connection_failed`, `provider_stream_cut`, `provider_stream_error` | Compare the status and error code on the last model_step with the provider’s response. |
-| Subscription engine | See [engine step causes](#engine-step-causes) below. Legacy fallback `engine_step_failed`. Current markers include `engine_stopped`, `web_access_unavailable`, `subscription_busy`, `monthly_hours`, `engine_plan_limit` | Compare step_failed with the companion’s link and request outcomes. |
-| Engine refusal | `engine_renewal_failed`, `engine_route_changed`, `engine_capacity`, `engine_plan_limit`, `engine_member_inactive`, `engine_agent_changed` | Check the refusal against the bound route, seat and renewal decision. |
-| Model connection | `model_route_unavailable` (the Claude, ChatGPT or key connection this run needs is gone or changed), `model_connection_missing` (no default model, or no key for another provider), `model_connection_unread` (it could not be read until the deadline), `model_unsupported` (the model is not offered) | Check that the selected model is available through the configured connection. |
-| Flue submission | `submission_timeout`, `submission_interrupted`, `submission_retry_exhausted` | Follow the submission reference through run.correlation and agent.execution_failed. |
-| Tool validation | `tool_input_validation`, `tool_output_validation` | Check the tool schema against the validation failure at the failing step. |
-| Run withdrawn or replaced | `cancelled`, `superseded` | Check Sessions for a stop or a replacement run. |
-| External write, result or post | `uncertain_write`, `result_invalid`, `delivery_failed` | Confirm the external write and delivery receipt before retrying. |
-| Original reason unavailable | `unknown` always includes `swallowedAt` indicating `routine_prepare`, `routine_execution`, `flue_internal_error`, `durable_object_reset` or `saved_settlement` | Check swallowedAt and the last model_step and agent.execution_failed for this submission. |
-| Storage | `storage_failed` | Check the saved settlement and platform reset before treating the outcome as final. |
+| `schedule_skipped` | The scheduled run missed its start time or overlapped another run | Check the start time, previous run and admission deadline. |
+| `admission_failed` | Chickpea could not start the run | Check the trigger, assignment and admission decision. |
+| `event_not_kept` | Chickpea could not keep the event that started this run | Check the event record and any later retry. |
+| `out_of_usage` | The workspace ran out of available usage | Check the workspace usage balance at the time of the request. |
+| `access_denied` | The requester or Agent lacked the required access | Check the requester’s permissions and the Agent’s assignment. |
+| `credential_unavailable` | A required connection was unavailable | Check whether the connection is still active. |
+| `keyring_unavailable` | Chickpea could not open the saved credentials | Check the credential store and the serving Worker’s key configuration. |
+| `deadline_exceeded` | The run took longer than allowed | Compare the last recorded step with the deadline. |
+| `provider_http` | The AI provider refused the request | Compare the HTTP status and error code on the last model_step with the provider’s response. |
+| `provider_timeout` | The AI provider took too long to respond | Check how long the last model request waited for a response. |
+| `provider_connection_failed` | Chickpea could not reach the AI provider | Check network connectivity and the provider’s availability. |
+| `provider_stream_cut` | The connection closed before the AI provider finished answering | Check when the last model_step stopped receiving the answer. |
+| `provider_stream_error` | The AI provider reported an error while answering | Check the provider error code on the last model_step. |
+| `model_route_unavailable` | The selected AI connection changed or was removed | Check the model and connection selected for this run. |
+| `model_connection_missing` | The workspace lacked a default AI model or a required provider key | Check that the selected model is available through the configured connection. |
+| `model_connection_unread` | Chickpea could not read the AI connection settings in time | Check the settings store and any reset near the deadline. |
+| `model_unsupported` | The AI provider does not offer the selected model | Check the provider’s available models. |
+| `submission_timeout` | Chickpea ran out of time waiting for the Agent | Compare the submission time with the last model_step. |
+| `submission_interrupted` | Chickpea lost contact with the Agent or the service saving its work | Check platformReset and follow the submission through run.correlation. |
+| `submission_retry_exhausted` | Repeated attempts to run the request failed | Check the first failed attempt and agent.execution_failed. |
+| `tool_input_validation` | The tool received invalid instructions | Compare the requested inputs with the tool’s input rules. |
+| `tool_output_validation` | The tool returned a result Chickpea could not use | Compare the result format with the tool’s output rules. |
+| `cancelled` | The request was stopped | Check Sessions for a stop or an interrupted attempt. |
+| `superseded` | A newer request replaced this one | Find the replacement run in Sessions. |
+| `uncertain_write` | Chickpea could not confirm whether a change took effect | Confirm the external write before retrying. |
+| `result_invalid` | Chickpea could not use the saved request or its result | Check the saved request and last completed step. |
+| `delivery_failed` | Chickpea could not confirm delivery of the answer | Check the destination and delivery receipt before retrying. |
+| `unknown` | The logs do not say why | Check swallowedAt and the last model_step and agent.execution_failed for this submission. |
+| `storage_failed` | Chickpea could not confirm that it saved the result | Check the saved settlement and platform reset before treating the outcome as final. |
 
 Search each of the last eight available `flueSubmissionRefs` as a singular
 `flueSubmissionRef` on `model_step`, `compaction`, `agent.execution_failed`
@@ -626,8 +667,7 @@ discarded because they can name a handle or an account.
 
 ### Engine step causes
 
-For an engine failure, compare `run.failed.cause` with
-`chickpea.native_engine.step_failed.reason`. A specific confirmed run refusal
+Compare `run.failed.cause` with `chickpea.native_engine.step_failed.reason` and the companion’s link and request outcomes. A specific confirmed run refusal
 can take precedence. The fixed failure marker preserves the cause and the
 last known `stopReason` and `blocks` through Flue. `none` means no observation
 of that field. Block kinds are deduplicated in a fixed order. They describe
@@ -640,90 +680,90 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 
 | Cause | Throw or classification site | Meaning |
 | --- | --- | --- |
-| `engine_tool_history_limit` | `slack-harness.ts` | Retained calls exceed the replay allowance |
-| `engine_tool_binding_invalid` | `slack-harness.ts` | A selected tool has no unique mounted binding |
-| `engine_session_ended` | `slack-harness.ts` | The lease expired or the session was displaced |
-| `engine_erase_unconfirmed` | `slack-harness.ts` | Erase did not return the expected confirmation |
-| `engine_text_part` | `slack-harness.ts` | A single text part was required |
-| `engine_request_missing` | `slack-harness.ts` | The tail has no fresh request |
-| `engine_file_check_invalid` | `slack-harness.ts` | The file check is malformed or out of order |
-| `engine_turn_invalid` | `slack-harness.ts`, `routines/engine-turn.ts` | The turn or attachment is invalid, or the scheduled prompt differs from the bound signal |
-| `engine_file_check_mismatch` | `slack-harness.ts` | The check refers to a different request |
-| `engine_turn_missing` | `slack-harness.ts` | The current turn could not be isolated |
-| `engine_access_ended` | `slack-harness.ts` | The authority check refused the step |
-| `engine_single_launch` | `slack-harness.ts` | A hosted chat turn would need another launch for something other than its file check |
-| `engine_file_check_unexpected` | `slack-harness.ts` | The answered session cannot accept this file check |
-| `engine_previous_answer_limit` | `slack-harness.ts` | The prior answer exceeds the repair limit |
-| `engine_follow_up_expected` | `slack-harness.ts` | The new prompt is not a follow-up to this session |
-| `engine_history_limit` | `slack-harness.ts` | A single-launch grant cannot fit the history |
-| `engine_summary_incomplete` | `slack-harness.ts` | Required summaries have not finished |
-| `engine_summary_state` | `slack-harness.ts` | A summary has no route or another session is active |
-| `engine_summary_limit` | `slack-harness.ts` | The summary cannot fit its input or token budget |
-| `engine_result_mismatch` | `slack-harness.ts` | The tool result does not match the pending call |
-| `engine_request_changed` | `slack-harness.ts` | The request changed before its tool result arrived |
-| `engine_memory_isolation` | `slack-harness.ts` | Old memory cannot be isolated for replacement |
-| `engine_tool_withdrawn` | `slack-harness.ts` | A completed call lost its binding before restoration |
-| `engine_replacement_invalid` | `slack-harness.ts` | Replacement identity, model, funding or expiry is inconsistent |
-| `engine_restore_unavailable` | `slack-harness.ts` | The replacement cannot restore earlier calls |
-| `engine_concurrent_step` | `slack-harness.ts` | Another step is active |
-| `engine_session_missing` | `slack-harness.ts` | Starting or resuming left no session |
-| `engine_answer_prefix` | `slack-harness.ts` | A snapshot has no matching permit or diverged from the prefix |
-| `engine_follow_up_receipt` | `slack-harness.ts` | A follow-up receipt does not match the offered sequence |
-| `engine_answer_unpermitted` | `slack-harness.ts` | An answer arrived before a model permit |
-| `engine_answer_diverged` | `slack-harness.ts` | The final answer contradicts a streamed prefix |
-| `engine_revocation_unconfirmed` | `slack-harness.ts`, `agents/engine-turn.ts`, `routines/engine-turn.ts` | Terminal cleanup could not confirm revocation |
-| `engine_prefix_interrupted` | `slack-harness.ts` | Another event interrupted an answer-only prefix |
-| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer or call |
-| `engine_sequence` | `slack-harness.ts` | A model or read event arrived out of sequence |
-| `engine_second_request` | `slack-harness.ts` | The step requested a second model permit |
-| `engine_tool_not_bound` | `slack-harness.ts` | The read has no mounted binding |
-| `engine_tool_no_permit` | `slack-harness.ts` | The read lacks a valid permit |
-| `engine_tool_duplicate_call` | `slack-harness.ts` | The call ID was already used |
-| `engine_tool_in_summary` | `slack-harness.ts` | The CLI requested a rejected-tool continuation during a summary |
-| `engine_tool_placeholder_mounted` | `slack-harness.ts` | The reserved rejection placeholder was itself mounted |
-| `engine_routine_result` | `slack-harness.ts` | Terminal routine result does not match its pending call |
-| `engine_routine_access` | `slack-harness.ts` | Terminal result authorization ended |
-| `engine_stop_unconfirmed` | `slack-harness.ts` | Stop returned without confirming worker exit |
-| `engine_usage_duplicate` | `slack-harness-stream.ts` | Two reports reached the same stream |
-| `engine_usage_missing` | `slack-harness-stream.ts` | A paid step ended without a report |
-| `engine_final_text_invalid` | `slack-harness-stream.ts` | The final text is blank or changed after streaming |
-| `engine_tool_invalid` | `slack-harness-stream.ts` | The call preamble or argument round trip changed |
-| `engine_usage_unknown` | `native-engine-provider.ts` | The request has no usable usage state |
-| `engine_usage_unreported` | `engine-host.ts` | The companion spent more requests than it reported |
-| `engine_summary_predecessor` | `native-engine-provider.ts` | An earlier summary failed |
-| `engine_summary_closed` | `native-engine-provider.ts` | The summary operation closed or stopped |
-| `engine_summary_usage` | `native-engine-provider.ts` | The summary lacks final usage |
-| `engine_summary_tool` | `native-engine-provider.ts` | The summary returned a tool |
-| `engine_summary_blank` | `native-engine-provider.ts` | The summary returned blank text |
-| `engine_launch_refused` | `agents/engine-turn.ts`, `routines/engine-turn.ts` | A route or relaunch check failed |
-| `engine_report_unavailable` | `routines/engine-report.ts` | The occurrence did not acknowledge a refusal report |
-| `engine_credential_rejected` | `native-engine-provider.ts` | The provider rejected the credential |
-| `engine_credential_renewal` | `native-engine-provider.ts` | The provider requires credential renewal |
-| `engine_reply_invalid` | `slack-harness.ts` | The reply failed schema validation |
-| `engine_reply_foreign` | `practice-worker.ts` | The job identity or generation does not match |
-| `engine_scope_missing` | `native-engine-provider.ts` | A request lacks a bound engine scope |
-| `engine_purpose_refused` | `native-engine-provider.ts` | This request purpose cannot use the engine |
-| `engine_link_capacity` | `engine-host.ts` | Seat capacity refused |
-| `engine_link_busy` | `engine-host.ts` | Slot already busy |
-| `engine_link_no_grant` | `engine-host.ts` | Grant or identity refused |
-| `engine_link_expired` | `engine-host.ts` | Lease ended |
-| `engine_link_lost` | `engine-host.ts` | Session lost |
-| `engine_link_unavailable` | `engine-host.ts` | Companion unavailable, including during scheduled cleanup |
-| `engine_link_launch_limit` | `engine-host.ts` | Launch allowance exhausted |
-| `subscription_busy` | `engine-host.ts` | Capacity refused the first claim |
-| `monthly_hours` | `engine-host.ts` | Monthly allowance exhausted |
-| `engine_plan_limit` | `native-engine-provider.ts` | Provider reported a plan limit |
+| `engine_tool_history_limit` | `slack-harness.ts` | There were too many previous tool calls to repeat safely |
+| `engine_tool_binding_invalid` | `slack-harness.ts` | Chickpea could not identify which tool to use |
+| `engine_session_ended` | `slack-harness.ts` | The AI session expired or was replaced |
+| `engine_erase_unconfirmed` | `slack-harness.ts` | Chickpea could not confirm that the AI session cleared its saved state |
+| `engine_text_part` | `slack-harness.ts` | The AI program needed a single piece of text |
+| `engine_request_missing` | `slack-harness.ts` | The AI program could not find a new request |
+| `engine_file_check_invalid` | `slack-harness.ts` | The file check was invalid or arrived out of order |
+| `engine_turn_invalid` | `slack-harness.ts`, `routines/engine-turn.ts` | The request or attachment was invalid or differed from the scheduled request |
+| `engine_file_check_mismatch` | `slack-harness.ts` | The file check belonged to another request |
+| `engine_turn_missing` | `slack-harness.ts` | The AI program could not identify the current request |
+| `engine_access_ended` | `slack-harness.ts` | Permission to continue ended |
+| `engine_single_launch` | `slack-harness.ts` | The request needed another start that was not allowed |
+| `engine_file_check_unexpected` | `slack-harness.ts` | The AI program had already answered and could not accept the file check |
+| `engine_previous_answer_limit` | `slack-harness.ts` | The earlier answer was too long to correct |
+| `engine_follow_up_expected` | `slack-harness.ts` | The new request did not follow the earlier conversation |
+| `engine_history_limit` | `slack-harness.ts` | The conversation was too long to send in one request |
+| `engine_summary_incomplete` | `slack-harness.ts` | The required conversation summaries were unfinished |
+| `engine_summary_state` | `slack-harness.ts` | Chickpea could not start the summary while another session was active or the AI connection was unavailable |
+| `engine_summary_limit` | `slack-harness.ts` | The conversation was too long to summarize within the limit |
+| `engine_result_mismatch` | `slack-harness.ts` | The tool result did not match the request |
+| `engine_request_changed` | `slack-harness.ts` | The request changed while the tool was working |
+| `engine_memory_isolation` | `slack-harness.ts` | Chickpea could not separate the old conversation memory from the new one |
+| `engine_tool_withdrawn` | `slack-harness.ts` | The tool became unavailable before its result could be restored |
+| `engine_replacement_invalid` | `slack-harness.ts` | The replacement AI session did not match the original request or its permissions |
+| `engine_restore_unavailable` | `slack-harness.ts` | The replacement AI session could not restore earlier tool calls |
+| `engine_concurrent_step` | `slack-harness.ts` | The AI program was already working on another step |
+| `engine_session_missing` | `slack-harness.ts` | The AI program could not start or resume its session |
+| `engine_answer_prefix` | `slack-harness.ts` | Chickpea could not verify the beginning of the answer |
+| `engine_follow_up_receipt` | `slack-harness.ts` | The AI program acknowledged a different follow-up |
+| `engine_answer_unpermitted` | `slack-harness.ts` | The AI program answered before it had permission |
+| `engine_answer_diverged` | `slack-harness.ts` | The final answer differed from the text already shown |
+| `engine_revocation_unconfirmed` | `slack-harness.ts`, `agents/engine-turn.ts`, `routines/engine-turn.ts` | Chickpea could not confirm that access had ended |
+| `engine_prefix_interrupted` | `slack-harness.ts` | Another action interrupted the beginning of the answer |
+| `engine_worker_stopped` | `slack-harness.ts` | The AI program stopped without an answer or a tool call |
+| `engine_sequence` | `slack-harness.ts` | The AI program sent actions out of order |
+| `engine_second_request` | `slack-harness.ts` | The AI program requested permission twice for the same step |
+| `engine_tool_not_bound` | `slack-harness.ts` | The requested tool was unavailable |
+| `engine_tool_no_permit` | `slack-harness.ts` | The AI program lacked permission to read from the tool |
+| `engine_tool_duplicate_call` | `slack-harness.ts` | The AI program repeated a tool request |
+| `engine_tool_in_summary` | `slack-harness.ts` | The AI program tried to use a tool while summarizing |
+| `engine_tool_placeholder_mounted` | `slack-harness.ts` | The AI program could not distinguish a refused tool from an available one |
+| `engine_routine_result` | `slack-harness.ts` | The scheduled result did not match the requested action |
+| `engine_routine_access` | `slack-harness.ts` | Permission to deliver the scheduled result ended |
+| `engine_stop_unconfirmed` | `slack-harness.ts` | Chickpea could not confirm that the AI program stopped |
+| `engine_usage_duplicate` | `slack-harness-stream.ts` | The AI program reported usage twice for one answer |
+| `engine_usage_missing` | `slack-harness-stream.ts` | The AI program finished a paid request without reporting usage |
+| `engine_final_text_invalid` | `slack-harness-stream.ts` | The final answer was empty or changed after delivery began |
+| `engine_tool_invalid` | `slack-harness-stream.ts` | The AI program changed a tool request while sending it |
+| `engine_usage_unknown` | `native-engine-provider.ts` | Chickpea could not determine how much of the AI service the request used |
+| `engine_usage_unreported` | `engine-host.ts` | The AI program made more requests than it reported |
+| `engine_summary_predecessor` | `native-engine-provider.ts` | An earlier conversation summary failed |
+| `engine_summary_closed` | `native-engine-provider.ts` | The AI program stopped while summarizing |
+| `engine_summary_usage` | `native-engine-provider.ts` | The AI program did not report usage for the summary |
+| `engine_summary_tool` | `native-engine-provider.ts` | The AI program requested a tool instead of returning a summary |
+| `engine_summary_blank` | `native-engine-provider.ts` | The AI program returned an empty summary |
+| `engine_launch_refused` | `agents/engine-turn.ts`, `routines/engine-turn.ts` | Chickpea could not start or restart the selected AI program |
+| `engine_report_unavailable` | `routines/engine-report.ts` | Chickpea could not confirm that it recorded the refusal |
+| `engine_credential_rejected` | `native-engine-provider.ts` | The AI provider rejected the saved sign-in |
+| `engine_credential_renewal` | `native-engine-provider.ts` | The AI provider required a new sign-in |
+| `engine_reply_invalid` | `slack-harness.ts` | The AI program sent a reply Chickpea could not read |
+| `engine_reply_foreign` | `practice-worker.ts` | The reply belonged to a different request or session |
+| `engine_scope_missing` | `native-engine-provider.ts` | The AI program lacked permission for this request |
+| `engine_purpose_refused` | `native-engine-provider.ts` | The AI program could not handle this kind of request |
+| `engine_link_capacity` | `engine-host.ts` | No subscription session was available |
+| `engine_link_busy` | `engine-host.ts` | The subscription session was already busy |
+| `engine_link_no_grant` | `engine-host.ts` | Chickpea could not confirm who had permission to use the subscription |
+| `engine_link_expired` | `engine-host.ts` | The subscription session expired |
+| `engine_link_lost` | `engine-host.ts` | Chickpea lost its connection to the subscription session |
+| `engine_link_unavailable` | `engine-host.ts` | Chickpea could not reach the subscription service |
+| `engine_link_launch_limit` | `engine-host.ts` | The request reached its limit on AI program starts |
+| `subscription_busy` | `engine-host.ts` | All subscription sessions were busy |
+| `monthly_hours` | `engine-host.ts` | The subscription had used its monthly hours |
+| `engine_plan_limit` | `native-engine-provider.ts` | The AI provider reported that the plan had reached its limit |
 | `web_access_unavailable` | `hosted-attempt.ts` | Web access ended |
-| `context_too_long` | `slack-harness.ts` | Flue needs to compact history |
-| `installation_not_admitted` | `engine-authority.ts` | Installation admission refused |
-| `engine_stopped` | `slack-harness-stream.ts` | Existing abort marker, no failed-step log |
-| `other` | `native-engine-provider.ts` | Unexpected exception, with an allow-listed errorKind on the step |
-| `engine_step_failed` | `execution-failure.ts` | Fallback for a legacy marker or a close with no more specific evidence |
-| `engine_capacity` | `routines/engine-report.ts` | The occurrence could not obtain a seat (confirmed refusal) |
-| `engine_route_changed` | `routines/engine-report.ts` | The bound route changed (confirmed refusal) |
-| `engine_renewal_failed` | `routines/engine-report.ts` | Connection renewal failed (confirmed refusal) |
-| `engine_member_inactive` | `routines/engine-report.ts` | The requester is inactive (confirmed refusal) |
-| `engine_agent_changed` | `routines/engine-report.ts` | The selected Agent changed (confirmed refusal) |
+| `context_too_long` | `slack-harness.ts` | The conversation was too long for the selected AI model |
+| `installation_not_admitted` | `engine-authority.ts` | The workspace did not have permission to run this request |
+| `engine_stopped` | `slack-harness-stream.ts` | The AI program stopped before completing the request |
+| `other` | `native-engine-provider.ts` | The AI program encountered an unexpected error |
+| `engine_step_failed` | `execution-failure.ts` | The AI program could not finish this step |
+| `engine_capacity` | `routines/engine-report.ts` | The scheduled run could not get a subscription session |
+| `engine_route_changed` | `routines/engine-report.ts` | The selected AI connection changed |
+| `engine_renewal_failed` | `routines/engine-report.ts` | Chickpea could not renew the subscription connection |
+| `engine_member_inactive` | `routines/engine-report.ts` | The requester was no longer an active member |
+| `engine_agent_changed` | `routines/engine-report.ts` | The selected Agent changed |
 
 For `chickpea.native_engine.tool_rejected`, `check` distinguishes a CLI
 rejection, a missing binding or permit, a repeated call ID, a summary or

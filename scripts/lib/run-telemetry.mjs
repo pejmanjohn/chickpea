@@ -5,21 +5,24 @@ import { telemetryPage } from './request-diagnostics.mjs';
 
 const execute = promisify(execFile);
 const command = ['o11y', 'telemetry', 'query', '--body'];
-const sliceMs = 5 * 60_000;
+const sliceMs = 6 * 60 * 60_000;
+const iso = time => new Date(time).toISOString();
 
 async function query(body) {
   const { stdout } = await execute('cf', [...command, JSON.stringify(body)], {
-    timeout: 30_000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, DO_NOT_TRACK: '1' },
+    timeout: 5000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, DO_NOT_TRACK: '1' },
   });
   return JSON.parse(stdout);
 }
 
 function page(worker, key, refs, timeframe, offset) {
   const filter = (key, value, operation = 'eq') => ({ key, type: 'string', operation, value });
+  const service = filter('$metadata.service', worker);
+  if (key === 'worker') return { ...telemetryPage(timeframe, [service]), limit: 1 };
   // Egress and presentation logs can be JSON strings. Always verify the
   // parsed reference locally, even for hits on an indexed field.
   return telemetryPage(timeframe, [
-    filter('$metadata.service', worker),
+    service,
     { kind: 'group', filterCombination: 'or', filters: refs.flatMap(ref => [
       filter(key, ref), filter('message', ref, 'includes'), filter('$metadata.message', ref, 'includes'),
     ]) },
@@ -39,56 +42,83 @@ function parseLine(event) {
   } catch { return; }
 }
 
-async function readPage(body, read, pause) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await read(body);
-      const result = response?.result ?? response;
-      if (response?.success !== false && result?.run?.status === 'COMPLETED' && Array.isArray(result.events?.events)) {
-        return { events: result.events.events, sampled: result.statistics?.abr_level > 1 };
-      }
-    } catch (error) {
-      // cf may include arbitrary response text and coordinates on stderr.
-      if (error?.code === 'ENOENT' || /authenticat|not logged in|cf auth login|unauthorized|account id|\b401\b/i.test(error?.stderr)) {
-        return { problem: 'no_session' };
-      }
-    }
-    if (attempt < 2) await pause(250 * 2 ** attempt);
-  }
-  return { problem: 'unreadable' };
-}
-
 function* slices({ from, to }) {
   for (let start = from; start < to; start += sliceMs) yield { from: start, to: Math.min(start + sliceMs, to) };
 }
 
-export function runTelemetry(window, { readTelemetry = query, pause = wait } = {}) {
+export function runTelemetry(window, { readTelemetry = query, pause = wait, stderr }) {
   const gaps = [];
   const seen = new Set();
   let unavailable = false;
+  let consecutiveFailures = 0;
+
+  async function read(worker, key, body) {
+    const slice = body.timeframe;
+    const gap = reason => gaps.push({ worker, key, ...slice, reason });
+    if (unavailable || consecutiveFailures >= 2) {
+      gap(unavailable ? 'no_session' : 'stopped_after_failures');
+      return;
+    }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      stderr(`Reading ${worker} ${key} from ${iso(slice.from)} to ${iso(slice.to)} (attempt ${attempt})\n`);
+      let problem;
+      try {
+        const response = await readTelemetry(body);
+        const result = response?.result ?? response;
+        if (response?.success === false || (result?.run?.status && result.run.status !== 'COMPLETED')) problem = 'api_status';
+        else if (result?.run?.status !== 'COMPLETED' || !Array.isArray(result.events?.events)) problem = 'bad_output';
+        else {
+          consecutiveFailures = 0;
+          if (result.statistics?.abr_level > 1) gap('sampled');
+          return result.events.events;
+        }
+      } catch (error) {
+        // Never echo the command, response body or cf's stderr.
+        if (error?.code === 'ENOENT' || /authenticat|not logged in|cf auth login|unauthorized|account id|\b401\b/i.test(error?.stderr)) {
+          unavailable = true;
+          gap('no_session');
+          return;
+        }
+        problem = error?.killed || error?.code === 'ETIMEDOUT' ? 'timeout'
+          : error instanceof SyntaxError || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'bad_output' : 'exit_nonzero';
+      }
+      stderr(`Read failed (${problem}).\n`);
+      if (attempt === 3) { consecutiveFailures++; gap(problem); }
+      else await pause(250 * 2 ** (attempt - 1));
+    }
+  }
+
+  const matches = (event, worker) => (event?.$metadata?.service ?? event?.$workers?.scriptName) === worker;
+  async function hasWorkerLogs(worker) {
+    const events = await read(worker, 'worker', page(worker, 'worker', [], window));
+    // Existence only. Do not parse or retain unrelated log content.
+    return events?.some(event => matches(event, worker) && event.timestamp >= window.from && event.timestamp <= window.to);
+  }
+
   async function collect(worker, key, refs, accept) {
-    for (const slice of slices(window)) {
-      const gap = reason => gaps.push({ worker, key, ...slice, reason });
+    async function visit(slice) {
       const cursors = new Set();
       let offset;
       do {
-        if (unavailable) { gap('no_session'); break; }
         const body = page(worker, key, refs, slice, offset);
-        const { events, problem, sampled } = await readPage(body, readTelemetry, pause);
-        if (problem) {
-          unavailable = problem === 'no_session';
-          gap(problem);
-          break;
+        const events = await read(worker, key, body);
+        if (!events) return;
+        // Narrow full results. Keep cursor paging for dense bursts, including
+        // hundreds of records sharing a single millisecond.
+        if (!offset && events.length >= body.limit && slice.to - slice.from > 60_000) {
+          const mid = Math.floor((slice.from + slice.to) / 2);
+          await visit({ from: slice.from, to: mid });
+          await visit({ from: mid, to: slice.to });
+          return;
         }
-        if (sampled) gap('sampled');
         for (const event of events) {
-          const service = event?.$metadata?.service ?? event?.$workers?.scriptName;
-          if (!event || (service && service !== worker)) continue;
+          if (!matches(event, worker)) continue;
           const line = parseLine(event);
           if (!refs.includes(line?.[key])) continue;
           const time = event.timestamp;
-          if (!Number.isSafeInteger(time)) { gap('invalid_timestamp'); continue; }
-          if (time < slice.from || time > slice.to) continue;
+          if (!Number.isSafeInteger(time)) { gaps.push({ worker, key, ...slice, reason: 'invalid_timestamp' }); continue; }
+          // Adjacent slices can both return the shared endpoint, even without an event id.
+          if (time < slice.from || time > slice.to || (time === slice.to && time < window.to)) continue;
           const id = event.$metadata?.id;
           if (typeof id === 'string' && id) {
             if (seen.has(worker + '/' + id)) continue;
@@ -99,24 +129,25 @@ export function runTelemetry(window, { readTelemetry = query, pause = wait } = {
         if (events.length < body.limit) break;
         offset = events.at(-1)?.$metadata?.id;
         if (typeof offset !== 'string' || !offset || cursors.has(offset) || cursors.size >= 99) {
-          gap('page_limit');
-          break;
+          gaps.push({ worker, key, ...slice, reason: 'page_limit' });
+          return;
         }
         cursors.add(offset);
       } while (offset);
     }
+    for (const slice of slices(window)) await visit(slice);
   }
-  function queries(worker, companion, runRef, refs) {
+  function queries(worker, companion, runRefs, refs) {
     if (!unavailable) return [];
     const commands = [];
     for (const slice of slices(window)) {
       const add = body => commands.push(`cf ${command.join(' ')} '${JSON.stringify(body)}'`);
-      add(page(worker, 'runRef', [runRef], slice));
+      add(page(worker, 'runRef', runRefs, slice));
       for (const name of [worker, companion]) {
         add(page(name, 'flueSubmissionRef', refs.length ? refs : ['<flueSubmissionRef>'], slice));
       }
     }
     return commands;
   }
-  return { gaps, collect, queries };
+  return { gaps, collect, queries, hasWorkerLogs };
 }

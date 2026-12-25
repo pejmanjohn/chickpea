@@ -11,9 +11,13 @@ import { cloudflareDiagnosticScript, localDiagnosticQuery, projectDiagnosticSess
 
 const HELP = `Usage: npm run diagnose -- <run|prepare|query> [options]
 
-run --run-id ID --worker NAME [--companion NAME] [--from UTC] [--to UTC] [--json]
+run --worker NAME (--run-id ID | --slack-url URL --workspace ID)
+    [--companion NAME] [--from UTC] [--to UTC] [--json]
+  Use the Sessions Run ID or the Slack request permalink. Without a Session,
+  use the occurrence ID (rrun_...) from runs[].id in the authenticated Admin
+  /admin/api/audit/scheduled_work/routines/<routineId> response or routine_runs.id.
   Explain one Run through the current Cloudflare CLI session, read only.
-  Defaults to the last 30 minutes and NAME-native-engine. Use UTC ending Z.
+  Defaults to the last 30 minutes and NAME-native-engine. Use UTC ending Z (up to 24 hours).
   Exit 2 means incomplete logs. Without a session, prints queries to run.
 
 prepare --target amber|cobalt|violet --account-id ID --admin-origin https://HOST
@@ -61,11 +65,11 @@ export async function runDiagnosticCli(argv, io = {}) {
     if (positionals.length !== 1) throw new Error('Choose run, prepare or query. Use --help for usage.');
     const command = positionals[0];
     if (command === 'run') {
-      if (Object.keys(flags).some(key => !['worker', 'companion', 'run-id', 'from', 'to', 'json'].includes(key))) {
+      if (Object.keys(flags).some(key => !['worker', 'companion', 'run-id', 'slack-url', 'workspace', 'from', 'to', 'json'].includes(key))) {
         throw new Error('Use run with a Run ID, Worker, optional companion and UTC window.');
       }
       const { diagnoseRun, formatRun } = await import('./lib/run-diagnostics.mjs');
-      const report = await diagnoseRun(flags, io);
+      const report = await diagnoseRun(flags, { ...io, stderr: error });
       output((flags.json ? JSON.stringify(report, null, 2) : formatRun(report)) + '\n');
       return report.gaps.length ? 2 : 0;
     }
