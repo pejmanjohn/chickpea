@@ -29,7 +29,7 @@ import { openStateDb } from '../src/state/node-state-db.ts';
 import { withEnv } from './helpers/env.ts';
 
 const PINNED_REPLY =
-  "This Agent's AI model isn't available. An owner or admin can connect its provider in Settings → Model providers, or choose another model for this Agent.";
+  "This Agent's AI model isn't available right now. If this keeps happening, an owner or admin can check its provider in Settings → Model providers, or choose another model for this Agent.";
 
 const directory = mkdtempSync(join(tmpdir(), 'chickpea-model-repair-'));
 const statePath = join(directory, 'state.sqlite');
