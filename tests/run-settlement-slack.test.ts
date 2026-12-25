@@ -479,6 +479,33 @@ test('a failed dispatch keeps its cause through settlement and posts one ending 
   }
 });
 
+test('a posted failure keeps its cause when delivery bookkeeping throws', async t => {
+  await turnState(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await assert.rejects(settledTurn(t, undefined, 'delivery_throw', { kind: 'answer' }, {
+    extra: { ...unusableReplyAfter('delivery_throw', [], '503 canary'), onDelivered: () => { throw new Error('tombstone'); } },
+  }), /tombstone/);
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.stage, r.cause, r.notice]), [['model', 'provider_http', 'posted']]);
+});
+
+test('only a saved generic failure lost its evidence at settlement', async t => {
+  await turnState(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await settledTurn(t, undefined, 'saved', failureEnding('agent'));
+  await settledTurn(t, undefined, 'live', { kind: 'throws', error: new Error('canary') });
+  await settledTurn(t, undefined, 'abort', {
+    kind: 'failure', recorded: 'agent', outcome: 'aborted', thrown: new AgentRunAborted(),
+  });
+  await settledTurn(t, undefined, 'recovered', failureEnding('agent'), {
+    extra: { beforeDelivery: async () => 'The work is ready.' },
+  });
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.cause, r.swallowedAt]), [
+    ['unknown', 'saved_settlement'], ['unknown', 'flue_internal_error'], ['cancelled', undefined],
+  ]);
+});
+
 const UNUSABLE = agentFailureText(new AgentPromptFailure('invalid-output'));
 
 test('a platform-funded reply that called a tool and then came back unusable is not credited back', async (t) => {

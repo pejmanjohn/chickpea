@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { normalizeContext, type AssistantMessageEvent, type Model } from '@earendil-works/pi-ai';
 import type { FlueObservation } from '@flue/runtime';
 import { ModelStepMarks } from '../src/observability/runtime-latency.ts';
-import { agentFailureDiagnosticsInterceptor, modelStepFacts, settlementFailureFacts } from '../src/slack/agent-failure-diagnostics.ts';
+import { agentFailureDiagnosticsInterceptor, attemptFailureFacts, modelStepFacts, settlementFailureFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { opaqueId } from '../src/work/admission.ts';
 import { AgentPromptFailure, StateStoreUnavailable } from '../src/slack/flue-dispatch.ts';
@@ -36,6 +36,18 @@ test('durable failure facts retain serialized cause kinds without private error 
   assert.deepEqual(settlementFailureFacts(new Error('Slack terminal delivery requires reconciliation.')), [
     { kind: 'Error', presentationFailureKind: 'terminal_reconciliation' },
   ]);
+});
+
+test('attempts keep known delivery, work and edge codes only', () => {
+  for (const code of ['message_not_in_streaming_state', 'cant_update_message', 'cannot_reply_to_message', 'rate_limited']) {
+    assert.equal(attemptFailureFacts(new SlackTransportError('chat.update', code))[0]?.slackErrorCode, code);
+  }
+  assert.equal(attemptFailureFacts(new WorkStateError('work_execution_conflict', 'canary'))[0]?.workStateCode, 'work_execution_conflict');
+  assert.equal(attemptFailureFacts(new PersistedSlackDeliveryError('failed', 'slack_stream_correction_failed'))[0]?.slackDeliveryFailureCode, 'slack_stream_correction_failed');
+  assert.equal(attemptFailureFacts(new Error('503 error code: 1019'))[0]?.providerEdgeErrorCode, 1019);
+  for (const error of [new WorkStateError('work_canary', 'canary'), new PersistedSlackDeliveryError('failed', 'slack_canary_failed')]) {
+    assert.doesNotMatch(JSON.stringify(attemptFailureFacts(error)), /canary/);
+  }
 });
 
 test('a failed Slack write names what Slack refused, never the payload', () => {

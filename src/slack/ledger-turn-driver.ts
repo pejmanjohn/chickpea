@@ -192,10 +192,13 @@ export function createLedgerSlackRunHandler(
       // An abandoned web turn's row ended before its Run settled.
       const ended = job ? undefined : await options.turns.endedTurnChannelByRunId?.(claim.run.id);
       if (ended && webTurnAwaitsSupport(ended, options.webConversationLevel)) return webSkipped;
+      new TurnFailureLog(job ?? { id: claim.run.id, attempts: 0, enqueuedAt: claim.run.createdAt })
+        .end({ stage: 'storage', cause: 'result_invalid' }, 'not_posted');
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_payload_missing' };
     }
     if (claim.binding.adapterKind !== 'slack') {
       await options.turns.markError(job.id);
+      new TurnFailureLog(job, job).end({ stage: 'prepare', cause: 'admission_failed' }, 'not_posted');
       await clearActiveWork(options, job);
       return { kind: 'recovery_required', reasonCode: 'ledger_adapter_unsupported' };
     }
@@ -580,7 +583,7 @@ async function deliverPersistedResponse(
     await options.turns.markDelivered(job.id);
     if (presentation?.schemaVersion === 3 && presentation.terminalDelivery.state === 'intended' &&
         presentation.terminalDelivery.result === 'failure') {
-      failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
+      await failureLog.posted();
     }
     await markRecoveredPresentationFinalized(options.presentationState, presentation);
     await clearActiveWork(options, job);
@@ -658,7 +661,7 @@ async function deliverPersistedResponse(
     await options.turns.markDelivered(job.id);
     if (presentation?.schemaVersion === 3 && presentation.terminalDelivery.state === 'intended' &&
         presentation.terminalDelivery.result === 'failure') {
-      failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
+      await failureLog.posted();
     }
     await markRecoveredPresentationFinalized(
       options.presentationState,

@@ -97,7 +97,7 @@ export function localSlackStateStore(input: {
       turnJobs.listPendingSlackInteractionCleanups(MAX_TURN_DRAIN_BATCH),
     hasPendingSlackInteractionCleanup: async () => turnJobs.hasPendingSlackInteractionCleanup(),
     markTurnDelivered: async (id) => slack.endTurn(id, turnJobs, work, presentations),
-    markTurnError: async (id) => turnJobs.markError(id),
+    markTurnError: async (id, deferred) => turnJobs.markError(id, deferred),
     markTurnRecoveryRequired: async (id, reason) => turnJobs.markRecoveryRequired(id, reason),
     listTurnRecoveryRequired: async (limit = 50) => turnJobs.listRecoveryRequired(limit),
     retrySlackInstallationRecovery: async (workspaceId) =>

@@ -289,12 +289,16 @@ test("an Agent app that stops being live before delivery ends the lease its turn
 
 test('a memory lease that ends a turn in the generic failure logs one operator line with why; the reply says nothing more', async (t) => withHarness(t, async (h) => {
   const warn = t.mock.method(console, 'warn', () => undefined);
+  const errors = t.mock.method(console, 'error', () => {});
+  const endings = () => errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed')
+    .map(r => [r.stage, r.cause, r.notice]);
   const failures = () => warn.mock.calls
     .map((call) => call.arguments[0] as { event?: string })
     .filter((line) => line?.event === 'chickpea.turn.agent_failure');
 
   // The archive starts while the model runs: the turn already holds the app's bot.
   const changed = await runAsTheAppBot(h, dmTurn(5), () => startUninstalling(h));
+  assert.deepEqual(endings(), [['authorization', 'access_denied', 'posted']]);
   assert.ok(changed.posted.includes(AGENT_FAILURE_TEXT), 'the app began uninstalling while the model ran');
   assert.deepEqual(failures(), [
     { event: 'chickpea.turn.agent_failure', reason: 'memory_delivery_lease_rejected', stage: 'after_run', agentId: h.agent.id },
@@ -302,6 +306,7 @@ test('a memory lease that ends a turn in the generic failure logs one operator l
 
   // The turn already holds the app's bot (resolved once per Agent) while it uninstalls.
   const ended = await runAsTheAppBot(h, dmTurn(6));
+  assert.deepEqual(endings().slice(1), [['authorization', 'access_denied', 'posted']]);
   assert.equal(ended.memoryBlocks.length, 0, 'the model never ran');
   assert.ok(ended.posted.includes(AGENT_FAILURE_TEXT), 'the app is being uninstalled');
   assert.deepEqual(failures().slice(1), [

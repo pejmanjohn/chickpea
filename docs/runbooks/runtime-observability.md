@@ -406,6 +406,24 @@ and an attempt that will retry emit no failure ending. Follow
 `turn_latency` for those attempts. A failed attempt can still be followed
 by a successful answer.
 
+Web chat skips a turn when its conversation was replaced, permission
+ended, or no compatible build took it up before the wait expired. These
+end before dispatch with the web turn's “not runnable” warning. An Agent
+error followed by a recovered coding notice also has no failed ending.
+The saved work reached the conversation and the turn succeeded.
+
+| Stage | Cause | What ended the turn |
+| --- | --- | --- |
+| `dispatch` | `submission_interrupted` | `AgentReplyReadInterrupted` means the relay could no longer read the Agent object. Look for `platformReset` on this record. |
+| `dispatch` | `submission_timeout` | The observation kept yielding past the submission's durability window and exhausted its retries. |
+| `dispatch` | `uncertain_write` | The dispatch needs reconciliation before it can run again. |
+| `storage` | `submission_interrupted` | The state store remained unavailable through the last attempt. |
+| `storage` | `deadline_exceeded` | The retention sweep found this turn still pending. Each newly parked row has its own reference. |
+| `storage` | `result_invalid` | The ledger has no usable turn payload. Without it the surface is `unknown`. |
+| `prepare` | `admission_failed` | The ledger adapter cannot handle this turn. |
+| `model` | `cancelled` | The Agent aborted without a person's Stop. |
+| `delivery` | `delivery_failed` | Delivery ended without a confirmed reply, including a deferred Agent welcome whose outbox gave up. |
+
 - `kind` identifies a `slack_thread`, `direct_message` (including group DMs)
   or `web_chat`. Front desk takeovers use `handoff` and requests between
   Agents use `agent_ask`. Setup and approval wakes and OAuth continuations
@@ -414,10 +432,15 @@ by a successful answer.
   `not_posted` when none was sent or delivery definitively failed, and
   `unknown` when the write could have reached the conversation.
   Acknowledgment does not establish that a person read the message.
+  If posting the notice itself failed before dispatch, `noticeErrorKind`
+  and any recognized `noticeSlackErrorCode` describe that second failure.
+  Attempt records retain recognized `workStateCode`, `slackDeliveryFailureCode`
+  and numeric `providerEdgeErrorCode` values.
 - `engine`, `stage`, `cause` and recognized details follow the routine
   table below. An unknown cause during turn preparation or execution
   names `turn_prepare` or `turn_execution` in `swallowedAt`. A saved
-  settlement may have lost the underlying error. Search its
+  settlement keeps its failure kind. When that kind is too general to
+  identify the cause, `swallowedAt` is `saved_settlement`. Search its
   `flueSubmissionRefs` on `model_step` and `agent.execution_failed`
   for provider facts and throw-site fingerprints.
 - `attempt` counts the terminal attempt. `elapsedMs` starts at admission

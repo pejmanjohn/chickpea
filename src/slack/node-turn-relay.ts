@@ -906,7 +906,7 @@ function createNodeThreadDrain(
         await state.release(`decision:${job.msgKey}`);
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         await discardTurn(job.id);
-        await failureLog.failed(error, 'not_posted');
+        await failureLog.failed(error, 'unknown');
         return true;
       }
     };
@@ -981,7 +981,7 @@ async function drainNodeWakePassOnce(options: NodeTurnRelayDrainOptions): Promis
         record,
         presentation,
         (turnJobId) => state.markTurnError
-          ? state.markTurnError(turnJobId)
+          ? state.markTurnError(turnJobId, 'welcome')
           : state.markTurnDelivered?.(turnJobId),
         work,
       ),

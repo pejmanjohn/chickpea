@@ -767,6 +767,7 @@ export async function executeTurnJob(
       // existing caps end the turn with the recovery notice.
       console.warn('[chickpea] state store still unavailable past the turn durability');
     }
+    let terminalError = err;
     if (err instanceof AgentObservationYield ||
         interruptedAfterYield(err, options.control?.signal, flueDispatch.dispatchReceipt)) {
       if (alarmYieldIsFree(flueDispatch.dispatchReceipt?.acceptedAt, Date.now())) {
@@ -789,6 +790,7 @@ export async function executeTurnJob(
       // Past its durability the submission should have settled. Spend
       // attempts from here so the bounded reattachment policy below ends
       // it with the durable recovery notice.
+      if (!(err instanceof AgentObservationYield)) terminalError = new AgentObservationYield(err);
       console.warn('[chickpea] Flue turn outlived its submission durability');
     }
     if (stopEnding || stoppedBeforeDispatch) {
@@ -824,7 +826,7 @@ export async function executeTurnJob(
       // replays its admission key, receipt read, or terminal settlement.
       if (attempt >= MAX_POST_DISPATCH_ATTEMPTS) {
         console.error('[chickpea] Flue turn exhausted durable reattachment attempts');
-        return deliverRecoveryFailure('post_dispatch_attempts_exhausted', err);
+        return deliverRecoveryFailure('post_dispatch_attempts_exhausted', terminalError);
       } else {
         // A rate-limited Slack/gateway call carries its own Retry-After.
         options.onRetry(retryableDependencyRetryAfterMs(err));
@@ -838,6 +840,7 @@ export async function executeTurnJob(
       // silent, then release the claims (parity with the node .catch's
       // "failed delivery frees the claim") and tombstone so no further
       // attempt runs.
+      let noticeError: unknown;
       const posted = await deliverAgentFailureFinal(
         job.turn,
         job.assignment,
@@ -855,11 +858,11 @@ export async function executeTurnJob(
           ...(job.runId ? { runId: job.runId } : {}),
           ...(ports.settingsStore ? { settingsStore: ports.settingsStore } : {}),
         },
-      ).then(() => true, () => false);
+      ).then(() => true, error => { noticeError = error; return false; });
       // The failure final may be posted: settle the row first, so a failed
       // release below can never let a later attempt post a second final.
       await ports.turnJobs.markError(job.id);
-      await failureLog.failed(err, posted ? 'posted' : 'unknown');
+      await failureLog.failed(err, posted ? 'posted' : 'unknown', undefined, noticeError);
       if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
       // The turn is settled; a claim that cannot be released now only keeps
       // deduplicating until the terminal row ages out.

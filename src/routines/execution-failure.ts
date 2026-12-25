@@ -37,7 +37,11 @@ export function runFailure(
   error: unknown,
   stage: RunStage,
   source?: FrozenRuntimeModelRoute['source'],
-  turn?: { kind?: AgentPromptFailureKind; saved?: boolean },
+  turn?: {
+    kind?: AgentPromptFailureKind | 'sandbox' | 'sandbox-session-cap';
+    saved?: boolean;
+    relay?: 'AgentReplyReadInterrupted' | 'AgentObservationYield' | 'StateStoreUnavailable' | 'AgentRunAborted' | 'reconciliation';
+  },
 ): RunFailure {
   const fallback = { cause: 'unknown', stage, swallowedAt: turn?.saved ? 'saved_settlement' : stage === 'model' ? 'flue_internal_error'
     : stage === 'prepare' ? 'routine_prepare' : 'routine_execution' } as const;
@@ -68,6 +72,15 @@ export function runFailure(
       ...(typeof reset === 'string' ? { platformReset: reset } : {}),
     };
     if (turn) {
+      // These reads never reach a provider, even when the transport uses the same error words.
+      const errorKind = turn.relay;
+      if (errorKind === 'AgentReplyReadInterrupted') return { ...evidence, errorKind, stage: 'dispatch', cause: 'submission_interrupted' };
+      if (errorKind === 'AgentObservationYield') return { ...evidence, errorKind, stage: 'dispatch', cause: 'submission_timeout' };
+      if (errorKind === 'StateStoreUnavailable' || facts.some(f => f.kind === 'StateStoreDisconnectedError')) {
+        return { ...evidence, errorKind: errorKind === 'StateStoreUnavailable' ? errorKind : 'StateStoreDisconnectedError', stage: 'storage', cause: 'submission_interrupted' };
+      }
+      if (errorKind === 'reconciliation') return { ...evidence, stage: 'dispatch', cause: 'uncertain_write' };
+      if (errorKind === 'AgentRunAborted') return { ...evidence, stage: 'model', cause: 'cancelled' };
       if (turn.kind === 'credits-exhausted' || turn.kind === 'daily-limit') {
         return { ...evidence, cause: 'out_of_usage', stage: 'admission' };
       }

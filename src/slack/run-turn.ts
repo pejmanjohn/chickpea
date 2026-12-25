@@ -775,8 +775,8 @@ async function runTurnAttempt(
       : undefined,
   ]);
   if (localOnly && (await import('../agents/engine-route.ts')).failureDelivered(frozenPresentation)) {
-    await options.onDelivered?.('failed');
-    if (!options.replayTerminalResult) failureLog.end({ stage: 'model', cause: 'unknown', swallowedAt: 'saved_settlement' }, 'posted');
+    try { await options.onDelivered?.('failed'); }
+    finally { if (!options.replayTerminalResult) await failureLog.posted(); }
     return;
   }
   const agentAvatarUrl = agentAvatarUrlForPresentation(
@@ -820,8 +820,10 @@ async function runTurnAttempt(
         : {}),
     });
     await repairPresenter.deliverFinal(failureFinalText(turn, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT), 'plain_text', 'error');
-    await options.onDelivered?.();
-    if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: 'model_connection_missing' }, 'posted');
+    try { await options.onDelivered?.(); }
+    finally {
+      if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: 'model_connection_missing' }, 'posted');
+    }
     await repairPresenter.markCanonicalPresentationFinalized();
     return;
   }
@@ -1889,9 +1891,12 @@ async function runTurnAttempt(
     await publicDeliveries;
     // Delivery gets its durable tombstone before the best-effort repair so a
     // slow reporting backend can never make Slack retry already-delivered work.
-    await options.onDelivered?.(outcome);
-    // Only the relay knows whether replaying its recovery notice ends the attempt.
-    if (!options.replayTerminalResult && onFailure) await onFailure();
+    // A rejected tombstone cannot undo a posted failure or replace its original cause.
+    try { await options.onDelivered?.(outcome); }
+    finally {
+      // Only the relay knows whether replaying its recovery notice ends the attempt.
+      if (!options.replayTerminalResult && onFailure) await onFailure();
+    }
     await presenter.markCanonicalPresentationFinalized();
     await usageRecorder?.repairAfterDelivery();
     const intent = turn.interactionIntent;

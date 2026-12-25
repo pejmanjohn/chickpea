@@ -285,6 +285,7 @@ export function closedProviderFacts(facts: Record<string, unknown>) {
 }
 
 const TURN_SLACK_CODES = new Set([
+  'message_not_in_streaming_state', 'cant_update_message', 'cannot_reply_to_message', 'rate_limited',
   'msg_too_long', 'channel_not_found', 'not_in_channel', 'is_archived', 'invalid_auth', 'token_revoked',
   'missing_scope', 'ratelimited', 'invalid_blocks', 'message_not_found', 'thread_not_found', 'fatal_error',
   'internal_error', 'request_timeout', 'service_unavailable', 'slack_unreachable', 'gateway_rate_limited',
@@ -294,10 +295,35 @@ export function knownTurnSlackCode(value: unknown): value is string {
   return typeof value === 'string' && TURN_SLACK_CODES.has(value);
 }
 
+const WORK_CODES = new Set([
+  'work_action_conflict', 'work_action_invalid', 'work_adapter_unsupported', 'work_admission_conflict',
+  'work_binding_conflict', 'work_binding_not_found', 'work_config_digest_conflict', 'work_config_invalid',
+  'work_config_not_found', 'work_content_forbidden', 'work_content_invalid', 'work_content_not_found',
+  'work_delivery_conflict', 'work_delivery_invalid', 'work_execution_conflict', 'work_execution_descriptor_invalid',
+  'work_execution_invalid', 'work_execution_not_found', 'work_execution_not_ready', 'work_fence_stale',
+  'work_input_invalid', 'work_integrity_failed', 'work_lease_invalid', 'work_lease_lost', 'work_not_found',
+  'work_prepared_input_conflict', 'work_prepared_input_unavailable', 'work_query_invalid', 'work_recovery_conflict',
+  'work_recovery_invalid', 'work_reference_invalid', 'work_response_conflict', 'work_route_conflict',
+  'work_route_invalid', 'work_run_not_found', 'work_secret_rejected', 'work_sensitivity_invalid',
+  'work_transition_invalid', 'work_visibility_unresolved',
+]);
+const DELIVERY_CODES = new Set([
+  'slack_delivery_receipt_incomplete', 'slack_render_invalid', 'delivery_receipt_persist_unknown',
+  'slack_stream_not_started', 'slack_stream_start_unknown', 'slack_files_complete_unshared',
+  ...['ephemeral', 'post', 'reaction', 'files_complete', 'stream_correction', 'stream_finalize']
+    .flatMap(method => [`slack_${method}_failed`, `slack_${method}_unknown`]),
+]);
+
 // Attempt logs get the same closed vocabulary as the terminal record.
 export function attemptFailureFacts(error: unknown) {
-  return settlementFailureFacts(error).map(facts => ({
-    kind: facts.kind, ...closedProviderFacts(facts),
+  const chain = settlementFailureFacts(error);
+  const relay = chain[0]?.kind === 'AgentReplyReadInterrupted' || chain[0]?.kind === 'AgentObservationYield';
+  return chain.map(facts => ({
+    kind: facts.kind, ...(!relay && closedProviderFacts(facts)),
+    ...(!relay && typeof facts.providerEdgeErrorCode === 'number' ? { providerEdgeErrorCode: facts.providerEdgeErrorCode } : {}),
+    ...(typeof facts.workStateCode === 'string' && WORK_CODES.has(facts.workStateCode) ? { workStateCode: facts.workStateCode } : {}),
+    ...(typeof facts.slackDeliveryFailureCode === 'string' && DELIVERY_CODES.has(facts.slackDeliveryFailureCode)
+      ? { slackDeliveryFailureCode: facts.slackDeliveryFailureCode } : {}),
     ...(facts.platformReset ? { platformReset: facts.platformReset } : {}),
     ...(facts.presentationFailureKind ? { presentationFailureKind: facts.presentationFailureKind } : {}),
     ...(knownTurnSlackCode(facts.slackErrorCode) ? { slackErrorCode: facts.slackErrorCode } : {}),

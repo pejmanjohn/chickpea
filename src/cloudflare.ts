@@ -4267,7 +4267,7 @@ async function drainCloudflareManagementReceipts(
     onTerminalFailure: (record) => failAgentWelcomeTurn(
       record,
       presentation,
-      (turnJobId) => stores.turnJobs.markError(turnJobId),
+      (turnJobId) => stores.turnJobs.markError(turnJobId, 'welcome'),
       work,
     ),
     // Wakes admitted here go into this state store's own queue, as its asks do.
