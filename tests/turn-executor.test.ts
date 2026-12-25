@@ -5,6 +5,7 @@ import type { WebClient } from '@slack/web-api';
 
 import { StateStoreDisconnectedError } from '../src/config/cf-state-proxies.ts';
 import { configureHostedActivity, resetHostedActivityForTests } from '../src/config/hosted-activity.ts';
+import { ModelSelectionReadError } from '../src/config/installation-model-access.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import {
   configurePlatformFunding,
@@ -230,6 +231,7 @@ test('stage inference follows the dispatch checkpoints and keeps live throws sep
   const endings = captureEndings(t);
   const receipt = { submissionId: 'canary', acceptedAt: '2020-01-01T00:00:00Z', uid: 'canary' };
   for (const [dispatch, error, stage, cause, boundary] of [
+    [{}, new ModelSelectionReadError('openai'), 'prepare', 'model_connection_unread'],
     [{ dispatchEnvelope: {} as never }, new Error('canary'), 'dispatch', 'unknown', 'turn_execution'],
     [{ dispatchReceipt: receipt }, new Error('503 canary'), 'model', 'provider_http'],
     [{ dispatchReceipt: receipt }, new AgentReplyReadInterrupted(new Error('fetch failed')), 'dispatch', 'submission_interrupted'],

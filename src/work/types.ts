@@ -168,7 +168,8 @@ export interface EffectiveConfigRevision {
 export interface SafeEffectiveConfigInput {
   schemaVersion: 1;
   profileId: string;
-  configuredModel: string;
+  /** A model repair reply has no model and permits zero attempts. */
+  configuredModel: string | null;
   snapshotDigest: string;
   capabilityDigest: string;
   skillNames: string[];

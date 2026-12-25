@@ -1,4 +1,5 @@
 import { TurnFailureLog } from './turn-failure.ts';
+import { modelProblems } from '../observability/run-failure.ts';
 import { errorFacts, errorKind, knownErrorKind } from '../observability/error-facts.ts';
 import { retiredPlan } from '../config/retired-model.ts';
 import { resolveAgentModel as fallbackAgentModel, workspacePictureCapability } from '../config/model-policy.ts';
@@ -737,6 +738,8 @@ async function runTurnAttempt(
   // A frozen assignment (from a thread snapshot) carries its model; otherwise
   // resolve it from the agent via policy.
   const resolvedModel = resolvedAssignmentModel(assignment);
+  // A stored assignment may predate the cause. Only log a recognized value.
+  const modelProblem = modelProblems.find(cause => cause === assignment.modelProblem);
   const localOnly = assignment.modelUnavailable || assignment.modelRoute?.payer === 'workspace-subscription' ||
     options.runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine';
   const discardPrediction = async () => {
@@ -792,9 +795,11 @@ async function runTurnAttempt(
   // Once the Chickpea contract is active, the frozen Workspace default is the
   // only fallback for an unpinned Agent. Never reintroduce SLACK_TAG_MODEL (or
   // another implicit provider default) after admission failed to freeze one.
+  // A web send uses the durable presentation below, including when no model was chosen.
+  const webRepair = isWebConversationId(turn.channelId) && !turn.managementApprovalProposalId ? modelProblem : undefined;
   if (
     assignment.runtimeContract === 'chickpea-v1' && !resolvedModel &&
-    !turn.managementApprovalProposalId
+    !turn.managementApprovalProposalId && !webRepair
   ) {
     await discardPrediction();
     const repairPresenter = new WebClientPresenter(client, {
@@ -818,7 +823,7 @@ async function runTurnAttempt(
     await repairPresenter.deliverFinal(failureFinalText(turn, repairText), 'plain_text', 'error');
     try { await options.onDelivered?.(); }
     finally {
-      if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: 'model_connection_missing' }, 'posted');
+      if (!options.replayTerminalResult) failureLog.end({ stage: 'prepare', cause: modelProblem ?? 'model_connection_missing' }, 'posted');
     }
     await repairPresenter.markCanonicalPresentationFinalized();
     return;
@@ -887,7 +892,7 @@ async function runTurnAttempt(
   const stoppedBeforeDispatch = options.stopEnding?.beforeDispatch === true;
   const abortedReplay = options.stopEnding !== undefined &&
     options.flueDispatch?.flueSettlement?.outcome === 'aborted';
-  const skipMemory = Boolean(memoryCommand) || Boolean(turn.managementApprovalProposalId) ||
+  const skipMemory = Boolean(webRepair) || Boolean(memoryCommand) || Boolean(turn.managementApprovalProposalId) ||
     options.replayText !== undefined || stoppedBeforeDispatch || abortedReplay;
   let onNativeStarted = async (): Promise<void> => {};
   // A reply mentions its teammates live; each mention asks that Agent.
@@ -1434,7 +1439,9 @@ async function runTurnAttempt(
             }
             throw error;
           })
-        : checkHeldRoute(),
+        : webRepair
+          ? { modelRepairText: modelRepairReplyText(assignment.modelAttribution) ?? WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT }
+          : checkHeldRoute(),
     ]);
     const conversationKey = preparedMemory?.conversationKey ?? slackAgentThreadKey(turn, assignment);
     const agentConversationKey = options.continuityKey ?? conversationKey;
@@ -2112,7 +2119,7 @@ async function runTurnAttempt(
       await finishStatus('failure');
       await finishDelivery('failed', 'failed', () => prepared.modelRepairError
         ? failureLog.failed(prepared.modelRepairError, 'posted', 'prepare')
-        : failureLog.end({ stage: 'prepare', cause: 'model_route_unavailable' }, 'posted'));
+        : failureLog.end({ stage: 'prepare', cause: webRepair ?? 'model_route_unavailable' }, 'posted'));
       return;
     }
     // The network call is already chained behind status and lease. Record
