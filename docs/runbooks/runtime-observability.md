@@ -224,30 +224,18 @@ The companion's `reason` identifies the check within that stage. A Codex
 `method` is a recognized app-server method or `other`. A missing submission
 reference can occur for an unbound spare or a legacy peer.
 
-| Step cause or error code | What failed |
-| --- | --- |
-| `claude_startup` | Home setup, executable selection, spawn or SDK prewarm |
-| `claude_proof` | Process identity or privilege check |
-| `claude_claim` | Taking the parked process or applying turn options |
-| `claude_restore` | Preparing a cold query or its history |
-| `claude_initialize` | Initializing the restored session |
-| `claude_attach` | Replacing the tool server after discovery fallback |
-| `claude_status` | Tool server or catalog confirmation |
-| `claude_permit` | Waiting for model permission |
-| `claude_steer` | Waiting for a queued follow-up receipt |
-| `claude_tool` | Tool bridge or rejected batch handling |
-| `claude_result` | Reading a usable terminal result |
-| `claude_drain` | Reaching SDK EOF and closed pipes after the result |
-| `claude_cleanup` | Shutdown or erasure |
-| `codex_invalid_request`, `codex_params` | Invalid request or parameters |
-| `codex_internal`, `codex_sandbox` | App-server internal or sandbox error |
-| `codex_model`, `codex_auth` | Model unavailable or unauthorized |
-| `codex_limit`, `codex_context` | Rate, usage or load limit, or context overflow, respectively |
-| `codex_connection` | HTTP or response stream connection failure |
-| `codex_warning`, `codex_turn`, `codex_protocol` | Unexpected warning, failed turn or local protocol check |
-| `engine_cli_exit` | Process exit observed without a more specific driver failure |
-| `engine_container_gone` | The companion found the container stopped |
-| `engine_worker_stopped` | No finer observation survived |
+See [engine step causes](#engine-step-causes) for the meaning and source
+of each code. For a provider error, compare the last model request and its
+HTTP status with the companion's failure. For a limit, check the plan and
+request size. For a driver failure, check the last successful timing span
+before the reported stage. For container loss, find the container exit
+event for the same launch.
+
+Claude uses structured fields on a failed result to identify a plan or rate
+limit, a rejected sign-in, an oversized prompt, an unavailable model or
+another API error. A generic result failure leaves responsibility unknown.
+The driver never classifies error text. A Codex limit can also mean server
+overload. Check provider availability before assuming a plan is exhausted.
 
 Claude reasons are `timeout` (deadline), `exited` (child ended), `refused`
 (claim declined), `option_not_applied` or `settings_not_applied` (specific
@@ -267,15 +255,22 @@ is `zero` (0), `one` (1), `sigterm` (SIGTERM), `sigkill` (SIGKILL), or
 `other` (any other exit or signal). Its `stage` is `before_output` (no
 stdout yet), `before_request` (startup output only), `during_request`
 (first model input released through tools and continuations) or
-`after_answer` (the driver accepted the final result). A signal can be
-normal cleanup. Compare the failure and Stop events before assigning cause.
+`after_answer` (the driver accepted the final result). This event never
+sets the step cause. After Chickpea interrupts the CLI, Claude has returned
+`one` and Codex `zero`, even after a failed turn. The exit class alone
+cannot distinguish Stop from a crash. Check the driver failure and Stop
+events. A blank answer or deadline with no driver failure keeps
+`engine_worker_stopped` and the companion's `daemon_unavailable` fallback.
 
 Read `chickpea.native_engine.container_exit` separately for the container.
 `zero` means the monitor resolved, which also happens for a clean destroy.
 `one` and `other` classify reported nonzero exit codes. `unknown` means
 there was no usable code, including when the object restarted after loss.
-The API does not identify OOM, eviction or deploy replacement. Never infer
-one from an exit code, a signal, a changed image or an error message.
+A parked spare that idles out logs once at info. Losing an active container
+logs a warning. The exit codes for destroyed, idle-expired and out-of-memory
+containers have not been observed on the deployed platform. The API does
+not identify OOM, eviction or deploy replacement. Never infer one from an
+exit code, a signal, a changed image or an error message.
 
 The daemon appends numeric driver and process observations to the bounded
 timing snapshot. A companion advertises support with
@@ -688,6 +683,37 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 
 | Cause | Throw or classification site | Meaning |
 | --- | --- | --- |
+| `claude_startup` | `claude-code.ts` | Claude could not start or prepare its working files |
+| `claude_proof` | `claude-code.ts` | Chickpea could not verify the Claude process and its permissions |
+| `claude_claim` | `claude-code.ts` | Claude could not accept the turn or apply its settings |
+| `claude_restore` | `claude-code.ts` | Claude could not restore the earlier conversation |
+| `claude_initialize` | `claude-code.ts` | Claude could not initialize the restored session |
+| `claude_attach` | `claude-code.ts` | Claude could not reconnect to the tool server |
+| `claude_status` | `claude-code.ts` | Chickpea could not confirm that Claude had the expected tools |
+| `claude_permit` | `claude-code.ts` | Claude could not obtain permission for the next model request |
+| `claude_steer` | `claude-code.ts` | Claude did not confirm the queued follow-up |
+| `claude_tool` | `claude-code.ts` | Claude could not complete the tool exchange |
+| `claude_result` | `claude-code.ts` | Claude stopped before returning a usable result |
+| `claude_drain` | `claude-code.ts` | Claude returned a result but did not finish cleanly |
+| `claude_cleanup` | `claude-code.ts` | Chickpea could not stop Claude or clear its working files |
+| `claude_limit` | `claude-code.ts` | Claude reported a rate or usage limit |
+| `claude_auth` | `claude-code.ts` | The provider rejected the Claude sign-in |
+| `claude_context` | `claude-code.ts` | The prompt was too long for Claude |
+| `claude_model` | `claude-code.ts` | Claude could not find the selected model |
+| `claude_api` | `claude-code.ts` | Claude reported an error from the model service |
+| `codex_invalid_request` | `codex-driver.ts` | Codex rejected the request |
+| `codex_params` | `codex-driver.ts` | Codex rejected the request settings |
+| `codex_internal` | `codex-driver.ts` | Codex reported an internal error |
+| `codex_model` | `codex-driver.ts` | Codex could not find the selected model |
+| `codex_auth` | `codex-driver.ts` | The provider rejected the ChatGPT sign-in |
+| `codex_limit` | `codex-driver.ts` | Codex reported a rate or usage limit or an overloaded service |
+| `codex_connection` | `codex-driver.ts` | Codex could not establish or keep the model connection |
+| `codex_context` | `codex-driver.ts` | The conversation was too long for the selected ChatGPT model |
+| `codex_sandbox` | `codex-driver.ts` | Codex reported a problem with its execution environment |
+| `codex_warning` | `codex-driver.ts` | Codex sent an unexpected warning |
+| `codex_turn` | `codex-driver.ts` | Codex reported that the turn failed |
+| `codex_protocol` | `codex-driver.ts` | Chickpea could not complete the expected exchange with Codex |
+| `engine_container_gone` | `engine-container.ts` | The container running the AI program stopped |
 | `engine_tool_history_limit` | `slack-harness.ts` | Retained calls exceed the replay allowance |
 | `engine_tool_binding_invalid` | `slack-harness.ts` | A selected tool has no unique mounted binding |
 | `engine_session_ended` | `slack-harness.ts` | The lease expired or the session was displaced |
@@ -721,8 +747,7 @@ A link refusal during scheduled cleanup keeps its corresponding link cause.
 | `engine_answer_diverged` | `slack-harness.ts` | The final answer contradicts a streamed prefix |
 | `engine_revocation_unconfirmed` | `slack-harness.ts`, `agents/engine-turn.ts`, `routines/engine-turn.ts` | Terminal cleanup could not confirm revocation |
 | `engine_prefix_interrupted` | `slack-harness.ts` | Another event interrupted an answer-only prefix |
-| Driver phases, `engine_cli_exit`, `engine_container_gone` | `engine-container.ts` | See [subscription exit diagnostics](#subscription-exit-diagnostics) |
-| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer, call or more specific observation |
+| `engine_worker_stopped` | `slack-harness.ts` | The worker ended without a usable answer or call |
 | `engine_sequence` | `slack-harness.ts` | A model or read event arrived out of sequence |
 | `engine_second_request` | `slack-harness.ts` | The step requested a second model permit |
 | `engine_tool_not_bound` | `slack-harness.ts` | The read has no mounted binding |

@@ -8,8 +8,9 @@ export const claudePhases = [
   'claude_startup', 'claude_claim', 'claude_initialize', 'claude_attach', 'claude_steer',
   'claude_status', 'claude_result', 'claude_drain', 'claude_proof', 'claude_permit',
   'claude_restore', 'claude_tool', 'claude_cleanup',
+  'claude_limit', 'claude_auth', 'claude_context', 'claude_model', 'claude_api',
 ] as const;
-export const exitCauses = [...codexPhases, ...claudePhases, 'engine_cli_exit', 'engine_container_gone'] as const;
+export const exitCauses = [...codexPhases, ...claudePhases, 'engine_container_gone'] as const;
 export type ExitCause = typeof exitCauses[number];
 
 export function exitCause(value: unknown) {

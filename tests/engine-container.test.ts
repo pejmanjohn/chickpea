@@ -761,3 +761,120 @@ for (const [exitClass, monitor] of [
   assert.match(lines[0].flueSubmissionRef, /^fluesubmission_[a-f0-9]{40}$/);
   assert.doesNotMatch(JSON.stringify(lines), /private|OOM|evicted|deploy/);
 });
+
+test('a blank replacement keeps its exit line without inheriting a failure or suppressing daemon_unavailable', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const info = t.mock.method(console, 'info', () => {});
+  const timing = new EngineTiming();
+  const inherited: boolean[] = [];
+  const f = setup(t, async () => ({
+    async execute(_turn, permit) {
+      inherited.push(timing.hasDriverObservation);
+      await permit();
+      if (inherited.length === 1) {
+        timing.driverFailure('claude_result', 'error_result');
+        timing.processExit(1, null, 'during_request');
+        throw new Error('no answer');
+      }
+      timing.processExit(0, null, 'after_answer');
+      return ' ';
+    },
+    async stop() { return true; }, async erase() {},
+  }), timing);
+  async function stopped(job: Job) {
+    const result = await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+    assert.ok(result.ok && readProgress(job, result.reply).kind === 'stopped');
+    return result.failure;
+  }
+  const original = await f.started();
+  assert.equal(await stopped(original.job), 'claude_result');
+  const replacement = await f.replaced(original.job);
+  assert.equal(await stopped(replacement.job), undefined);
+  assert.deepEqual(inherited, [false, false], 'the daemon starts each driver with fresh observations');
+  const failures = warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.claude.failure');
+  assert.deepEqual(failures.map(e => [e.launchRef, e.reason]), [
+    [original.job.submissionId, 'error_result'], [replacement.job.submissionId, 'daemon_unavailable'],
+  ]);
+  const exits = info.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.cli_exit');
+  assert.deepEqual(exits.map(e => [e.launchRef, e.exitClass]), [
+    [original.job.submissionId, 'one'], [replacement.job.submissionId, 'zero'],
+  ]);
+});
+
+test('an exit on the worker deadline reports daemon_unavailable and leaves the stop unclassified', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const warn = t.mock.method(console, 'warn', () => {});
+  const info = t.mock.method(console, 'info', () => {});
+  const timing = new EngineTiming();
+  const f = setup(t, async () => ({
+    async execute(_turn, permit) { await permit(); return new Promise<string>(() => {}); },
+    async stop() { timing.processExit(1, null, 'during_request'); return true; },
+    async erase() {},
+  }), timing);
+  const { job } = await f.started();
+  t.mock.timers.tick(300_000);
+  await setImmediate();
+  const result = await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
+  assert.ok(result.ok && readProgress(job, result.reply).kind === 'stopped');
+  assert.equal(result.failure, undefined);
+  assert.deepEqual(warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.claude.failure')
+    .map(e => e.reason), ['daemon_unavailable']);
+  assert.deepEqual(info.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.cli_exit')
+    .map(e => e.exitClass), ['one']);
+});
+
+test('a pending monitor allows an answer, Stop and a lost reply before logging once at its deadline', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const monitor = t.mock.fn(() => new Promise<void>(() => {}));
+  const answering = setup(t, async () => ({
+    async execute(_turn, permit) { await permit(); return 'done'; },
+    async stop() { return true; }, async erase() {},
+  }));
+  const stopping = setup(t);
+  const lost = setup(t);
+  for (const f of [answering, stopping, lost]) f.container.api.monitor = monitor;
+  const answer = await answering.started();
+  const stop = await stopping.started();
+  const missing = await lost.started();
+  assert.equal(monitor.mock.callCount(), 0);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  lost.container.state.running = false;
+  const completed: string[] = [];
+  const alarm = lost.alarm().then(() => completed.push('alarm'));
+  await setImmediate();
+  assert.equal(monitor.mock.callCount(), 1);
+  const operations = Promise.all([
+    alarm,
+    answering.progress(answer.job, { kind: 'poll' }).then(reply => completed.push(reply.kind)),
+    stopping.progress(stop.job, { kind: 'stop' }).then(reply => completed.push(reply.kind)),
+    lost.link({ op: 'exchange', request: { job: missing.job, command: { kind: 'poll' } } })
+      .then(reply => completed.push(reply.ok ? 'unexpected' : reply.reason)),
+  ]);
+  await setImmediate();
+  assert.deepEqual(completed.sort(), ['alarm', 'answer', 'lost', 'stopped'], 'all replies before advancing the timer');
+  await operations;
+  assert.equal(monitor.mock.callCount(), 1);
+  const exits = () => warn.mock.calls.map(c => c.arguments[0]).filter(e => e.event === 'chickpea.native_engine.container_exit');
+  t.mock.timers.tick(999);
+  await setImmediate();
+  assert.equal(exits().length, 0);
+  t.mock.timers.tick(1);
+  await setImmediate();
+  assert.deepEqual(exits().map(e => e.exitClass), ['unknown']);
+});
+
+test('a parked spare idling out reports its exit once at info', async t => {
+  const info = t.mock.method(console, 'info', () => {});
+  const warn = t.mock.method(console, 'warn', () => {});
+  const f = setup(t);
+  assert.ok((await f.link({ op: 'prepare', turn, readyBy: f.clock.now + 15_000, engine: 'claude-code' })).ok);
+  f.container.api.monitor = async () => {};
+  f.container.state.running = false;
+  await f.alarm();
+  f.clock.now += 15_001;
+  await f.alarm();
+  await setImmediate();
+  const event = 'chickpea.native_engine.container_exit';
+  assert.deepEqual(info.mock.calls.map(c => c.arguments[0]).filter(e => e.event === event).map(e => e.exitClass), ['zero']);
+  assert.equal(warn.mock.calls.filter(c => c.arguments[0].event === event).length, 0);
+});

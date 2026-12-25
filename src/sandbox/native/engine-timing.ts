@@ -274,5 +274,4 @@ export function emitProcessExit({ turnRef, launchRef, flueSubmissionRef }: Timin
   if (!latest || previous && previous[0] === data[0] && exit(previous)?.startMs === latest.startMs) return;
   engineLog('info', { event: 'chickpea.native_engine.cli_exit', turnRef, launchRef, ...submissionRefFields(flueSubmissionRef),
     exitClass: latest.exitClass, stage: latest.stage });
-  return 'engine_cli_exit' as const;
 }

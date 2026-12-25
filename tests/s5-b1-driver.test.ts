@@ -382,6 +382,12 @@ for (const [mode, phase, reason, exitClass, stage] of [
   ['exit-status', 'status', 'exited', 'one', 'before_request'],
   ['exit-nonzero', 'result', 'exited', 'one', 'during_request'],
   ['is-error', 'result', 'error_result', 'zero', 'during_request'],
+  ['api-authentication_failed', 'auth', 'error_result', 'zero', 'during_request'],
+  ['api-rate_limit', 'limit', 'error_result', 'zero', 'during_request'],
+  ['api-model_not_found', 'model', 'error_result', 'zero', 'during_request'],
+  ['api-invalid_request', 'context', 'error_result', 'zero', 'during_request'],
+  ['api-server_error', 'api', 'error_result', 'zero', 'during_request'],
+  ['api-private-exit-canary', 'api', 'error_result', 'zero', 'during_request'],
   ['reject-two', 'tool', 'failed', undefined, 'during_request'],
   ['duplicate-result', 'drain', 'duplicate_result', undefined, 'after_answer'],
   ['observe', undefined, undefined, 'zero', 'after_answer'],
@@ -482,4 +488,45 @@ test('a failed erase after a successful answer records cleanup', async t => {
   assert.equal(await execution.execute(turn, turn.requestPermit), 'Order 43: sent');
   await assert.rejects(execution.erase(), /cleanup/);
   assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_cleanup');
+});
+
+test('a Stop already requested when Claude claims the turn emits no driver failure', async t => {
+  using fake = fixture();
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const parked = await claude.driver.prepare({ ...fake.launch, timing });
+  const run = parked.claim({ ...turn, signal: AbortSignal.abort() });
+  await assert.rejects(run.result, { name: 'AbortError' });
+  await run.erase();
+  emitDriverFailure(refs, timing.snapshot());
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('Claude reports a failed shutdown and still rejects Stop with the original error', async t => {
+  using fake = fixture('ignore-interrupt');
+  const timing = new EngineTiming();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const reading = Promise.withResolvers<void>();
+  const spawned = t.mock.fn(fixtureLauncher.spawn);
+  const parked = await claude.driver.prepare({ ...fake.launch, timing, spawn: spawned });
+  const child = spawned.mock.calls[0]!.result!;
+  const closed = once(child, 'close');
+  const run = parked.claim({ ...turn, reads: [{ ...turn.reads[0]!, async call() {
+    reading.resolve();
+    return new Promise<string>(() => {});
+  } }] });
+  const failed = assert.rejects(run.result);
+  await reading.promise;
+  const error = new Error('fixture shutdown failed');
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
+    const sent = kill(pid, signal);
+    if (pid === -child.pid! && signal === 'SIGKILL') throw error;
+    return sent;
+  });
+  await assert.rejects(run.stop(), cause => cause === error);
+  await Promise.all([failed, closed]);
+  await run.erase();
+  assert.equal(emitDriverFailure(refs, timing.snapshot()), 'claude_cleanup');
+  assert.equal(warn.mock.calls[0]!.arguments[0].reason, 'failed');
 });

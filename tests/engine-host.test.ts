@@ -445,7 +445,7 @@ test('a malformed command kind cannot supply a log label', async () => {
 });
 
 test('only known driver failures refine a stopped reply and the report still accounts once', async () => {
-  for (const failure of ['claude_result', 'private', 'engine_plan_limit', undefined]) {
+  for (const failure of ['claude_result', 'private', 'engine_cli_exit', 'engine_plan_limit', undefined]) {
     const { host } = stand(call => ({
       ok: true, spent: 1, report: report(1), failure,
       reply: { job: 'request' in call && call.request.job, progress: { kind: 'stopped' } },

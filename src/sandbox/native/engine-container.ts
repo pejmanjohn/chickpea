@@ -240,20 +240,20 @@ class CompanionTiming extends EngineTiming {
   }
 
   observeDaemon(data: number[], hook: Telemetry | undefined) {
-    const exit = emitProcessExit(this.refs, data, this.daemon);
+    emitProcessExit(this.refs, data, this.daemon);
     const failure = hook && emitDriverFailure(this.refs, data, this.daemon, hook);
     if (failure) {
       this.failure = failure;
       // Destruction may be deferred past eviction or retried by an alarm.
       emitDaemonTiming(this.refs, data);
       this.reported = true;
-    } else this.failure ??= exit;
+    }
     this.daemon = data;
   }
 
   unavailable(engine: string) {
     const hook = telemetry(engine);
-    if (!hook || this.reported || this.failure) return;
+    if (!hook || this.reported) return;
     this.reported = true;
     try {
       hook.unavailable(this.refs);
@@ -573,7 +573,7 @@ export class EngineState {
 
   // monitor() also settles after exit. Calling it on a live container would
   // pin the object in memory. Never wait on telemetry before revocation.
-  private gone(epoch: string, refs: TimingRefs) {
+  private gone(epoch: string, refs: TimingRefs, level: 'info' | 'warn' = 'warn') {
     const { container, defer } = this.deps;
     if (container.running) return false;
     if (this.lostEpoch === epoch) return true;
@@ -591,7 +591,7 @@ export class EngineState {
           if (typeof code === 'number' && Number.isSafeInteger(code) && code > 0) exitClass = code === 1 ? 'one' : 'other';
         }
       }
-      engineLog('warn', { event: 'chickpea.native_engine.container_exit', ...refs, exitClass });
+      engineLog(level, { event: 'chickpea.native_engine.container_exit', ...refs, exitClass });
     };
     try {
       if (defer) defer(report);
@@ -869,7 +869,7 @@ export class EngineState {
     } catch { /* No proof, no adoption. */ }
     finally {
       if (!container.running) this.gone(slot.epoch, this.instance?.epoch === slot.epoch ? this.instance.timing.refs :
-        { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch });
+        { turnRef: opaqueTurnRef(slot.epoch)!, launchRef: slot.epoch }, 'info');
     }
   }
 
@@ -1777,7 +1777,8 @@ export class EngineState {
     if (slot.phase === 'absent') return;
     if (!container.running && (slot.phase === 'active' || slot.phase === 'parked')) {
       this.gone(slot.epoch, this.instance?.epoch === slot.epoch ? this.instance.timing.refs :
-        new CompanionTiming(slot.phase === 'active' ? slot.grant.turn : slot.turn, randomUUID()).refs);
+        new CompanionTiming(slot.phase === 'active' ? slot.grant.turn : slot.turn, randomUUID()).refs,
+        slot.phase === 'parked' ? 'info' : 'warn');
     }
     if (slot.phase === 'retired' || slot.phase === 'cold') {
       if (now() >= slot.collectAt) await this.serial(async () => {

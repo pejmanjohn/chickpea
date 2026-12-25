@@ -492,8 +492,8 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
 
   let stage: ExitStage = 'before_output';
   child.once('exit', (code, signal) => {
-    timing?.processExit(code, signal, stage);
     timing?.start('cli', 'exit')();
+    timing?.processExit(code, signal, stage);
   });
   child.stdout.once('data', () => {
     stage = 'before_request';

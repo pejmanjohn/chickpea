@@ -5,7 +5,7 @@ import { chmodSync, chownSync, closeSync, fchownSync, mkdirSync, openSync, rmSyn
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
-import { prewarm, query, type Options, type Query, type SDKUserMessage, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
+import { prewarm, query, type Options, type Query, type SDKUserMessage, type SDKResultMessage, type SDKAssistantMessageError, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
 import { isBlankReply } from './engine-ending.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
@@ -88,6 +88,24 @@ function interruptedTool(output: string) {
   } catch {
     return false;
   }
+}
+
+// Only a failed terminal result can attest to a provider error. Never
+// classify the result text, a retry or an earlier assistant message.
+function resultFailure(result: SDKResultMessage, error?: SDKAssistantMessageError): ClaudeFailure {
+  if (result.is_error !== true) return 'claude_result';
+  if (result.terminal_reason === 'prompt_too_long') return 'claude_context';
+  if (result.terminal_reason === 'five_hour_line_reached') return 'claude_limit';
+  const status = result.subtype === 'success' ? result.api_error_status : undefined;
+  if (status === 401) return 'claude_auth';
+  if (status === 429) return 'claude_limit';
+  if (result.terminal_reason === 'api_error' || result.terminal_reason === 'model_error') {
+    if (error === 'model_not_found') return 'claude_model';
+    if (error === 'authentication_failed') return 'claude_auth';
+    if (error === 'rate_limit') return 'claude_limit';
+    return 'claude_api';
+  }
+  return typeof status === 'number' && status >= 400 && status < 600 ? 'claude_api' : 'claude_result';
 }
 
 function processFor(launch: DriverLaunch) {
@@ -217,9 +235,9 @@ function processFor(launch: DriverLaunch) {
         let expectedExit = false;
         cli.once('exit', (code, signal) => {
           exitedAt = timing.now();
-          timing.processExit(code, signal, stage);
           expectedExit = code === 0 || !!stopping && (signal === 'SIGTERM' && cli.killed || signal === 'SIGKILL' && groupKilled);
           exited.resolve();
+          timing.processExit(code, signal, stage);
         });
         cli.once('close', code => {
           running = false;
@@ -560,6 +578,7 @@ function processFor(launch: DriverLaunch) {
     let hasContent = false;
     let stopReason: string | null = null;
     let previousBlank = false;
+    let assistantError: SDKAssistantMessageError | undefined;
     for (;;) {
       const { value: message, done } = await query.next();
       if (done || stopping) throw new Error('Claude Code stopped.');
@@ -576,9 +595,11 @@ function processFor(launch: DriverLaunch) {
           followUp = undefined;
         }
       }
+      if (message.type === 'assistant' && message.parent_tool_use_id === null) assistantError = message.error;
+      if (message.type === 'user') assistantError = undefined;
       if (message.type === 'result') {
         if (message.subtype !== 'success' || message.is_error !== false || typeof message.result !== 'string') {
-          throw fault('claude_result', 'error_result', 'Claude Code turn failed.');
+          throw fault(resultFailure(message, assistantError), 'error_result', 'Claude Code turn failed.');
         }
         if (message.result) first();
         return message.result;
@@ -587,6 +608,7 @@ function processFor(launch: DriverLaunch) {
         removeHistory();
         const event = message.event;
         if (event.type === 'message_start') {
+          assistantError = undefined;
           hasContent = false;
           stopReason = null;
         } else if (event.type === 'content_block_start') {

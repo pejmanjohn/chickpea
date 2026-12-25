@@ -237,6 +237,14 @@ async function respond() {
     answer('private-exit-canary');
     return answer('private-exit-canary');
   }
+  if (mode.startsWith('api-')) {
+    const error = mode.slice(4);
+    print({ type: 'assistant', parent_tool_use_id: null, error, message: { content: [] }, session_id: session });
+    print({ type: 'result', subtype: 'success', is_error: true, result: 'private-exit-canary', session_id: session,
+      terminal_reason: error === 'invalid_request' ? 'prompt_too_long' : 'api_error',
+      api_error_status: { authentication_failed: 401, rate_limit: 429, server_error: 503 }[error] });
+    process.exit(0);
+  }
   if (mode === 'is-error') {
     print({ type: 'result', subtype: 'success', is_error: true, result: 'API Error: 401 private-exit-canary', session_id: session });
     process.exit(0);
