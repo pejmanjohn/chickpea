@@ -48,7 +48,7 @@ import { modelAccessInterceptor } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { type EngineStart } from '../src/config/engine-authority.ts';
-import { agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics } from '../src/slack/agent-failure-diagnostics.ts';
+import { agentFailureDiagnosticsInterceptor, modelStepFacts } from '../src/slack/agent-failure-diagnostics.ts';
 import { prepareAtHandoff, releaseStoredAdmission } from '../src/slack/engine-admission.ts';
 import { abortSlackThreadAgent, promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
 import { sqlStorage } from './helpers/agent-object-sql.ts';
@@ -572,14 +572,14 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         if (record.event === 'model_step') outcomes.push(record.outcome);
       } });
       const instruments: Array<[FlueExecutionInterceptor, Parameters<typeof instrument>[0]['observe']?]> = [
-        [agentFailureDiagnosticsInterceptor, observeAgentResultDiagnostics],
+        [agentFailureDiagnosticsInterceptor],
         [responseMetadataInterceptor, observeResponseMetadata],
         [memoryToolPolicyInterceptor, observeMemoryToolPolicy],
         [presentationToolPolicyInterceptor, observePresentationToolPolicy],
         [slackToolBoundaryFoldInterceptor, observeSlackAnswerStep],
         [passThrough, noteAgentAuthoringActivation],
         [workModelInvocationInterceptor], [modelAccessInterceptor, observeModelAccess], [engineInterceptor],
-        [(op, _ctx, next) => steps.intercept(op, next), event => steps.observe(event)],
+        [(op, _ctx, next) => steps.intercept(op, next), event => steps.observe(event, undefined, modelStepFacts)],
       ];
       const disposers = instruments.map(([interceptor, observe = () => {}]) => instrument({ interceptor, observe, dispose() {} }));
       let mixed: 'old-reader' | 'old-writer' | undefined;
@@ -1053,7 +1053,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         async function abortDuringModel(engine: boolean, stop: boolean) {
           const errors: string[] = [];
           const saved = console.error;
-          console.error = (line, facts) => { errors.push(facts?.stage ?? line); };
+          console.error = (line, facts) => { errors.push(line?.event ?? facts?.stage ?? line); };
           const start = outcomes.length;
           const finish = Promise.withResolvers<void>();
           const seen = standIn.seen;
@@ -1081,8 +1081,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
             });
             assert.deepEqual({ errors, outcome: outcomes.slice(start), status: result.turnRow.status },
               stop ? { errors: [], outcome: ['aborted'], status: 'interrupted' } : {
-                errors: ['[chickpea] agent model turn failed:', '[chickpea] agent execution failed:',
-                  '[chickpea] agent execution failed:', 'settlement_failed', '[chickpea] agent run failed:'],
+                errors: ['agent.execution_failed', 'agent.execution_failed', 'run.failed'],
                 outcome: ['error'], status: 'failed',
               });
           } finally {
@@ -1326,8 +1325,12 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           const tool = codex ? 'tool' : 'answer';
           await t.test(engine + ' names a subscription limit in Slack and answers again after reset', async () => {
             const ask = () => say({ user: MEMBER, text: 'Hello!', mode: codex ? 'answer' : 'plain-text' });
+            const errors = t.mock.method(console, 'error');
             seen.limit = true;
-            const limited = await ask().finally(() => { seen.limit = false; });
+            const limited = await ask().finally(() => { seen.limit = false; errors.mock.restore(); });
+            const endings = errors.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'run.failed');
+            assert.deepEqual(endings.map(line => [line.kind, line.engine, line.stage, line.cause, line.notice]),
+              [['slack_thread', codex ? 'chatgpt_subscription' : 'claude_subscription', 'model', 'engine_plan_limit', 'posted']]);
             const provider = codex ? 'ChatGPT' : 'Claude';
             assert.deepEqual(limited.finals, [[PUBLIC_CHANNEL, limited.root,
               `This workspace's ${provider} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`]]);
@@ -1991,8 +1994,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         const errors = t.mock.method(console, 'error');
         const missing = await say({ user: OWNER, text: 'Check the parcel.' });
         errors.mock.restore();
-        assert.deepEqual(errors.mock.calls.find(call => call.arguments[0] === '[chickpea] node turn relay failed:')?.arguments,
-          ['[chickpea] node turn relay failed:', { kind: 'RuntimeModelReadinessError' }]);
+        const failures = errors.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'run.failed');
+        assert.deepEqual(failures.map(line => [line.stage, line.cause, line.notice, line.errorKind]),
+          [['prepare', 'model_connection_missing', 'unknown', 'RuntimeModelReadinessError']]);
         assert.deepEqual([missing.link, missing.launches, resolutions, pi.requests], [[], [], 0, []]);
 
         const saved = await rotateInstallationModelCredential('anthropic', { kind: 'save', apiKey: 'offline-saved' },

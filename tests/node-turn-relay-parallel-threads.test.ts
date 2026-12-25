@@ -144,6 +144,24 @@ async function settled(promise: Promise<unknown>): Promise<boolean> {
   return done;
 }
 
+test('a Node turn discarded after a transport failure has uncertain notice delivery', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const rows = [pendingTurn('canary', '1.1')];
+  const state = {
+    listPendingTurns: async () => rows.slice(), freezeRuntimePlan: noop, prepareFlueDispatch: noop,
+    reconcileFlueExistingInstance: noop, recordFlueReceipt: noop, recordFlueSettlement: noop,
+    matchFlueObservation: noop, markTurnRecoveryRequired: noop, recordTurnAttempt: noop,
+    recordInteractionIntent: noop, recordSlackInteractionProgress: noop, markTurnDelivered: noop,
+    discardTurn: async () => { rows.length = 0; }, setActiveWork: noop, release: noop,
+  } as unknown as SlackStateStore;
+  await wakeNodeTurnRelay(undefined, {
+    state, work: {} as WorkStore, executeTurn: async () => { throw new Error('canary'); },
+  });
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.notice, r.stage, r.swallowedAt]), [['unknown', 'prepare', 'turn_prepare']]);
+  assert.doesNotMatch(JSON.stringify(lines), /canary/);
+});
+
 // Runs before the test below, which shuts the relay down for good.
 test('a stop reaches the turn a busy thread loop runs, and its wake waits on no loop', async () => {
   const relay = relayHarness();

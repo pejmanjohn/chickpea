@@ -5,8 +5,8 @@ import { ModelResolutionError } from '../config/errors.ts';
 import { ModelRouteUnavailableError, RuntimeModelReadinessError } from '../config/installation-model-access.ts';
 import { knownSlackCode, type RunFailure, type RunStage } from '../observability/run-failure.ts';
 import { opaqueRunRef } from '../observability/runtime-latency.ts';
-import { monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
-import { closedProviderFacts, settlementFailureFacts } from '../observability/error-facts.ts';
+import { type AgentPromptFailureKind, monthlyHoursFromMessage, SubscriptionPlanLimit, SUBSCRIPTION_BUSY_MARKER, WebAccessUnavailable } from '../slack/agent-failure.ts';
+import { closedProviderFacts, knownTurnSlackCode, settlementFailureFacts } from '../observability/error-facts.ts';
 import type { RoutineRun } from './types.ts';
 
 const installationMarker = new InstallationNotAdmittedError().message;
@@ -33,8 +33,17 @@ export function modelProblem(error: unknown) {
 }
 
 /** Capture the facts before reducing the error to its public class. */
-export function runFailure(error: unknown, stage: RunStage, source?: FrozenRuntimeModelRoute['source']): RunFailure {
-  const fallback = { cause: 'unknown', stage, swallowedAt: stage === 'model' ? 'flue_internal_error'
+export function runFailure(
+  error: unknown,
+  stage: RunStage,
+  source?: FrozenRuntimeModelRoute['source'],
+  turn?: {
+    kind?: AgentPromptFailureKind | 'sandbox' | 'sandbox-session-cap';
+    saved?: boolean;
+    relay?: 'AgentReplyReadInterrupted' | 'AgentObservationYield' | 'StateStoreUnavailable' | 'AgentRunAborted' | 'reconciliation';
+  },
+): RunFailure {
+  const fallback = { cause: 'unknown', stage, swallowedAt: turn?.saved ? 'saved_settlement' : stage === 'model' ? 'flue_internal_error'
     : stage === 'prepare' ? 'routine_prepare' : 'routine_execution' } as const;
   try {
     let engine: ReturnType<typeof marker>;
@@ -62,6 +71,31 @@ export function runFailure(error: unknown, stage: RunStage, source?: FrozenRunti
       ...(typeof kind === 'string' ? { errorKind: kind } : {}),
       ...(typeof reset === 'string' ? { platformReset: reset } : {}),
     };
+    if (turn) {
+      // These reads never reach a provider, even when the transport uses the same error words.
+      const errorKind = turn.relay;
+      if (errorKind === 'AgentReplyReadInterrupted') return { ...evidence, errorKind, stage: 'dispatch', cause: 'submission_interrupted' };
+      if (errorKind === 'AgentObservationYield') return { ...evidence, errorKind, stage: 'dispatch', cause: 'submission_timeout' };
+      if (errorKind === 'StateStoreUnavailable' || facts.some(f => f.kind === 'StateStoreDisconnectedError')) {
+        return { ...evidence, errorKind: errorKind === 'StateStoreUnavailable' ? errorKind : 'StateStoreDisconnectedError', stage: 'storage', cause: 'submission_interrupted' };
+      }
+      if (errorKind === 'reconciliation') return { ...evidence, stage: 'dispatch', cause: 'uncertain_write' };
+      if (errorKind === 'AgentRunAborted') return { ...evidence, stage: 'model', cause: 'cancelled' };
+      if (turn.kind === 'credits-exhausted' || turn.kind === 'daily-limit') {
+        return { ...evidence, cause: 'out_of_usage', stage: 'admission' };
+      }
+      if (turn.kind === 'invalid-output') return { ...evidence, cause: 'result_invalid', stage: 'result' };
+      if (turn.kind === 'openai-subscription-reconnect') return { ...evidence, cause: 'credential_unavailable' };
+      if (turn.kind === 'openai-subscription-quota') return { ...evidence, cause: 'engine_plan_limit' };
+      if (turn.kind === 'openai-subscription-policy') return { ...evidence, cause: 'access_denied' };
+      const slack = facts.find(f => f.slackErrorCode || f.slackDeliveryFailureCode || f.presentationFailureKind ||
+        f.kind === 'SlackTransportError' || f.kind === 'PersistedSlackDeliveryError');
+      if (slack || stage === 'delivery') {
+        const code = slack?.slackErrorCode;
+        return { ...evidence, stage: 'delivery', cause: 'delivery_failed',
+          ...(knownTurnSlackCode(code) ? { slackErrorCode: code } : {}) };
+      }
+    }
     if (stage === 'delivery') {
       const code = (error as { slackErrorCode?: string } | undefined)?.slackErrorCode;
       return { ...evidence, cause: 'delivery_failed', ...(knownSlackCode(code) ? { slackErrorCode: code } : {}) };

@@ -54,6 +54,15 @@ test('extractRuntime keeps latency events, fiber diagnostics and failure signals
   assert.deepEqual(runtime.outcomes, { ok: 1, exception: 1 });
 });
 
+test('the matrix reads turn failure records and old captures, excluding routine failures', () => {
+  const runtime = extractRuntime([{ logs: [
+    { message: [{ component: 'runtime', event: 'run.failed', kind: 'slack_thread', notice: 'posted' }] },
+    { message: [{ component: 'runtime', event: 'run.failed', kind: 'scheduled' }] },
+    { message: ['[chickpea] agent run failed:'] },
+  ] }]);
+  assert.deepEqual(runtime.signals.map(s => s.kind), ['agentRunFailed', 'agentRunFailed']);
+});
+
 test('percentiles are nearest-rank', () => {
   const eight = [5800, 7700, 7600, 14000, 8200, 9400, 9100, 6400];
   assert.equal(percentile(eight, 95), 14000);

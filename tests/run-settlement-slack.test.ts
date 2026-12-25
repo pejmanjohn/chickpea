@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import type { AgentInstanceHandle, ConversationStreamChunk } from '@flue/runtime';
+import { AgentRunError, type AgentInstanceHandle, type ConversationStreamChunk } from '@flue/runtime';
 import type { WebClient } from '@slack/web-api';
 
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
@@ -403,7 +403,7 @@ test('on the workspace\'s own key a provider failure is the customer\'s: nothing
  * The real dispatch over an Agent whose reply calls these tools and then
  * answers with 1,500 question marks, which Core rejects as unusable.
  */
-function unusableReplyAfter(name: string, toolNames: readonly string[]): Partial<RunTurnOptions> {
+function unusableReplyAfter(name: string, toolNames: readonly string[], failure?: string): Partial<RunTurnOptions> {
   const submissionId = `sub_${name}`;
   let instanceId = '';
   const flueDispatch: SlackFlueDispatchState = {
@@ -428,6 +428,9 @@ function unusableReplyAfter(name: string, toolNames: readonly string[]): Partial
       toolNames.forEach((toolName, call) => emit({
         type: 'tool-input', messageId: 'response', toolCallId: `call_${call}`, toolName, input: {},
       }));
+      if (failure) throw new AgentRunError({
+        outcome: 'failed', submissionId, cause: { type: 'operation_failed', message: failure },
+      });
       return { text: '?'.repeat(1_500), data: {}, submissionId };
     },
     abort: async () => {},
@@ -440,6 +443,68 @@ function unusableReplyAfter(name: string, toolNames: readonly string[]): Partial
     },
   };
 }
+
+test('posting a connection request and waiting for OAuth does not end the turn as failed', async t => {
+  await turnState(t);
+  const errors = t.mock.method(console, 'error');
+  const text = 'Connect your account to continue. https://example.test/connect';
+  const calls = await settledTurn(t, undefined, 'waiting', { kind: 'answer' }, {
+    extra: { agentPrompt: async () => ({ ...ANSWER, text }) },
+  });
+  assert.ok(visibleTexts(calls).some(value => value.includes('Connect your account')));
+  assert.ok(errors.mock.calls.every(call => call.arguments[0]?.event !== 'run.failed'));
+});
+
+test('a failed dispatch keeps its cause through settlement and posts one ending with observed work', async t => {
+  await turnState(t);
+  const logs: unknown[][] = [];
+  for (const level of ['info', 'warn', 'log', 'error'] as const) {
+    t.mock.method(console, level, (...args: unknown[]) => { logs.push(args); });
+  }
+  for (const [failure, stage, cause] of [
+    ['503 {"type":"server_error","message":"canary"}', 'model', 'provider_http'],
+    [undefined, 'result', 'result_invalid'],
+  ] as const) {
+    logs.length = 0;
+    await settledTurn(t, undefined, 'canary', { kind: 'answer' }, {
+      extra: { ...unusableReplyAfter('canary', ['read_slack_channel'], failure),
+        turnLatency: { lane: 'node', executor: 'node' }, runAttempt: 2 },
+    });
+    const lines = logs.flat().filter(line => (line as { event?: string })?.event === 'run.failed');
+    assert.equal(lines.length, 1);
+    assert.deepEqual(lines[0], { ...(lines[0] as object), stage, cause, kind: 'direct_message',
+      notice: 'posted', attempt: 2, modelSteps: 1, toolCalls: 1,
+      ...(failure && { providerHttpStatus: 503, providerErrorType: 'server_error' }) });
+    assert.doesNotMatch(JSON.stringify(logs), /canary/);
+  }
+});
+
+test('a posted failure keeps its cause when delivery bookkeeping throws', async t => {
+  await turnState(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await assert.rejects(settledTurn(t, undefined, 'delivery_throw', { kind: 'answer' }, {
+    extra: { ...unusableReplyAfter('delivery_throw', [], '503 canary'), onDelivered: () => { throw new Error('tombstone'); } },
+  }), /tombstone/);
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.stage, r.cause, r.notice]), [['model', 'provider_http', 'posted']]);
+});
+
+test('only a saved generic failure lost its evidence at settlement', async t => {
+  await turnState(t);
+  const errors = t.mock.method(console, 'error', () => {});
+  await settledTurn(t, undefined, 'saved', failureEnding('agent'));
+  await settledTurn(t, undefined, 'live', { kind: 'throws', error: new Error('canary') });
+  await settledTurn(t, undefined, 'abort', {
+    kind: 'failure', recorded: 'agent', outcome: 'aborted', thrown: new AgentRunAborted(),
+  });
+  await settledTurn(t, undefined, 'recovered', failureEnding('agent'), {
+    extra: { beforeDelivery: async () => 'The work is ready.' },
+  });
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.cause, r.swallowedAt]), [
+    ['unknown', 'saved_settlement'], ['unknown', 'flue_internal_error'], ['cancelled', undefined],
+  ]);
+});
 
 const UNUSABLE = agentFailureText(new AgentPromptFailure('invalid-output'));
 
@@ -487,9 +552,11 @@ const STOP_FACTS = { stopperUserId: 'USTOPPER', unread: 0, pullRequests: [], win
 test('a requester\'s stop credits nothing back and shows no cost', async (t) => {
   await turnState(t);
   const port = fundingPort();
+  const logged = t.mock.method(console, 'error');
   const calls = await settledTurn(t, HOSTED_ENV, 'stopped', {
     kind: 'failure', recorded: 'agent', outcome: 'aborted', thrown: new AgentRunAborted(),
   }, { platformFunded: true, extra: { stopEnding: { finish: async () => STOP_FACTS } } });
+  assert.doesNotMatch(JSON.stringify(logged.mock.calls), /run\.failed/);
   assert.ok(visibleTexts(calls).some((text) => text.startsWith('Stopped by <@USTOPPER>.')), JSON.stringify(calls));
   assert.deepEqual(port.creditBacks, []);
   assert.equal(JSON.stringify(calls).includes(CREDITED_BACK), false);
@@ -500,7 +567,9 @@ test('a suspended installation\'s failed turn credits nothing back and posts not
   await turnState(t);
   configureInstallationAdmission(async () => 'refused');
   const port = fundingPort();
+  const logged = t.mock.method(console, 'error');
   const calls = await settledTurn(t, HOSTED_ENV, 'suspended', failureEnding('provider'), { platformFunded: true });
+  assert.deepEqual(logged.mock.calls.map(c => (c.arguments[0] as { notice: string }).notice), ['not_posted']);
   assert.equal(calls.prompted, true, 'the run was dispatched before the refusal ended it');
   assert.deepEqual([...calls], []);
   assert.deepEqual(port.creditBacks, []);
@@ -510,10 +579,12 @@ test('an operator\'s cancellation of a suspended installation\'s turn credits no
   await turnState(t);
   configureInstallationAdmission(async () => 'refused');
   const port = fundingPort();
+  const logged = t.mock.method(console, 'error');
   // cancel_pending's abort: Flue settles the turn aborted, with no person's stop to end it.
   const calls = await settledTurn(t, HOSTED_ENV, 'operator_cancelled', {
     kind: 'failure', recorded: 'agent', outcome: 'aborted', thrown: new AgentRunAborted(),
   }, { platformFunded: true });
+  assert.deepEqual(logged.mock.calls.map(c => (c.arguments[0] as { notice: string }).notice), ['not_posted']);
   assert.equal(calls.prompted, true, 'the run was dispatched before the cancellation aborted it');
   assert.deepEqual([...calls], []);
   assert.deepEqual(port.creditBacks, []);
@@ -633,7 +704,8 @@ test('a Slack turn keeps the provider cause out of the reply and the message out
   const { inspect } = await import('node:util');
   const lines = inspect(logs, { depth: null, maxStringLength: null, maxArrayLength: null });
   assert.ok(!lines.includes(canary));
-  assert.match(lines, /agent run failed:/);
-  assert.match(lines, /provider_failed/);
-  assert.match(lines, /providerHttpStatus: 429/);
+  const failures = logs.flat().filter((line): line is Record<string, unknown> =>
+    !!line && typeof line === 'object' && 'event' in line && line.event === 'run.failed');
+  assert.deepEqual(failures.map(line => [line.stage, line.cause, line.providerHttpStatus, line.notice]),
+    [['model', 'provider_http', 429, 'posted']]);
 });

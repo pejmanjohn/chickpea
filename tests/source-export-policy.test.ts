@@ -332,6 +332,7 @@ test('hygiene rejects raw errors, messages, stacks and old sanitizer results in 
     'console.info({ handler: onError.name });',
     'console.warn(posted.message.ts);',
     'console.error("failed", errorFacts(err));',
+    'console.warn({ causes: attemptFailureFacts(err) });',
     'console.info({ outcome: "error", error: errorKind(error) });',
   ].join('\n'));
   const report = inspectSource({ root, workingTree: true });

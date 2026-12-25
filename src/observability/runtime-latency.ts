@@ -121,6 +121,7 @@ const STRING_FIELDS: Readonly<Record<string, RegExp>> = {
   providerErrorType: TOKEN,
   providerErrorCode: TOKEN,
   errorCode: TOKEN,
+  errorKind: TOKEN,
   sharedPrefix: /^(?:none|[a-z]+\/[a-z_]{1,63})$/,
   systemPromptHash: SHORT_HASH,
   toolsHash: SHORT_HASH,
@@ -659,7 +660,7 @@ export class TurnLatencyTracker {
    * answer, without changing anything Slack showed. `reason`: why a thrown
    * attempt ended without a final, a fixed token.
    */
-  emit(outcome: 'returned' | 'threw' | 'stopped', answerRelease?: AnswerReleaseShadowRecord, reason?: string): void {
+  emit(outcome: 'returned' | 'threw' | 'stopped', answerRelease?: AnswerReleaseShadowRecord, reason?: string, errorKind?: string): void {
     if (this.emitted) return;
     this.emitted = true;
     const { admittedAt, receivedAt } = this.context;
@@ -686,6 +687,7 @@ export class TurnLatencyTracker {
       modelToken: model,
       outcome,
       reason,
+      errorKind,
       firstWrite: this.firstWrite?.surface ?? 'none',
       final: this.final?.kind ?? 'none',
       admissionToStartMs: since(this.startedAt),
@@ -1347,11 +1349,12 @@ export class ModelStepMarks {
 
   /**
    * `turnJobIdOf`: the Slack turn the request belongs to, read only when a request or a compaction ends.
-   * `routineFacts`: given for a routine's request, what its step line says of a failed or blank response.
+   * `stepFacts`: given for a Slack or routine request, what its step line says of a failed or blank response.
    */
   observe(
     event: FlueObservation, turnJobIdOf: () => string | undefined = () => undefined,
-    routineFacts?: (event: Extract<FlueObservation, { type: 'turn' }>) => Record<string, unknown>,
+    stepFacts?: (event: Extract<FlueObservation, { type: 'turn' }>) => Record<string, unknown>,
+    routine = false,
   ): void {
     try {
       if (event.type === 'compaction_start') {
@@ -1385,7 +1388,7 @@ export class ModelStepMarks {
         const startedAt = this.now();
         let size: ModelRequestSize | undefined;
         try {
-          size = modelRequestSize(event.request.input, routineFacts !== undefined);
+          size = modelRequestSize(event.request.input, routine);
         } catch {
           // A request that cannot be measured is still timed.
         }
@@ -1413,7 +1416,7 @@ export class ModelStepMarks {
       const { request } = event;
       const write = (stopped: boolean) => emitRuntimeLatency('model_step', {
         flueSubmissionRef: event.submissionId ? opaqueId('fluesubmission', event.submissionId) : undefined,
-        ...(!stopped && routineFacts ? routineFacts(event) : {}),
+        ...(!stopped && stepFacts ? stepFacts(event) : {}),
         turnRef: opaqueTurnRef(readTurnJobId(turnJobIdOf)),
         modelToken: modelToken(request && `${request.providerId}/${request.requestedModel}`),
         purpose: event.purpose,
@@ -1436,7 +1439,7 @@ export class ModelStepMarks {
         clearedToolUses: open?.cleared?.toolUses,
         clearedInputTokens: open?.cleared?.inputTokens,
       }, this.sink);
-      if (event.isError && !routineFacts) classifyPromptFailure(write);
+      if (!routine && (event.isError || finishReason === 'error' || finishReason === 'aborted')) classifyPromptFailure(write);
       else write(false);
     } catch {
       // Observability is best effort and never changes the model request.
