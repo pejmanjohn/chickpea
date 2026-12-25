@@ -172,6 +172,7 @@ test('Codex keeps 260 KB of CJK or code and leaves headroom after dense results'
     assert.equal(fitted.items.length, 2);
     assert.match(JSON.stringify(fitted), /In transit/);
   }
-  assert.deepEqual(logs.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'chickpea.native_engine.history_trimmed'),
-    [{ event: 'chickpea.native_engine.history_trimmed', omitted: 1, retainedItems: 2 }]);
+  assert.deepEqual(logs.mock.calls.map(call => call.arguments[0]).filter(line => line?.event === 'chickpea.native_engine.history_trimmed')
+    .map(({ turnRef, ...line }) => [typeof turnRef, line]),
+    [['string', { event: 'chickpea.native_engine.history_trimmed', omitted: 1, retainedItems: 2 }]]);
 });

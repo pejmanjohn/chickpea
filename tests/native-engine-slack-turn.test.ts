@@ -1754,7 +1754,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           assert.deepEqual(endings.map(line => [line.engine, line.stage, line.cause, line.notice]),
             [['chatgpt_subscription', 'model', 'context_too_long', 'posted']]);
           assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root,
-            'This request turned up more than the selected model can read at once. Ask for a smaller part of it. If I was changing something, check it before you ask again.']]);
+            'This request turned up more than the selected model can read at once. Ask for a smaller part of it, or start a new conversation. If I was changing something, check it before you ask again.']]);
           assert.deepEqual(turn.reads, [MCP_TOOLS.read]);
           assert.equal(turn.launches.length, 1);
           assert.equal(turn.reports.length, 1);

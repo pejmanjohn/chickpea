@@ -95,6 +95,9 @@ export const responsesPolicy: OutboundPolicy = {
         .find(type => type === parsed.errorType) ?? 'other' };
     return { fields, renew, exhausted };
   },
+  // The pinned CLI ends the turn as too long only on this code with HTTP 400.
+  refusalBody: (status, { errorCode }) => status === 400 && errorCode === 'context_length_exceeded'
+    ? '{"type":"error","error":{"type":"api_error","message":"The model request failed.","code":"context_length_exceeded"}}' : undefined,
   responseHeaders: () => new Headers({ 'content-type': 'text/event-stream' }),
   pipeOptions: request => ({ signal: request.signal }),
   scan(report, onByte, onText, tools) {

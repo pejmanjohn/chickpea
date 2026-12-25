@@ -412,7 +412,8 @@ export class SlackHarnessTurn {
       if (room < 0 || tokens < 0) {
         this.logSummary(updating ? 'update' : 'history', 'fixed_over');
       } else if (fitted && fitted.omitted > withdrawn && this.submission.hostedChat) {
-        engineLog('info', { event: 'chickpea.native_engine.history_trimmed', omitted: fitted.omitted - withdrawn, retainedItems: fitted.items.length });
+        engineLog('info', { ...submissionFields(this.submission.submissionId), event: 'chickpea.native_engine.history_trimmed',
+          turnRef: opaqueTurnRef(this.submission.turnJobId), omitted: fitted.omitted - withdrawn, retainedItems: fitted.items.length });
       } else if (fitted && fitted.omitted > withdrawn && this.summaries?.complete) {
         this.logSummary(this.summaries.kind, 'still_over');
       } else if (fitted && fitted.omitted > withdrawn && !this.summaries) {

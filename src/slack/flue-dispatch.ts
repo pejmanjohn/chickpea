@@ -251,7 +251,7 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
   }
   if (error.diagnostic?.cause === 'context_too_long') {
     return error.toolCallCount
-      ? 'This request turned up more than the selected model can read at once. Ask for a smaller part of it. If I was changing something, check it before you ask again.'
+      ? 'This request turned up more than the selected model can read at once. Ask for a smaller part of it, or start a new conversation. If I was changing something, check it before you ask again.'
       : 'This conversation is too long for the selected model. Start a new conversation, or ask for less at once.';
   }
   if (error.kind === 'provider') return PROVIDER_FAILURE_TEXT;

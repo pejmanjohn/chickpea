@@ -215,13 +215,8 @@ async function answer(
     timing.rejected = !!rejected;
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = policy.retryAfter?.(upstream.headers);
-    // The pin recognizes this fixed code on HTTP 400. Keep upstream
-    // identifiers, parameters and prose out of the CLI as for any refusal.
-    const body = engine === 'codex' && status === 400 && fields.errorCode === 'context_length_exceeded'
-      ? '{"type":"error","error":{"type":"api_error","message":"The model request failed.","code":"context_length_exceeded"}}'
-      : UPSTREAM_ERROR_BODY;
     return {
-      response: json(passable, body, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
+      response: json(passable, policy.refusalBody?.(status, fields) ?? UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
       decision: 'upstream_refused', ...sent, ...fields,
     };
   }
