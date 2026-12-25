@@ -53,12 +53,12 @@ function response() {
       }
       return steps;
     },
-    tool(toolName: string) {
+    tool(toolName: string, output: unknown = 'synthetic result') {
       now += 10;
       calls += 1;
       const toolCallId = `call_${calls}`;
       emit({ type: 'tool-input', messageId: MESSAGE, toolCallId, toolName, input: {} });
-      emit({ type: 'tool-output', toolCallId, output: 'synthetic result' });
+      emit({ type: 'tool-output', toolCallId, output });
       return steps;
     },
     data(name: string, data: unknown) {
@@ -204,6 +204,22 @@ test('each blocking condition blocks before a release and retires after one', ()
     const after = response().step().text(prose(900));
     apply(after);
     assert.deepEqual([after.record().outcome, after.record().late], ['retired', late], `${block} retires`);
+  }
+
+  const work = (...calls: Array<[tool: string, output?: unknown]>) => {
+    const run = response();
+    for (const call of calls) run.step().tool(...call).complete();
+    return run.step().text(prose(900)).complete().record();
+  };
+  const clean = { checked: true, files: [], needsCorrection: [], retained: [], discarded: [] };
+  assert.equal(work(['bash'], ['complete_file_delivery', clean]).outcome, 'released', 'the files were confirmed');
+  for (const calls of [
+    [['bash']], [['write'], ['complete_file_delivery', { ...clean, checked: false }]],
+    [['bash'], ['complete_file_delivery', { ...clean, files: [{ attached: true }], retained: ['a.csv'] }]],
+    [['edit'], ['complete_file_delivery', clean], ['bash']],
+  ] as Array<Array<[string, unknown?]>>) {
+    const record = work(...calls);
+    assert.deepEqual([record.outcome, record.block], ['blocked', 'file_delivery'], JSON.stringify(calls));
   }
 
   const notBlocking = response().step()
