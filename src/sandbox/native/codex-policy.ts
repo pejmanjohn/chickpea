@@ -1,3 +1,4 @@
+import { submissionRefFields } from '../../observability/engine-log.ts';
 import { openTransport } from '../../config/engine-transport-outbound.ts';
 import type { ClaimSource } from './engine-source-contract.ts';
 import { containerRef, validRefs } from './engine-timing.ts';
@@ -62,7 +63,7 @@ export const responsesPolicy: OutboundPolicy = {
     if (!placeholder || !validPlaceholder('codex', placeholder)) return;
     return { placeholder, local: request.method === 'GET', async validate(arrival, timing) {
       const { binding } = arrival;
-      if (!binding && request.method !== 'GET') return denied('denied_grant');
+      if (!binding && request.method !== 'GET') return denied('denied_grant', 'responses_binding');
       const decision = await timing.measure('provider', 'body_read', () => decideCodexEgress(request, {
         placeholder, model: arrival.seq && binding ? binding.model : '', effort: binding?.effort ?? '', tools: binding?.digest ?? [],
       }), result => result.kind === 'deny');
@@ -105,9 +106,9 @@ export const responsesPolicy: OutboundPolicy = {
     }, onByte, onText, tools);
   },
   traceCheck: true,
-  failure(reason, path, container, refs) {
+  failure(reason, path, container, refs, flueSubmissionRef) {
     console.warn({
-      event: 'chickpea.codex.failure', errorCode: 'codex_egress', reason, path,
+      event: 'chickpea.codex.failure', errorCode: 'codex_egress', reason, path, ...submissionRefFields(flueSubmissionRef ?? refs?.flueSubmissionRef),
       ...(refs && validRefs(refs) ? { turnRef: refs.turnRef, launchRef: refs.launchRef } : { containerRef: containerRef(container) }),
     });
   },

@@ -321,7 +321,10 @@ for (const engine of ['claude-code', 'codex'] as const) {
       const timer = setTimeout(() => retry.reject(new Error('Missing continuation request.')), 5000);
       try { await retry.promise; } finally { clearTimeout(timer); }
       assert.equal(f.grant()!.permittedSeq, 1);
-      if (isCodex) assert.equal(tool.callId, 'call_missing');
+      if (isCodex) {
+        assert.equal(tool.callId, 'call_missing');
+        assert.equal(link.rejectedTool, 0);
+      } else assert.equal(link.rejectedTool, -1000);
       assert.deepEqual(tool.args, {});
       if (mode === 'stop') {
         await link.exchange({ job: link.job, command: { kind: 'stop' } });

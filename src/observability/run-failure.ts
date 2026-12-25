@@ -1,3 +1,4 @@
+import { closedEnding, engineStepCauses, type EngineEnding } from './engine-failure.ts';
 import type { OccurrenceRefusal } from '../routines/engine-report.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { RoutineAdmissionAttempt, RoutineFailureClass, RoutineRun } from '../routines/types.ts';
@@ -13,6 +14,7 @@ export type RunStage = typeof stages[number];
 
 const refusals = ['capacity', 'plan_limit', 'route_changed', 'renewal_failed', 'member_inactive', 'agent_changed'] as const;
 const causes = [
+  ...engineStepCauses,
   'provider_http', 'provider_stream_cut', 'provider_timeout', 'context_too_long',
   'provider_connection_failed', 'provider_stream_error', 'engine_step_failed', 'engine_stopped',
   'subscription_busy', 'web_access_unavailable', 'monthly_hours', 'model_route_unavailable',
@@ -32,6 +34,7 @@ export type RunFailure = ({ cause: KnownRunFailureCause; swallowedAt?: never } |
   stage: RunStage;
   detail?: ReturnType<typeof closedProviderFacts>;
   engineRefusal?: OccurrenceRefusal;
+  ending?: EngineEnding;
   errorKind?: string;
   platformReset?: string;
   slackErrorCode?: string;
@@ -127,7 +130,7 @@ export function emitRunFailed(
       component: 'runtime', event: 'run.failed', kind, engine, runRef: opaqueRunRef(run.canonicalRunId ?? run.id),
       outcome: run.status, failureClass,
       ...(skipReason ? { skipReason } : {}),
-      cause, stage, ...(engineRefusal ? { engineRefusal } : {}), ...closedProviderFacts(original?.detail ?? {}),
+      cause, stage, ...closedEnding(original?.ending), ...(engineRefusal ? { engineRefusal } : {}), ...closedProviderFacts(original?.detail ?? {}),
       ...(knownErrorKind(original?.errorKind) ? { errorKind: original.errorKind } : {}),
       ...(knownPlatformReset(original?.platformReset) ? { platformReset: original.platformReset } : {}),
       ...(knownSlackCode(original?.slackErrorCode) ? { slackErrorCode: original.slackErrorCode } : {}),

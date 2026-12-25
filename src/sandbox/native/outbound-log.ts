@@ -1,8 +1,9 @@
+import { submissionRefFields } from '../../observability/engine-log.ts';
 import * as v from 'valibot';
 import { codexErrorFields } from './codex-refusal.ts';
 import { claudePaths, claudeRefusals, limitClasses, PLAN_REFUSALS } from './claude-outbound.ts';
 import { codexPaths, codexRefusals } from './codex-outbound.ts';
-import { loggedMethods, refusalTypes, type Outcome } from './engine-policy.ts';
+import { grantRefusals, loggedMethods, refusalTypes, type Outcome } from './engine-policy.ts';
 import { companion } from './engine-policies.ts';
 import { outcomes, providerPhases, validRefs, type TimingRefs } from './engine-timing.ts';
 
@@ -17,7 +18,7 @@ const number = v.fallback(v.optional(v.pipe(v.number(), v.finite(), v.minValue(0
 const limits = v.object(Object.fromEntries(Object.entries(limitClasses).map(([k, values]) => [k, v.optional(label(values))])));
 const request = v.object({
   decision: label(Object.keys(decisions)),
-  reason: v.optional(label([...claudeRefusals, ...codexRefusals])),
+  reason: v.optional(label([...claudeRefusals, ...codexRefusals, ...grantRefusals])),
   method: label(loggedMethods),
   path: label([...claudePaths, ...codexPaths]),
   ms: number, status: number, seq: number, modelCount: number,
@@ -33,28 +34,29 @@ const trace = v.object({
   })), v.maxLength(64)),
 });
 
-export function recordOutbound(engine: string, container: string, value: unknown, refs?: TimingRefs) {
+export function recordOutbound(engine: string, container: string, value: unknown, refs?: TimingRefs, flueSubmissionRef?: string) {
   try {
     if (!value || typeof value !== 'object' || !Object.hasOwn(companion, engine)) return;
+    const submission = submissionRefFields(flueSubmissionRef ?? refs?.flueSubmissionRef);
     const data = value as Record<string, unknown>;
     if ('spans' in data) {
       if (refs && validRefs(refs)) console.info({ event: 'chickpea.native_engine.trace', process: 'outbound',
-        turnRef: refs.turnRef, launchRef: refs.launchRef, ...v.parse(trace, data) });
+        turnRef: refs.turnRef, launchRef: refs.launchRef, ...submission, ...v.parse(trace, data) });
       return;
     }
     const line = v.parse(request, data);
-    if (data.rejected === true) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected' }));
+    if (data.rejected === true) console.warn(JSON.stringify({ component: 'engine_egress', event: 'engine_token_rejected', ...submission }));
     if (line.decision === 'denied_request' || line.decision === 'denied_grant' || line.decision === 'failed') {
-      companion[engine as keyof typeof companion].policy.failure?.(line.reason ?? line.decision, line.path, container, refs);
+      companion[engine as keyof typeof companion].policy.failure?.(line.reason ?? line.decision, line.path, container, refs, flueSubmissionRef);
     }
-    console.log(JSON.stringify({ component: 'engine_egress', event: 'request', ...line,
+    console.log(JSON.stringify({ component: 'engine_egress', event: 'request', ...submission, ...line,
       ...codexErrorFields({ code: data.errorCode, param: data.errorParam }) }));
   } catch { /* A malformed record or unavailable console cannot fail a grant. */ }
 }
 
 // Workers RPC streams carry bytes. A request record at headers and an optional
 // trace after the last byte may be split or coalesced in transit.
-export function outboundSink(engine: string, container: string, refs?: TimingRefs) {
+export function outboundSink(engine: string, container: string, refs?: TimingRefs, flueSubmissionRef?: string) {
   let remaining = 16_384;
   let pending = '';
   let records = 0;
@@ -65,7 +67,7 @@ export function outboundSink(engine: string, container: string, refs?: TimingRef
       pending = lines.pop()!;
       for (const line of lines) {
         if (++records > 2) return;
-        try { recordOutbound(engine, container, JSON.parse(line), refs); }
+        try { recordOutbound(engine, container, JSON.parse(line), refs, flueSubmissionRef); }
         catch { /* Drop invalid input. */ }
       }
     },

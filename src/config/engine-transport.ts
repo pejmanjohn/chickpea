@@ -73,8 +73,8 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
   let stage: HostedReason = 'scope';
   const unavailable = request.kind === 'occurrence' ? 'turn_ended' : 'route_changed';
   function deny(reason: HostedReason, decision: Exclude<EngineAuthorityDecision, 'allowed'> | 'renewal_failed' = 'route_changed') {
-    if (request.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', reason, request.occurrenceId, env);
-    if (request.kind === 'slack_turn' && request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env);
+    if (request.kind === 'occurrence') hostedOccurrenceRefusal('owner_permit', reason, request.occurrenceId, env, request.submissionId);
+    if (request.kind === 'slack_turn' && request.hosted?.phase === 'permit') hostedRefusal('owner_permit', reason, request.turnJobId, env, request.submissionId);
     return decision;
   }
   try { return await issue(); }
@@ -153,7 +153,7 @@ export async function hostedSource(stores: TagStateStores, env: PlatformEnv,
         const current = decide(true);
         return typeof current !== 'string' && current.dispatchStartedAt === first.dispatchStartedAt;
       });
-      await renew(store, selected, options, live, { by, turnJobId: request.kind === 'occurrence' ? request.occurrenceId : request.turnJobId });
+      await renew(store, selected, options, live, { by, submissionId: request.submissionId, turnJobId: request.kind === 'occurrence' ? request.occurrenceId : request.turnJobId });
       const current = readWorkspaceConnection(store, provider);
       if (!sameConnectionGeneration(current, selected)) return deny(request.kind === 'occurrence' ? 'connection_generation' : 'access_expiry');
       if (Date.now() >= by) return deny('timeout', unavailable);

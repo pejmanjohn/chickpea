@@ -250,6 +250,7 @@ test('Codex egress logs only fixed endpoint labels, with no data from unknown re
     assert.equal(result.status, local ? 404 : 520);
     assert.deepEqual(JSON.parse(String(logs.mock.calls.at(-1)!.arguments[0])), {
       component: 'engine_egress', event: 'request', path: label, method, status: result.status, ms: 0,
+      ...(label === 'responses' && { reason: 'grant_check' }),
       ...(local ? { decision: 'local', seq: 0 } : { decision: label === 'other' ? 'denied_request' : 'denied_grant' }),
     });
   }

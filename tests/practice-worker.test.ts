@@ -62,7 +62,7 @@ test('the worker holds each model or read for a matching receipt across coordina
   await send(delivered, next);
   assert.deepEqual(await send(poll, next), { kind: 'answer', text: 'Tuesday' });
   assert.deepEqual(events, ['launch', 'request', 'received']);
-  assert.throws(() => readProgress(job, { job: next, progress: first }), /Foreign/);
+  assert.throws(() => readProgress(job, { job: next, progress: first }), { reason: 'engine_reply_foreign' });
   await assert.rejects(worker.receive({ job: next, command: { ...start, runtimePlan: {} } }));
   for (const key of ['fundingId', 'instanceId', 'harness', 'model', 'hostId', 'submissionId']) {
     await assert.rejects(send(poll, { ...next, [key]: randomUUID() }), /Foreign/);

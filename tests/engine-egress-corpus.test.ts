@@ -3,6 +3,7 @@ import { workspaceSource, transport, accessToken, scopeOf } from './fixtures/wor
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { companion } from '../src/sandbox/native/engine-policies.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
 import type { EngineEgressCall } from '../src/sandbox/native/engine-contract.ts';
 import { catalogDigest, decideCodexEgress } from '../src/sandbox/native/codex-outbound.ts';
@@ -54,7 +55,7 @@ interface Case {
   extra?: Record<string, string>;
   raw?: string;
   patch?: object;
-  gate?: 'parked' | 'spent' | 'payer' | 'list' | 'credential';
+  gate?: 'parked' | 'spent' | 'payer' | 'list' | 'credential' | 'authority' | 'binding' | 'epoch';
   sent?: keyof typeof requests;
   status?: number;
   upstream?: string;
@@ -66,8 +67,8 @@ interface Case {
 const common: Case[] = [
   { name: 'wrong host', url: 'https://invalid.example/v1/messages', path: '/v1/messages', decision: 'denied_request' },
   { name: 'wrong placeholder', extra: { authorization: 'Bearer invalid' }, decision: 'denied_request' },
-  { name: 'missing permit', gate: 'parked', decision: 'denied_grant' },
-  { name: 'spend refused', gate: 'spent', decision: 'denied_grant' },
+  { name: 'missing permit', gate: 'parked', decision: 'denied_grant', reason: 'grant_check' },
+  { name: 'spend refused', gate: 'spent', decision: 'denied_grant', reason: 'grant_spend' },
 ];
 const claude: Case[] = [
   ...common,
@@ -99,6 +100,9 @@ const claude: Case[] = [
   })),
 ];
 const codex: Case[] = [
+  { name: 'missing seal', gate: 'authority', decision: 'denied_grant', reason: 'grant_authority' },
+  { name: 'missing response binding', gate: 'binding', decision: 'denied_grant', reason: 'responses_binding' },
+  { name: 'missing list epoch', gate: 'epoch', get: list, path: 'models', decision: 'denied_grant', reason: 'models_reservation' },
   ...common,
   { name: 'ambient header', extra: { cookie: 'private' }, decision: 'denied_request', reason: 'headers' },
   { name: 'account', extra: { 'chatgpt-account-id': 'other' }, decision: 'denied_request', reason: 'placeholder' },
@@ -115,7 +119,7 @@ const codex: Case[] = [
   { name: 'reserved catalog', get: list, path: 'models', gate: 'list', decision: 'local' },
   { name: 'catalog', get: list, path: 'models', decision: 'models', sent: 'models',
     upstream: '{"models":[{"slug":"gpt-5.5"}]}', log: { modelCount: 1 } },
-  { name: 'payer mismatch', gate: 'payer', decision: 'denied_grant', reports: [empty] },
+  { name: 'payer mismatch', gate: 'payer', decision: 'denied_grant', reason: 'grant_source', reports: [empty] },
   { name: 'missing credential', gate: 'credential', decision: 'failed', reports: [empty] },
   { name: 'stream', decision: 'forwarded', sent: 'responses', reports: [{ ...final, ending: { stop: 'end_turn', blocks: [] } }],
     upstream: sse({ type: 'response.completed', response: { id: 'answer', status: 'completed',
@@ -140,7 +144,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
     // NativeEngine to process a single byte of its log stream.
     const records: unknown[] = [];
     const sink = new WritableStream<Uint8Array>({ write(chunk) { records.push(JSON.parse(new TextDecoder().decode(chunk))); } });
-    const timing = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: crypto.randomUUID() };
+    const flueSubmissionRef = 'fluesubmission_' + 'b'.repeat(40);
+    const timing = { flueSubmissionRef, turnRef: 'turn_' + 'a'.repeat(24), launchRef: crypto.randomUUID() };
     const logs: object[] = [];
     const sent: object[] = [];
     const calls: EngineEgressCall[] = [];
@@ -182,8 +187,8 @@ for (const engine of ['claude-code', 'codex'] as const) {
           calls.push(call);
           if (c.gate === 'spent' && call.op === 'spend' || c.gate === 'list' && call.op === 'models') return { allow: false };
           return { allow: true, seq, timing, ...(call.op === 'check' && { sink }), occurrenceReport: 1, ...scopeOf(source),
-            ...(call.op === 'models' ? { source, listEpoch: crypto.randomUUID() } : {}),
-            ...(call.op === 'spend' && c.gate !== 'payer' ? { source } : {}), ...responses ? {
+            ...(call.op === 'models' ? { source, listEpoch: c.gate === 'epoch' ? undefined : crypto.randomUUID() } : {}),
+            ...(call.op === 'spend' && c.gate !== 'payer' ? { source } : {}), ...c.gate === 'authority' ? { seal: undefined } : {}, ...responses && c.gate !== 'binding' ? {
             binding: { model, effort: binding.effort, digest: catalogDigest(binding.tools) },
           } : {} };
         },
@@ -207,9 +212,39 @@ for (const engine of ['claude-code', 'codex'] as const) {
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(consoleCalls, [], 'the intercepted request must be silent');
     for (const record of records) recordOutbound(engine, 'a'.repeat(64), record, timing);
-    assert.deepEqual(logs, [{ component: 'engine_egress', event: 'request', decision: c.decision, method,
+    assert.deepEqual(logs, [{ flueSubmissionRef, component: 'engine_egress', event: 'request', decision: c.decision, method,
       path: c.path ?? (responses ? 'responses' : '/v1/messages'), status, ms: 0,
       ...c.reason ? { reason: c.reason } : {}, ...status !== 520 ? { seq } : {},
       ...c.log }]);
   });
 }
+
+// These two guards defend against a policy returning an incomplete decision.
+// A normal Codex models request without a binding is answered locally.
+for (const reason of ['models_binding', 'rejection_proof'] as const) test('incomplete policy ' + reason, async () => {
+  const { hostedSource } = await import('./fixtures/hosted-claude.ts');
+  const source = await hostedSource('a', 'a', 'openai');
+  const local = reason === 'models_binding';
+  const records: unknown[] = [];
+  const send = engineOutbound({ now: () => 0, fetch }, { ...companion, codex: { ...companion.codex, policy: {
+    ...companion.codex.policy,
+    identify: () => ({ placeholder, local, async validate() {
+      if (local) return { async read() { throw new Error('unexpected read'); } };
+      return { model, async send() { return new Response(null, { status: 401 }); } };
+    } }),
+    async refusal() { return { fields: {}, rejected: true, exhausted: false }; },
+  } } });
+  const response = await send(new Request(endpoint), {
+    ...transport, CHICKPEA_TENANCY: 'installation', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+    CHICKPEA_NATIVE_ENGINES: '[{"engine":"codex"}]',
+    ENGINE: { idFromString: String, get: () => ({
+      async engineEgress(call: EngineEgressCall) {
+        return { allow: true, installationId: 'a', ...scopeOf(source), seq: 1, ...(call.op === 'spend' && { source }) };
+      },
+      async recordDenied(_engine: string, record: unknown) { records.push(record); },
+    }) },
+  }, { containerId: 'a'.repeat(64), engine: 'codex', installationId: 'a' });
+  assert.equal(response.status, 520);
+  assert.equal(records.length, 1);
+  assert.equal(Reflect.get(records[0] as object, 'reason'), reason);
+});

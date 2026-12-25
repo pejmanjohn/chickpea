@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/opaque-id.ts';
 import { hostedClaude } from './fixtures/hosted-claude.ts';
 import { claudeSource } from './fixtures/workspace-source.ts';
 import { sourceGeneration } from '../src/sandbox/native/engine-source-contract.ts';
@@ -133,6 +134,10 @@ function fixture(t: TestContext) {
     return host;
   }
   return { ...f, job, calls, sandbox, env, instanceId, ref, traces, decisions, marks, prepare, claim, phase, gone };
+}
+
+async function requested(f: Fixture) {
+  return { ...decision('requested'), flueSubmissionRef: opaqueId('fluesubmission', (await f.ref()).flueSubmissionId) };
 }
 
 function decision(outcome: string) {
@@ -402,7 +407,7 @@ test('an unconfirmed hand-off discards speculation and the alarm re-admits after
   assert.equal(await h.restart().dispatchToRunners(h.stores, true), 1);
   await Promise.all(h.tasks);
   assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
-  assert.deepEqual(f.decisions, [decision('requested'), decision('handoff')]);
+  assert.deepEqual(f.decisions, [await requested(f), decision('handoff')]);
   await f.claim();
   assert.equal(f.grant()?.launches, 2);
 });
@@ -667,7 +672,7 @@ test('a gateway job survives eviction before assignment and duplicate deliveries
   assert.equal(await h.restart().dispatchToRunners(h.stores, true), 0);
   await Promise.all(h.tasks);
   assert.deepEqual(f.calls.map(call => call.op), ['prepare']);
-  assert.deepEqual(f.decisions, [decision('requested')]);
+  assert.deepEqual(f.decisions, [await requested(f)]);
 });
 
 test('an alarm hand-off behind a runner-owned job stays cold', async t => {
@@ -694,7 +699,7 @@ for (const direct of [false, true]) {
       assert.equal(await h.probe.dispatchToRunners(h.stores, true), 1);
     }
     await Promise.all(h.tasks);
-    assert.deepEqual(f.decisions, [decision('requested')]);
+    assert.deepEqual(f.decisions, [await requested(f)]);
     for (let retry = 0; retry < 2; retry++) {
       h.turnJobs.markRecoveryRequired(turnJobId, 'slack_installation_unavailable');
       assert.equal(h.turnJobs.retrySlackInstallationRecovery(f.job.turn.workspaceId), 1);
@@ -710,7 +715,7 @@ for (const direct of [false, true]) {
       assert.equal(stores.turnJobs.runnerView(turnJobId).job?.recoveryReason, undefined);
       await Promise.all(h.tasks);
     }
-    assert.deepEqual(f.decisions, ['requested', 'handoff', 'handoff'].map(decision));
+    assert.deepEqual(f.decisions, [await requested(f), decision('handoff'), decision('handoff')]);
     assert.equal(f.calls.filter(call => call.op === 'prepare').length, 1);
   });
 }

@@ -1,3 +1,4 @@
+import { submissionFields } from '../observability/engine-log.ts';
 import { engineSandboxId, occurrenceId, occurrenceRef } from '../sandbox/native/engine-config.ts';
 import { installationScopeOf } from './installation-scope.ts';
 import type { PlatformEnv } from './state-backend.ts';
@@ -41,15 +42,15 @@ function reference(env: PlatformEnv | undefined, turnJobId: string | undefined) 
   return opaqueTurnRef(turnJobId) ?? null;
 }
 
-export function hostedOccurrenceRefusal(site: HostedSite, reason: HostedReason, id: string, env: PlatformEnv) {
+export function hostedOccurrenceRefusal(site: HostedSite, reason: HostedReason, id: string, env: PlatformEnv, submissionId?: string) {
   let ref: string | undefined;
   try { ref = occurrenceRef(occurrenceId(id)); } catch { /* Invalid input has no reference. */ }
-  return hostedRefusal(site, reason, ref, env);
+  return hostedRefusal(site, reason, ref, env, submissionId);
 }
 
-export function hostedRefusal(site: HostedSite, reason: HostedReason, turnJobId: string | undefined, env: PlatformEnv | undefined) {
+export function hostedRefusal(site: HostedSite, reason: HostedReason, turnJobId: string | undefined, env: PlatformEnv | undefined, submissionId?: string) {
   try {
-    console.warn({ event: 'chickpea.native_engine.hosted_refusal', site, reason, turnRef: reference(env, turnJobId) });
+    console.warn({ ...submissionFields(submissionId), event: 'chickpea.native_engine.hosted_refusal', site, reason, turnRef: reference(env, turnJobId) });
   } catch { /* A diagnostic must not replace the refusal. */ }
   return false;
 }

@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import * as v from 'valibot';
 import { opaqueTurnRef } from '../../observability/runtime-latency.ts';
+import { engineLog, submissionFields } from '../../observability/engine-log.ts';
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { isSandboxDisconnect } from '../reconnect.ts';
 import { enginePlaceholder } from './daemon-protocol.ts';
@@ -68,6 +69,10 @@ export class SpareRouter {
   private recoveredRelay = false;
   private readonly cancel = new AbortController();
   constructor(private readonly io: Routing, private readonly deps: EngineDeps, private readonly state: EngineState) {}
+
+  get submissionId() {
+    return this.route && 'prepare' in this.route ? this.route.prepare.turn.flueSubmissionId : undefined;
+  }
 
   private serial<T>(run: () => Promise<T>) {
     const result = this.tail.then(run);
@@ -153,7 +158,7 @@ export class SpareRouter {
     await this.save(next, bound ? Math.max(until, bound.expiresAt) : prepare.readyBy);
     finish(bound ? 'ok' : 'refused');
     timing.start('boot', bound ? 'spare_hit' : 'spare_miss')();
-    timing.flush('companion', { turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: randomUUID() });
+    timing.flush('companion', { ...submissionFields(turn.flueSubmissionId), turnRef: opaqueTurnRef(turn.turnJobId)!, launchRef: randomUUID() });
     return next;
   }
 
@@ -279,7 +284,7 @@ export class SpareRouter {
       if (result.ok && (action.media !== true || (engineSpec(slot.engine)?.pictures === 'extended' && action.codexMedia !== true))) delete result.media;
       if (result.ok && result.pageBoot && (action.pdfPage !== true || !result.media)) {
         delete result.pageBoot;
-        pageWithheld('relay');
+        pageWithheld('relay', this.state.timingRefs);
       }
       if (result.ok && (!result.media || !action.maxImageBytes || action.maxImageBytes < MAX_ENGINE_IMAGE_BYTES)) {
         delete result.maxImageBytes;
@@ -393,20 +398,20 @@ export class SpareRouter {
     });
     await this.io.storage.sync();
     this.route = next;
-    this.parkedMetric(route, parked, turn.turnJobId);
+    this.parkedMetric(route, parked, turn.turnJobId, turn.flueSubmissionId);
     if (parked) this.state.attachBlank(epoch, turn);
     return true;
   }
 
-  private parkedMetric(route: Blank, adopted: boolean, turnJobId = String(route.ticket.id)) {
+  private parkedMetric(route: Blank, adopted: boolean, turnJobId = String(route.ticket.id), submissionId?: string) {
     if (route.droppingAt !== undefined) return;
     const reason = !route.proof ? 'fill_failed' : this.deps.now() >= route.boot.readyBy ? 'expired' :
       this.failedProof ? (this.verified ? 'proof_lost' : 'evicted') : 'owner_drop';
     const timing = new EngineTiming();
     if (adopted && this.ageMs !== undefined) timing.start('boot', 'spare_age')('ok', undefined, timing.now(), { ageMs: this.ageMs });
     else if (!adopted) timing.start('boot', 'spare_drop')('refused', undefined, timing.now(), { reason });
-    timing.flush('companion', { turnRef: opaqueTurnRef(turnJobId)!, launchRef: route.ticket.id });
-    console.info({ event: 'chickpea.native_engine.spare_park', engine: route.ticket.engine,
+    timing.flush('companion', { ...submissionFields(submissionId), turnRef: opaqueTurnRef(turnJobId)!, launchRef: route.ticket.id });
+    engineLog('info', { ...submissionFields(submissionId), event: 'chickpea.native_engine.spare_park', engine: route.ticket.engine,
       reason: adopted ? 'adopted' : reason,
       parkedMs: route.parkedAt === undefined ? null : Math.max(0, this.deps.now() - route.parkedAt) });
   }

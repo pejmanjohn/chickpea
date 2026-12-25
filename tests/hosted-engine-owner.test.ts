@@ -1,3 +1,4 @@
+import { opaqueId } from '../src/work/admission.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -614,7 +615,7 @@ for (const loss of ['member', 'agent', 'selection', 'key', 'disconnect', 'organi
     const event = 'chickpea.native_engine.hosted_refusal';
     const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
     assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
-      [[{ event, site: 'owner_permit', reason, turnRef: opaqueTurnRef(job.id) }]]);
+      [[{ event, site: 'owner_permit', flueSubmissionRef: opaqueId('fluesubmission', request.submissionId), reason, turnRef: opaqueTurnRef(job.id) }]]);
     assert.equal(state.now, 0);
     state.now = 15_000;
     assert.throws(() => checkWindow({ CHICKPEA_ENGINE_UNTIL: String(start + 60_000) } as OutboundEnv,
@@ -1567,7 +1568,7 @@ test('a replacement fails at the turn and revocation after result authorization 
     const harness = steps.mock.calls[0]!.this as InstanceType<typeof SlackHarnessTurn>;
     const submission = harness['submission'];
     for (const reason of ['summary', 'memory', 'tools', 'result', undefined] as const) {
-      assert.throws(() => submission.open(undefined, reason), /engine launch was refused/);
+      assert.throws(() => submission.open(undefined, reason), { reason: 'engine_launch_refused' });
     }
     const authorize = submission.authorize;
     submission.authorize = async phase => {
@@ -1875,7 +1876,7 @@ test('a hosted refusal matches its link log and leaves the Slack failure and Own
     assert.ok(link?.arguments[0].turnRef);
     const event = 'chickpea.native_engine.hosted_refusal';
     assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
-      [[{ event, site: 'model', reason: 'unfunded', turnRef: link.arguments[0].turnRef }]]);
+      [[{ event, site: 'model', reason: 'unfunded', flueSubmissionRef: link.arguments[0].flueSubmissionRef, turnRef: link.arguments[0].turnRef }]]);
     state.customer = true;
     assert.deepEqual(await status(), before);
   }));
@@ -2139,7 +2140,7 @@ for (const transition of ['reconnect', 'replace', 'reselect'] as const) test(
     const reason = transition === 'reselect' ? 'selection_revision' : 'connection_generation';
     const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
     assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
-      [[{ event, site: 'owner_permit', reason, turnRef: opaqueTurnRef(previous.job.id) }]]);
+      [[{ event, site: 'owner_permit', flueSubmissionRef: opaqueId('fluesubmission', previous.request.submissionId), reason, turnRef: opaqueTurnRef(previous.job.id) }]]);
     warnings.mock.restore();
     previous = await run(step);
   }
@@ -2167,7 +2168,7 @@ for (const failure of ['transport_key', 'access_open', 'transport_seal'] as cons
     const event = 'chickpea.native_engine.hosted_refusal';
     const { opaqueTurnRef } = await import('../src/observability/runtime-latency.ts');
     assert.deepEqual(warnings.mock.calls.filter(call => call.arguments[0]?.event === event).map(call => call.arguments),
-      [[{ event, site: 'owner_permit', reason: failure, turnRef: opaqueTurnRef('object') }]]);
+      [[{ event, site: 'owner_permit', flueSubmissionRef: opaqueId('fluesubmission', f.request.submissionId), reason: failure, turnRef: opaqueTurnRef('object') }]]);
   }));
 }
 
@@ -2307,7 +2308,7 @@ for (const provider of ['Claude', 'ChatGPT'] as const) for (const source of ['ap
     assert.deepEqual(r.commands, ['claim']);
     const event = 'chickpea.native_engine.link_refused';
     assert.deepEqual(warnings.mock.calls.filter(c => c.arguments[0]?.event === event)
-      .map(c => c.arguments), [[{ event, command: 'start', reason: 'monthly_hours', hours: 150 }]]);
+      .map(c => c.arguments), [[{ event, command: 'start', flueSubmissionRef: opaqueId('fluesubmission', f.request.submissionId), reason: 'monthly_hours', hours: 150 }]]);
   }));
 }
 

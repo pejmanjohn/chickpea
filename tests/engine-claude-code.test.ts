@@ -79,7 +79,7 @@ function coordinator(launch: ClaudeCodeLaunch) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   }
-  return { send, until, async start() {
+  return { worker, send, until, async start() {
     await send({ kind: 'start', turn: { instructions, message, reads } });
     return until('model');
   } };
@@ -143,7 +143,7 @@ test('a turn asks for a permit before user input and before each tool result, an
 for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
   test('Claude SDK batch with a rejected call - ' + mode, async () => {
     using fake = fakeLaunch('reject-' + mode);
-    const { start, send, until } = coordinator(fake.launch);
+    const { start, send, until, worker } = coordinator(fake.launch);
     try {
       await start();
       await send({ kind: 'permit', seq: 1 });
@@ -154,6 +154,7 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
       };
       if (mode !== 'mixed') {
         assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_first' });
+        assert.equal(worker.rejectedTool, -2);
         if (mode === 'stop') {
           assert.deepEqual(await send({ kind: 'stop' }), { kind: 'stopped' });
           assert.deepEqual(await send({ kind: 'poll' }), { kind: 'stopped' });
@@ -162,6 +163,7 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
         await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
         if (mode === 'two') {
           assert.deepEqual(await until('read'), { kind: 'read', seq, name: 'cp_rejected_tool', args: {}, callId: 'call_second' });
+          assert.equal(worker.rejectedTool, 0);
           await send({ kind: 'result', seq: seq++, error: true, output: 'Unavailable' });
         }
         await permit();
@@ -182,12 +184,13 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
 for (const reason of ['repeat', 'terminal']) {
   test('Claude SDK stops after a blank with no usable follow-up - ' + reason, async () => {
     using fake = fakeLaunch('ending-' + reason);
-    const { start, send, until } = coordinator(fake.launch);
+    const { start, send, until, worker } = coordinator(fake.launch);
     try {
       await start();
       await send({ kind: 'permit', seq: 1 });
       const call = await until('read');
       assert.ok(call.kind === 'read' && call.name === 'cp_rejected_tool' && call.seq === 2);
+      assert.equal(worker.rejectedTool, -1000, 'blank retry has its own code');
       await send({ kind: 'result', seq: 2, error: true, output: 'Unavailable' });
       assert.deepEqual(await until('model'), { kind: 'model', seq: 3 });
       await send({ kind: 'permit', seq: 3 });
