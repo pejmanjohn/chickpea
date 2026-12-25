@@ -145,7 +145,7 @@ test('a pre-dispatch failure never triggers an unscoped engine lookup', async ()
   const { report, calls } = await diagnose(() => result([failed({ engine: 'none', stage: 'prepare',
     cause: 'model_connection_missing', flueSubmissionRefs: [secret], notice: 'unknown' })]));
   assert.equal(calls.length, 1);
-  assert.match(report.summary, /preparation.*provider key.*notice delivery is unknown/);
+  assert.match(report.summary, /preparation because nobody had connected.*notice delivery is unknown/);
   assert.match(report.next, /configured connection/);
 });
 
