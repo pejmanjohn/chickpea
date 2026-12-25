@@ -448,7 +448,7 @@ export interface SlackStateStore extends SlackClaimStore, SlackThreadRegistry {
   hasPendingSlackInteractionCleanup?(): Promise<boolean>;
   /** Returns the follow-ups that ended with the turn (SlackStateLogic.endTurn). */
   markTurnDelivered?(id: string): Promise<TurnEndedRow[]>;
-  markTurnError?(id: string): Promise<void>;
+  markTurnError?(id: string, deferred?: 'welcome'): Promise<void>;
   markTurnRecoveryRequired?(id: string, reason: string): Promise<void>;
   listTurnRecoveryRequired?(limit?: number): Promise<SlackTurnRecoveryItem[]>;
   retrySlackInstallationRecovery?(workspaceId: string): Promise<number>;

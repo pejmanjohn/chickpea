@@ -1,3 +1,4 @@
+import { TurnFailureRecord } from './turn-failure-record.ts';
 import { NamedError } from '../core-error.ts';
 import { engineEnv } from '../config/installation-admission.ts';
 import { legacySettlement } from './legacy-turn-store.ts';
@@ -373,6 +374,33 @@ const TURN_JOB_SELECT_COLUMNS = `id, evt_key, msg_key, turn_json, assignment_jso
   dispatch_receipt_json, flue_settlement_json, dispatch_started_at,
   submission_id, observation_json, recovery_reason, enqueued_at, received_at, executor,
   stop_json, fold_json`;
+
+// SQLite buffers RETURNING rows. Leave message bodies, plans and replies in the store.
+const ENDING_COLUMNS = `id, run_id, attempts, enqueued_at, submission_id,
+  CASE WHEN json_valid(stop_json) THEN json_extract(stop_json, '$.role') END AS stop_role,
+  CASE WHEN json_valid(turn_json) THEN json_object(
+    'channelId', json_extract(turn_json, '$.channelId'), 'source', json_extract(turn_json, '$.source'),
+    'channelType', json_extract(turn_json, '$.channelType'), 'setupWake', json_type(turn_json, '$.setupWake') = 'object',
+    'frontDesk', json_type(turn_json, '$.frontDesk') = 'object', 'agentAsk', json_type(turn_json, '$.agentAsk') = 'object'
+  ) END AS surface,
+  CASE WHEN json_valid(runtime_plan_json) THEN json_object(
+    'model', json_extract(runtime_plan_json, '$.model'),
+    'runtimeModelRoute', json_extract(runtime_plan_json, '$.runtimeModelRoute')
+  ) END AS route`;
+
+function logStoredEnding(row: Record<string, unknown>, welcome = false) {
+  if (row.stop_role === 'stopped') return;
+  try {
+    const log = new TurnFailureRecord({
+      id: String(row.id), ...(row.run_id ? { runId: String(row.run_id) } : {}),
+      turn: row.surface ? JSON.parse(String(row.surface)) : undefined,
+      runtimePlan: row.route ? JSON.parse(String(row.route)) : undefined,
+      enqueuedAt: Number(row.enqueued_at), attempts: Number(row.attempts),
+    }, row.submission_id ? { earlySubmissionId: String(row.submission_id) } : {}, Number(row.attempts));
+    log.end(welcome ? { cause: 'delivery_failed', stage: 'delivery' }
+      : { cause: 'deadline_exceeded', stage: 'storage' }, 'unknown');
+  } catch { /* A log line cannot keep a turn from being marked. */ }
+}
 
 const PENDING_ROW = "delivered = 0 AND status != 'recovery_required'";
 /** turnRequestTs over `turn_json`: an edit row's save time, else its message's ts. */
@@ -3124,7 +3152,7 @@ export class TurnJobStoreLogic {
   }
 
   /** Tombstone a job that exhausted its attempts (terminal failure). */
-  markError(id: string): void {
+  markError(id: string, deferred?: 'welcome'): void {
     // A web turn ended here owes Slack no cleanup: its conversation is Chickpea's own.
     this.db.run(
       `UPDATE turn_jobs SET progress_json = REPLACE(progress_json, '"cleanup":"pending"', '"cleanup":"done"')
@@ -3132,7 +3160,9 @@ export class TurnJobStoreLogic {
       id,
     );
     this.recordTerminalStatus(id, 'error');
+    const welcome = deferred && this.db.get(`SELECT ${ENDING_COLUMNS} FROM turn_jobs WHERE id = ? AND ${PENDING_ROW}`, id);
     this.db.run("UPDATE turn_jobs SET delivered = 1, status = 'error' WHERE id = ?", id);
+    if (welcome) logStoredEnding(welcome, true);
     this.releaseStop(id);
   }
 
@@ -3150,17 +3180,14 @@ export class TurnJobStoreLogic {
 
   private purgeExpired(transaction: 'owned' | 'borrowed' = 'owned'): void {
     const now = this.now();
-    const backedOff = this.db.run(
+    const backedOff = this.db.all(
       `UPDATE turn_jobs
        SET status = 'recovery_required', recovery_reason = 'nonterminal_retention_backstop'
-       WHERE delivered = 0 AND enqueued_at < ? AND status != 'recovery_required'`,
+       WHERE delivered = 0 AND enqueued_at < ? AND status != 'recovery_required'
+       RETURNING ${ENDING_COLUMNS}`,
       now - TURN_JOB_RECOVERY_BACKSTOP_MS,
     );
-    if (backedOff.changes > 0) {
-      console.error(
-        `[chickpea] ${backedOff.changes} stale TurnJob(s) require operator reconciliation`,
-      );
-    }
+    for (const row of backedOff) logStoredEnding(row);
     this.db.run(
       'DELETE FROM slack_agent_bindings WHERE updated_at < ?',
       now - SLACK_AGENT_BINDING_TTL_MS,

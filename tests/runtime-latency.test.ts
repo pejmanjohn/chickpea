@@ -1628,6 +1628,7 @@ test('runTurn emits one content-free turn_latency record per relay attempt', asy
   }));
   assert.equal(logged.length, 1);
   assert.equal(logged[0]?.outcome, 'threw');
+  assert.equal(logged[0]?.errorKind, 'Error');
   assert.equal(logged[0]?.reason, 'other', 'a failed Slack write is none of the reattaching reasons');
   assert.equal(logged[0]?.final, 'none');
   assert.equal(logged[0]?.firstWrite, 'none');

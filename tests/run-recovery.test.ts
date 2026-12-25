@@ -20,7 +20,7 @@ import {
   type LedgerSlackTurnExecutor,
 } from '../src/slack/ledger-turn-driver.ts';
 import { MAX_SLACK_ATTACHMENTS, parseAttachmentFileIds } from '../src/slack/attachment-file-ids.ts';
-import { AgentPromptFailure } from '../src/slack/flue-dispatch.ts';
+import { AgentPromptFailure, AgentReplyReadInterrupted } from '../src/slack/flue-dispatch.ts';
 import { SlackInstallationUnavailableError } from '../src/slack/installation-execution.ts';
 import { MAX_POST_DISPATCH_ATTEMPTS, replayTextForTurnProgress, TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
@@ -33,6 +33,7 @@ import {
 } from '../src/slack/run-presentations.ts';
 import type { SlackPresentationStatePort } from '../src/slack/agent-view-presentation.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { opaqueRunRef } from '../src/observability/runtime-latency.ts';
 import { opaqueId } from '../src/work/admission.ts';
 import { ShadowWorkLifecycle } from '../src/work/lifecycle.ts';
 import { prepareSubmitRun, type SubmitRunInput } from '../src/work/submit-run.ts';
@@ -967,7 +968,19 @@ test('delivery recovery finalizes one exact known stream and its presentation', 
   }
 });
 
-test('delivery recovery settles an acknowledged V3 terminal before completing its Work run', async () => {
+function saveInvalidOutput(turns: TurnJobStoreLogic) {
+  const id = 'turn_v3-delivery-recovery';
+  turns.freezeRuntimePlan(id, compileRuntimePlanV2({
+    turn: turn(), assignment: assignment(), instructions: 'Test delivery.', memoryEpoch: 1,
+  }));
+  turns.prepareFlueDispatch(id, 'Test delivery.', { generation: id });
+  turns.recordFlueReceipt(id, { submissionId: id, acceptedAt: new Date(NOW).toISOString(), uid: 'inst_01ARZ3NDEKTSV4RRFFQ69G5FAV' });
+  turns.recordFlueSettlement(id, { outcome: 'failed', failureKind: 'invalid-output', settledAt: NOW });
+}
+
+for (const terminal of ['answer', 'failure'] as const) {
+test(`delivery recovery settles an acknowledged V3 ${terminal} before completing its Work run`, async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
@@ -1030,7 +1043,7 @@ test('delivery recovery settles an acknowledged V3 terminal before completing it
       { kind: 'mark_finalizing' } as const,
       {
         kind: 'record_terminal_delivery_intent', operationId: 'terminal_v3_delivery_recovery_1',
-        result: 'answer' as const,
+        result: terminal,
       } as const,
       {
         kind: 'record_terminal_delivery_receipt', operationId: 'terminal_v3_delivery_recovery_1',
@@ -1044,6 +1057,7 @@ test('delivery recovery settles an acknowledged V3 terminal before completing it
       outcome: 'requeue', reasonCode: 'confirmed_delivery_failure', releasedAt: ++clock,
     });
     turns.enqueue(turnJob(admission.run.id, 'v3-delivery-recovery'));
+    if (terminal === 'failure') saveInvalidOutput(turns);
     const second = work.claimNextInteractiveRun({
       ownerId: 'second_worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: ++clock,
     })!;
@@ -1091,6 +1105,8 @@ test('delivery recovery settles an acknowledged V3 terminal before completing it
       ownerId: 'third_worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: ++clock,
     })!;
     assert.deepEqual(await handler(third), { kind: 'completed' });
+    const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(lines.map(r => [r.cause, r.notice]), terminal === 'failure' ? [['result_invalid', 'posted']] : []);
     assert.deepEqual(calls, ['stream', 'session', 'activity', 'activity']);
     assert.deepEqual(publicReplies, [{ messageTs: '100.002', text: 'Persisted answer' }]);
     const settled = presentations.get(admission.run.id);
@@ -1104,6 +1120,78 @@ test('delivery recovery settles an acknowledged V3 terminal before completing it
     db.close();
   }
 });
+
+}
+
+for (const [scenario, stage, cause, notice] of [
+  ['missing payload', 'storage', 'result_invalid', 'not_posted'],
+  ['unsupported adapter', 'prepare', 'admission_failed', 'not_posted'],
+  ['missing client', 'authorization', 'credential_unavailable', 'not_posted'],
+  ['installation refusal', 'authorization', 'credential_unavailable', 'not_posted'],
+  ['missing render', 'delivery', 'delivery_failed', 'unknown'],
+  ['persisted rejection', 'delivery', 'delivery_failed', 'not_posted'],
+  ['persisted uncertain', 'delivery', 'delivery_failed', 'unknown'],
+  ['persisted receipt lost', 'delivery', 'delivery_failed', 'unknown'],
+  ['persisted file fallback unavailable', 'delivery', 'delivery_failed', 'unknown'],
+  ['missing run', 'prepare', 'unknown', 'unknown'],
+  ['unknown delivery', 'prepare', 'unknown', 'unknown'],
+  ['exhausted delivery', 'delivery', 'delivery_failed', 'not_posted'],
+  ['ambiguous execution', 'prepare', 'unknown', 'unknown'],
+  ['exhausted preparation', 'prepare', 'unknown', 'unknown'],
+  ['recovery required', 'prepare', 'unknown', 'unknown'],
+] as const) {
+  test(`ledger ending reports one classified failure for ${scenario}`, async t => {
+    const errors = t.mock.method(console, 'error', () => {});
+    const db = openStateDb(':memory:');
+    t.after(() => db.close());
+    const work = new WorkStoreLogic(db, { now: () => NOW });
+    const turns = new TurnJobStoreLogic(db, () => NOW);
+    const { run } = work.admitShadowRun(prepareSubmitRun(submission('ending')));
+    const claim = work.claimNextInteractiveRun({
+      ownerId: 'worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
+    })!;
+    if (scenario !== 'missing payload') turns.enqueue(turnJob(run.id, 'ending'));
+    const persisted = scenario.startsWith('persisted');
+    if (scenario.startsWith('exhausted') || persisted) turns.recordAttempt('turn_ending', 1);
+    if (scenario === 'missing render' || persisted) claim.phase = 'delivery';
+    if (scenario === 'unsupported adapter') claim.binding.adapterKind = 'other' as never;
+    const handler = createLedgerSlackRunHandler({
+      turns,
+      work: {
+        getRun: async () => persisted ? { ...run, renderedPayloadRef: 'content', deliveryStatus: 'failed',
+          safeFailureCode: 'slack_files_complete_failed' }
+          : scenario === 'missing run' ? undefined
+          : scenario === 'unknown delivery' ? { ...run, deliveryStatus: 'unknown' }
+          : scenario === 'exhausted delivery' ? { ...run, status: 'response_ready', deliveryStatus: 'failed' }
+          : scenario === 'recovery required' ? { ...run, status: 'recovery_required' }
+          : { ...run, status: 'preparing_input' },
+        getContent: async () => ({ body: JSON.stringify({
+          method: scenario === 'persisted file fallback unavailable' ? 'slack_files_complete' : 'slack_chat_post_message',
+          payload: { channel: 'C_canary', text: 'canary' },
+        }) }),
+        startRunDelivery: async () => {},
+        finalizeRunDelivery: async () => { if (scenario === 'persisted receipt lost') throw new Error('canary'); },
+        settleRunWithoutDelivery: async () => {},
+        latestRunExecution: async () => scenario === 'ambiguous execution' ? { modelInvocationStatus: 'invoked' } : undefined,
+      } as unknown as WorkStore,
+      ...(scenario === 'missing client' ? {} : { client: { chat: { postMessage: async () => {
+        if (scenario === 'persisted rejection') throw { code: ErrorCode.PlatformError };
+        throw new Error('canary');
+      } } } as unknown as WebClient }),
+      ...(scenario === 'installation refusal' && { resolveInstallation: async () => {
+        throw new SlackInstallationUnavailableError('T_canary', 'installation_unknown', { retryable: false });
+      } }),
+      executeTurn: async () => { if (scenario !== 'recovery required') throw new Error('canary'); },
+      now: () => NOW,
+    });
+    const result = await handler(claim);
+    assert.notEqual(result.kind, 'requeue');
+    const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(lines.map(r => [r.runRef, r.stage, r.cause, r.notice, r.swallowedAt]),
+      [[opaqueRunRef(run.id), stage, cause, notice, cause === 'unknown' ? 'turn_prepare' : undefined]]);
+    assert.doesNotMatch(JSON.stringify(lines), /canary/);
+  });
+}
 
 test('a pre-submit executor failure is safely requeued instead of quarantined', async () => {
   let clock = NOW;
@@ -1210,7 +1298,8 @@ test('a Flue reconciliation conflict quarantines the ledger Run and retains its 
   }
 });
 
-test('a delivered recovery notice still quarantines the ambiguous canonical Run', async () => {
+test('a delivered recovery notice still quarantines the ambiguous canonical Run', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
@@ -1249,6 +1338,8 @@ test('a delivered recovery notice still quarantines the ambiguous canonical Run'
       kind: 'recovery_required',
       reasonCode: 'flue_dispatch_reconciliation_required',
     });
+    const endings = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(endings.map(r => [r.stage, r.cause, r.notice]), [['dispatch', 'uncertain_write', 'posted']]);
     assert.equal(executions, 2);
     assert.equal(replayed.length, 1);
     assert.match(replayed[0]?.text ?? '', /couldn't finish this request after retrying/i);
@@ -1259,7 +1350,8 @@ test('a delivered recovery notice still quarantines the ambiguous canonical Run'
   }
 });
 
-test('exhausted ledger reattachment posts the recovery notice fresh when the presentation is stuck', async () => {
+test('exhausted ledger reattachment posts the recovery notice fresh when the presentation is stuck', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
@@ -1289,7 +1381,7 @@ test('exhausted ledger reattachment posts the recovery notice fresh when the pre
       // fails through the same stuck presentation.
       executeTurn: (async () => {
         executions += 1;
-        if (executions === 1) throw new AgentPromptFailure('agent', 503, false, true);
+        if (executions === 1) throw new AgentReplyReadInterrupted(new Error('fetch failed'));
         throw new Error('Slack Agent View presentation requires reconciliation.');
       }) as LedgerSlackTurnExecutor,
       now: () => ++clock,
@@ -1299,6 +1391,8 @@ test('exhausted ledger reattachment posts the recovery notice fresh when the pre
       kind: 'recovery_required',
       reasonCode: 'post_dispatch_attempts_exhausted',
     });
+    const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(lines.map(r => [r.stage, r.cause, r.notice]), [['dispatch', 'submission_interrupted', 'posted']]);
     assert.equal(executions, 2);
     assert.equal(posted.length, 1, 'the notice reaches the thread once');
     assert.match(String(posted[0]!.text), /couldn't finish this request after retrying/i);
@@ -2056,8 +2150,10 @@ test(`recovered ${recovery.outcome} delivery preserves disposition and records c
 
 }
 
+for (const terminal of ['answer', 'failure'] as const) {
 for (const certainty of ['failed', 'pending', 'unknown'] as const) {
-test(`fallback recovery respects ${certainty} terminal receipt`, async () => {
+test(`fallback recovery respects ${certainty} ${terminal} receipt`, async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   let clock = NOW;
   const db = openStateDb(':memory:');
   try {
@@ -2116,7 +2212,7 @@ test(`fallback recovery respects ${certainty} terminal receipt`, async () => {
       { kind: 'mark_fallback', outcome: 'fallback' as const } as const,
       {
         kind: 'record_terminal_delivery_intent', operationId: 'terminal_v3_delivery_recovery_1',
-        result: 'answer' as const,
+        result: terminal,
       } as const,
       ...(certainty === 'pending' ? [] : [{
         kind: 'record_terminal_delivery_receipt', operationId: 'terminal_v3_delivery_recovery_1',
@@ -2130,6 +2226,7 @@ test(`fallback recovery respects ${certainty} terminal receipt`, async () => {
       outcome: 'requeue', reasonCode: 'confirmed_delivery_failure', releasedAt: ++clock,
     });
     turns.enqueue(turnJob(admission.run.id, 'v3-delivery-recovery'));
+    if (terminal === 'failure') saveInvalidOutput(turns);
     const second = work.claimNextInteractiveRun({
       ownerId: 'second_worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: ++clock,
     })!;
@@ -2154,6 +2251,9 @@ test(`fallback recovery respects ${certainty} terminal receipt`, async () => {
     });
 
     const firstResult=await handler(second);
+    const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.deepEqual(lines.map(r => [r.cause, r.notice]), certainty !== 'failed'
+      ? [['delivery_failed', 'unknown']] : terminal === 'failure' ? [['result_invalid', 'posted']] : []);
 
     if (certainty !== 'failed') {
       assert.deepEqual(firstResult, { kind: 'recovery_required', reasonCode: 'slack_presentation_effect_unresolved' });
@@ -2208,6 +2308,8 @@ test(`fallback recovery respects ${certainty} terminal receipt`, async () => {
   }
 });
 
+
+}
 
 }
 

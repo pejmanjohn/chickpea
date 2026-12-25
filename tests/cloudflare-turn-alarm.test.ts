@@ -1,4 +1,4 @@
-import { errorFacts, errorKind } from '../src/observability/error-facts.ts';
+import { attemptFailureFacts, errorFacts, errorKind } from '../src/observability/error-facts.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -21,6 +21,7 @@ import {
   turnJobRunSpeaker,
 } from '../src/slack/installation-execution.ts';
 import { slackTurnExecutor } from '../src/slack/turn-executor-flag.ts';
+import { TurnFailureLog } from '../src/slack/turn-failure.ts';
 import { removeEndedReceipts } from '../src/slack/turn-executor.ts';
 import {
   startRelayAlarmMetrics,
@@ -557,7 +558,8 @@ async function alarmHarness(initial: AlarmJob[], hooks: {
     armUnfinishedAgentAppMoves: async () => undefined,
     localUsageStore: () => ({}),
     localSlackPresentationState: () => ({}),
-    settlementFailureFacts: () => [],
+    TurnFailureLog,
+    attemptFailureFacts,
     drainGatewayInbox: async (_stores: unknown, _env: unknown, onAdmitted?: () => void) => {
       inboxDrains += 1;
       await hooks.onInboxDrain?.(inboxDrains, jobs, onAdmitted);

@@ -6,7 +6,7 @@
  */
 import type { RunFailureSignal } from '../observability/run-failure.ts';
 import { runFailurePolicy } from '../observability/run-failure-policy.ts';
-import { settlementFailureFacts } from '../slack/agent-failure-diagnostics.ts';
+import { settlementFailureFacts } from '../observability/error-facts.ts';
 import type { StateDb } from '../state/state-db.ts';
 import { isOpaqueRoutineId } from './ids.ts';
 import type { RoutineOperatorIncident, RoutineOperatorIncidentKind } from './recovery-types.ts';

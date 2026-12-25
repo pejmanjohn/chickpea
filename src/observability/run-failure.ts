@@ -1,4 +1,5 @@
 import { closedEnding, engineStepCauses, type EngineEnding } from './engine-failure.ts';
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import type { OccurrenceRefusal } from '../routines/engine-report.ts';
 import type { RoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import type { RoutineAdmissionAttempt, RoutineFailureClass, RoutineRun } from '../routines/types.ts';
@@ -55,7 +56,7 @@ export function knownSlackCode(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z][a-z0-9_]{1,63}$/.test(value);
 }
 
-function count(value?: number) {
+export function runCount(value?: number) {
   return value !== undefined && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? value : undefined;
 }
 
@@ -70,8 +71,7 @@ export function emitStorageFailure(id: string, error: unknown) {
   } catch { /* Preserve the write error. */ }
 }
 
-function engineOf(run: RoutineRun): RunEngine {
-  const plan = (run.flueAgentEnvelope?.initialData as RoutineExecutionInitialData | undefined)?.runtimePlan;
+export function runEngine(plan?: Pick<RuntimePlanV2, 'model' | 'runtimeModelRoute'>): RunEngine {
   const route = plan?.runtimeModelRoute;
   if (route?.source === 'native_engine') return route.engine === 'codex' ? 'chatgpt_subscription' : 'claude_subscription';
   if (route?.source === 'chatgpt_plan') return 'chatgpt_subscription';
@@ -94,6 +94,22 @@ const skips = {
   missed_schedule: 'schedule_skipped', overlap: 'schedule_skipped', admission_grace_expired: 'schedule_skipped',
 } as const satisfies Record<string, KnownRunFailureCause>;
 
+export function validRunFailure(diagnostic?: RunFailure): diagnostic is RunFailure {
+  return !!diagnostic && causes.includes(diagnostic.cause) && stages.includes(diagnostic.stage)
+    && (diagnostic.cause !== 'unknown' || boundaries.includes(diagnostic.swallowedAt));
+}
+
+/** Keep the shared classifier off the Worker startup path. */
+export async function classifyTurnFailure(
+  ...args: Parameters<typeof import('../routines/execution-failure.ts').runFailure>
+): Promise<RunFailure> {
+  try {
+    return (await import('../routines/execution-failure.ts')).runFailure(...args);
+  } catch {
+    return { stage: args[1], cause: 'unknown', swallowedAt: 'routine_execution' };
+  }
+}
+
 export type RunFailureSignal = { cause: RunFailureCause; stage: RunStage; runRef: string };
 
 /** Called only for newly committed endings. A replay never reaches the sink. */
@@ -106,12 +122,10 @@ export function emitRunFailed(
   let signal: RunFailureSignal | undefined;
   try {
     const kind: RunKind = run.triggerSource === 'event' ? 'event' : 'scheduled';
-    const engine = engineOf(run);
+    const engine = runEngine((run.flueAgentEnvelope?.initialData as RoutineExecutionInitialData | undefined)?.runtimePlan);
     const skipReason = run.skipReason && Object.hasOwn(skips, run.skipReason) ? run.skipReason as keyof typeof skips : undefined;
     // A transition can arrive over RPC. Recheck even the transient fields here.
-    const valid = diagnostic && causes.includes(diagnostic.cause) && stages.includes(diagnostic.stage)
-      && (diagnostic.cause !== 'unknown' || boundaries.includes(diagnostic.swallowedAt));
-    const original = valid ? diagnostic : undefined;
+    const original = validRunFailure(diagnostic) ? diagnostic : undefined;
     const failureClass = run.failureClass && Object.hasOwn(classes, run.failureClass) ? run.failureClass : null;
     const engineRefusal = refusals.find(reason => reason === (refusal ?? original?.engineRefusal));
     const completed = run.flueAgentSettlement?.outcome === 'completed';
@@ -140,11 +154,11 @@ export function emitRunFailed(
       ...(knownErrorKind(original?.errorKind) ? { errorKind: original.errorKind } : {}),
       ...(knownPlatformReset(original?.platformReset) ? { platformReset: original.platformReset } : {}),
       ...(knownSlackCode(original?.slackErrorCode) ? { slackErrorCode: original.slackErrorCode } : {}),
-      modelSteps: count(original?.modelSteps),
+      modelSteps: runCount(original?.modelSteps),
       ...(cause === 'unknown' ? { swallowedAt: original?.swallowedAt ?? 'saved_settlement' } : {}),
-      attempt: count(attempts.at(-1)?.attempt ?? 0),
+      attempt: runCount(attempts.at(-1)?.attempt ?? 0),
       elapsedMs: Math.max(0, run.finishedAt! - (run.startedAt ?? run.queuedAt)),
-      toolCalls: count(run.toolCallCount), flueSubmissionRefs,
+      toolCalls: runCount(run.toolCallCount), flueSubmissionRefs,
     });
   } catch {
     // Telemetry must never affect settlement.

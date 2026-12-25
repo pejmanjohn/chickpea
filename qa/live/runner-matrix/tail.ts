@@ -114,7 +114,9 @@ export function extractRuntime(objects: Array<Record<string, unknown>>): Runtime
       for (const m of (Array.isArray(log.message) ? log.message : []) as unknown[]) {
         if (m && typeof m === 'object' && !Array.isArray(m)) {
           const record = m as Record<string, unknown>;
-          if (record.event === 'turn_latency') {
+          if (record.event === 'run.failed' && record.component === 'runtime' && record.notice !== undefined) {
+            result.signals.push({ at, kind: 'agentRunFailed', entrypoint, version, text: JSON.stringify(record).slice(0, 200) });
+          } else if (record.event === 'turn_latency') {
             const row: TurnLatencyRow = { at, entrypoint, version };
             copyDefined(row, record, ['turnRef', 'runRef', 'executor', 'outcome', 'firstWrite', 'final'], str);
             copyDefined(row, record, ['attempt', 'admissionToStartMs', 'admissionToFirstWriteMs', 'admissionToFinalMs', 'receiptToAdmissionMs', 'receiptToFirstWriteMs', 'attemptMs'], num);

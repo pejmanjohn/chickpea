@@ -41,8 +41,7 @@ import {
 import { publishActivityStatus } from './slack/activity-publisher.ts';
 import {
   agentFailureDiagnosticsInterceptor,
-  observeAgentResultDiagnostics,
-  routineModelStepFacts,
+  modelStepFacts,
 } from './slack/agent-failure-diagnostics.ts';
 import { observeSlackAnswerStep, slackToolBoundaryFoldInterceptor } from './slack/follow-up-fold.ts';
 import {
@@ -83,7 +82,7 @@ bootstrapRuntimeProviders();
 instrument({
   key: Symbol.for('chickpea.agent-failure-diagnostics'),
   interceptor: agentFailureDiagnosticsInterceptor,
-  observe: observeAgentResultDiagnostics,
+  observe() {},
   dispose() {},
 });
 
@@ -209,8 +208,10 @@ instrument({
   key: Symbol.for('chickpea.model-step-latency'),
   interceptor: (operation, _context, next) => modelSteps.intercept(operation, next),
   observe(event, context) {
-    modelSteps.observe(event, () => (context.agentName === CHICKPEA_SLACK_AGENT_NAME ? slackTurnJobIdOf(event) : undefined),
-      context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME ? routineModelStepFacts : undefined);
+    const slack = context.agentName === CHICKPEA_SLACK_AGENT_NAME;
+    const routine = context.agentName === CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME;
+    modelSteps.observe(event, () => slack ? slackTurnJobIdOf(event) : undefined,
+      slack || routine ? modelStepFacts : undefined, routine);
   },
   dispose() {},
 });
@@ -242,7 +243,7 @@ instrument({
 });
 
 // The code of an error a provider sent inside a model's stream, for the
-// agent model turn failed line.
+// model_step line.
 instrument({
   key: Symbol.for('chickpea.provider-stream-error-turn'),
   interceptor: providerStreamErrorTurnInterceptor,

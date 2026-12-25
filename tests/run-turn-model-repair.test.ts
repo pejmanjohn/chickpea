@@ -108,6 +108,7 @@ async function message(
     actor?: string;
     frozen?: 'ordinary' | 'engine';
     retry?: boolean;
+    recovery?: boolean;
     freezeError?: Error;
     owner?: SlackPresentationOwner;
     openRouterKey?: string;
@@ -259,6 +260,7 @@ async function message(
       runId,
       turnId: `turn_${runId}`,
       runAttempt,
+      ...(options.recovery || replayText !== undefined ? { replayTerminalResult: 'failure' as const } : {}),
       ...(replayText === undefined ? {} : { replayText }),
       ...(runtimePlan ? { runtimePlanDecision: { runtimePlan, instanceId: deriveRuntimePlanInstanceId(runtimePlan) } } : {}),
       ...(options.freezeError ? { onRuntimePlan: () => { throw options.freezeError; } } : {}),
@@ -293,9 +295,13 @@ function replyText(post: Record<string, unknown>): string {
     .join('\n');
 }
 
-test('a Workspace default whose provider key was removed gets the repair reply once, as the installation\'s bot', async () => {
+test('a Workspace default whose provider key was removed gets the repair reply once, as the installation\'s bot', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   const { posts, outcomes, dispatched, configureLinks } = await message(inheriting('openai/gpt-5.6-luna'));
   assert.equal(dispatched, 0, 'nothing dispatched');
+  await message(inheriting('openai/gpt-5.6-luna'), { recovery: true });
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.stage, r.cause, r.notice]), [['prepare', 'model_connection_missing', 'posted']]);
   const replies = posts.filter((post) => replyText(post).includes(WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT));
   assert.equal(replies.length, 1, 'one repair reply');
   assert.equal(replies[0]!.username, undefined, 'Chickpea\'s replies carry no custom sender');
@@ -321,9 +327,13 @@ test('the built-in Chickpea\'s model-key repair reply links Configure to Setting
   }
 });
 
-test('the built-in Chickpea\'s repair reply for a Workspace with no default model links Model providers too', async () => {
+test('the built-in Chickpea\'s repair reply for a Workspace with no default model links Model providers too', async t => {
+  const errors = t.mock.method(console, 'error', () => {});
   const { model: _model, ...unresolved } = inheriting('openai/gpt-5.6-luna', chickpea);
   const { posts, dispatched, configureLinks } = await message(unresolved);
+  await message(unresolved, { recovery: true });
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+  assert.deepEqual(lines.map(r => [r.stage, r.cause]), [['prepare', 'model_connection_missing']]);
   assert.equal(dispatched, 0);
   assert.equal(posts.filter((post) => replyText(post).includes(WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT)).length, 1);
   assert.deepEqual(configureLinks, [MODEL_PROVIDERS_URL]);
@@ -454,9 +464,13 @@ test('a missing subscription is terminal for both members and a retry or replay 
   await enroll(store, agent.id);
   const assignment: ResolvedAssignment = { ...inheriting(model, await store.getAgent(agent.id)), modelAttribution: { source: 'pinned', providerId: 'anthropic' } };
   for (const frozen of [undefined, 'ordinary', 'engine'] as const) {
+    const errors = t.mock.method(console, 'error', () => {});
     const result = await message(assignment, { actor, retry: true, ...(frozen ? { frozen } : {}) });
     assert.equal(result.dispatched, 0);
     assert.equal(result.keyReads, 0);
+    const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+    assert.equal(lines.length, 2, 'the relay owns the third, recovery-only attempt');
+    errors.mock.restore();
     assert.deepEqual(result.posts.map(replyText), [AGENT_FAILURE_TEXT]);
     assert.equal(result.outcomes[0], 'failed');
     const foreign = await message(assignment, { actor: 'someone_else', ...(frozen ? { frozen } : {}) });

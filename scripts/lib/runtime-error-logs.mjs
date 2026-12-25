@@ -38,7 +38,8 @@ function rawValue(names, inLog = true) {
 }
 
 const PROJECTIONS = [
-  'errorFacts', 'safeErrorCode', 'errorWithFrames', 'errorKind', 'slackCode', 'serializedProviderFailure', 'settlementFailureFacts',
+  'errorFacts', 'safeErrorCode', 'errorWithFrames', 'errorKind', 'slackCode', 'serializedProviderFailure',
+  'settlementFailureFacts', 'attemptFailureFacts',
   'slackPresentationRepairFailureCode', 'safeSlackErrorCode', 'slackEffectOutcome', 'sinkFailureCode',
   'attemptEndReason', 'agentFailureSafeCode', 'gatewayDeliveryFailureReason', 'isRetryableDependencyFailure',
   'loggedReceiptCode', 'mcpDebugText',

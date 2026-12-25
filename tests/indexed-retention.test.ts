@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { opaqueRunRef } from '../src/observability/runtime-latency.ts';
 import { SettingsStoreLogic } from '../src/config/settings-store.ts';
 import { SnapshotStoreLogic } from '../src/config/snapshot-store.ts';
 import { AGENT_ASK_TURN_LIMIT } from '../src/slack/agent-asks.ts';
@@ -238,4 +239,29 @@ test('a binding read eleven seconds after the last sweep frees the eighth ask sl
     assert.ok('admission' in result);
     assert.equal(jobs.runnerView(next.id).status, 'pending');
   } finally { db.close(); }
+});
+
+test('retention and a deferred welcome report each newly ended job once, by its own Run', t => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  let at = NOW;
+  const jobs = new TurnJobStoreLogic(db, () => at);
+  for (const id of ['welcome', 'stale', 'older', 'answered']) {
+    jobs.enqueue({ ...turnJob(id), runId: 'canary_' + id });
+    jobs.recordAttempt(id, 2);
+  }
+  jobs.markDelivered('answered');
+  jobs.markError('welcome', 'welcome');
+  jobs.markError('welcome', 'welcome');
+  at += 32 * DAY;
+  jobs.getAgentBinding(key);
+  jobs.getAgentBinding(key);
+  const lines = errors.mock.calls.map(c => c.arguments[0]).filter(line => line?.event === 'run.failed');
+  assert.doesNotMatch(JSON.stringify(lines), /canary/);
+  assert.deepEqual(lines.map(l => [l.runRef, l.attempt, l.stage, l.cause, l.notice]).sort(), [
+    [opaqueRunRef('canary_welcome'), 2, 'delivery', 'delivery_failed', 'unknown'],
+    [opaqueRunRef('canary_stale'), 2, 'storage', 'deadline_exceeded', 'unknown'],
+    [opaqueRunRef('canary_older'), 2, 'storage', 'deadline_exceeded', 'unknown'],
+  ].sort());
 });
