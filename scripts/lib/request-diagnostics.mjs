@@ -6,6 +6,26 @@ const token = (value) => typeof value === 'string' && /^[A-Za-z0-9_.:/@-]{1,160}
 const number = (value) => Number.isFinite(value) && value >= 0 ? value : null;
 const opaque = (prefix, value) => `${prefix}_${createHash('sha256').update(value).digest('hex').slice(0, 40)}`;
 
+export function diagnosticIdentity(input) {
+  let { runId, workspaceId } = input;
+  let messageMs;
+  if (input.slackUrl) {
+    if (!/^T[A-Z0-9_]{2,63}$/.test(workspaceId ?? '')) throw new Error('A Slack workspace ID is required for a permalink.');
+    if (!URL.canParse(input.slackUrl)) throw new Error('Use the canonical Slack message permalink.');
+    const slack = new URL(input.slackUrl);
+    const match = slack.pathname.match(/^\/archives\/([CDG][A-Z0-9]+)\/p(\d{10})(\d{6})$/);
+    if (slack.protocol !== 'https:' || !/^[a-z0-9-]+\.slack\.com$/.test(slack.hostname) || !match || slack.username || slack.password || slack.port) {
+      throw new Error('Use the canonical Slack message permalink.');
+    }
+    const derived = opaque('run', `slack:${workspaceId}:${match[1]}:${match[2]}.${match[3]}`);
+    if (runId && runId !== derived) throw new Error('Run ID and Slack message disagree.');
+    runId = derived;
+    messageMs = Number(match[2]) * 1000 + Math.floor(Number(match[3]) / 1000);
+  }
+  if (!/^[a-z][a-z0-9_-]{7,127}$/.test(runId ?? '')) throw new Error('Provide a Run ID or Slack permalink.');
+  return { runId, messageMs };
+}
+
 export function resolveDiagnosticRequest(input) {
   const { workspaceId, workerName, accountId, adminOrigin } = input;
   if (!/^T[A-Z0-9_]{2,63}$/.test(workspaceId ?? '')) throw new Error('A registered Slack workspace ID is required.');
@@ -19,20 +39,7 @@ export function resolveDiagnosticRequest(input) {
   if (!protocolAllowed || origin.username || origin.password || origin.search || origin.hash || origin.pathname !== '/') {
     throw new Error('Use a credential-free HTTPS Admin origin, or a loopback HTTP origin with --local.');
   }
-  let runId = input.runId;
-  let messageMs;
-  if (input.slackUrl) {
-    const slack = new URL(input.slackUrl);
-    const match = slack.pathname.match(/^\/archives\/([CDG][A-Z0-9]+)\/p(\d{10})(\d{6})$/);
-    if (slack.protocol !== 'https:' || !/^[a-z0-9-]+\.slack\.com$/.test(slack.hostname) || !match || slack.username || slack.password || slack.port) {
-      throw new Error('Use the canonical Slack message permalink.');
-    }
-    const derived = opaque('run', `slack:${workspaceId}:${match[1]}:${match[2]}.${match[3]}`);
-    if (runId && runId !== derived) throw new Error('Run ID and Slack message disagree.');
-    runId = derived;
-    messageMs = Number(match[2]) * 1000 + Math.floor(Number(match[3]) / 1000);
-  }
-  if (!/^[a-z][a-z0-9_-]{7,127}$/.test(runId ?? '')) throw new Error('Provide a Run ID or Slack permalink.');
+  const { runId, messageMs } = diagnosticIdentity(input);
   const parseUtc = (value) => typeof value === 'string' && /Z$/.test(value) ? Date.parse(value) : NaN;
   const from = input.from ? parseUtc(input.from) : messageMs - 60_000;
   const to = input.to ? parseUtc(input.to) : messageMs + 16 * 60_000;
