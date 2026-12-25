@@ -636,7 +636,7 @@ For subscription failures, long conversations and installation refusals, see
 | `provider_stream_cut` | The connection closed before the AI provider finished answering | Check when the last model_step stopped receiving the answer. |
 | `provider_stream_error` | The AI provider reported an error while answering | Check the provider error code on the last model_step. |
 | `model_route_unavailable` | The selected AI connection changed or was removed | Check the model and connection selected for this run. |
-| `model_connection_missing` | The workspace lacked a default AI model or a required provider key | Check that the selected model is available through the configured connection. |
+| `model_connection_missing` | Nobody had connected the AI provider this Agent uses, or no default model was chosen | Check that the selected model is available through the configured connection. |
 | `model_connection_unread` | Chickpea could not read the AI connection settings in time | Check the settings store and any reset near the deadline. |
 | `model_unsupported` | The AI provider does not offer the selected model | Check the provider’s available models. |
 | `submission_timeout` | Chickpea ran out of time waiting for the Agent | Compare the submission time with the last model_step. |
