@@ -1,6 +1,6 @@
 import { customSignInProblem, isCustomSignIn } from './api-oauth-custom-policy.ts';
 import { isValidApiOAuthConnectionPolicy } from './api-oauth-policy.ts';
-import { getGithubConnection, isGithubAppManagedHost, mintableInstallation } from './github-app.ts';
+import { freshGithubConnection, isGithubAppManagedHost, mintableInstallation } from './github-app.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import { validateMcpUrl } from './mcp-url.ts';
 import { hasCredentialLikeContent, hasDisallowedControlCharacter } from '../security/content-validation.ts';
@@ -361,7 +361,7 @@ export async function platformRepositoryGrants(
   stored: RepositoryGrant[] = [],
 ): Promise<RepositoryGrant[] | 'github_account_not_connected'> {
   if (!deploymentServesManyInstallations(env) || grants.length === 0) return grants;
-  const connection = await getGithubConnection(settingsStore, env);
+  const connection = await freshGithubConnection(settingsStore, env);
   const saved: RepositoryGrant[] = [];
   for (const grant of grants) {
     const installationId = mintableInstallation(connection, grant);

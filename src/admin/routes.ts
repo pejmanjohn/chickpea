@@ -362,6 +362,7 @@ import {
   createInstallationToken,
   consumeGithubSetupState,
   exchangeGithubAppManifest,
+  freshGithubConnection,
   getGithubConnection,
   type GithubConnection,
   getRepositoryInstallation,
@@ -8415,7 +8416,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   app.get('/admin/api/github/status', async (c) => {
     try {
       // Serving many installations: the installation's own bound accounts, never the App's full installation list.
-      const connection = await getGithubConnection(settings(c), c.env as PlatformEnv | undefined);
+      const connection = await freshGithubConnection(settings(c), c.env as PlatformEnv | undefined);
       // Agents holding grants are reported up front so the UI can warn
       // before a disconnect, not after (DELETE also reports, but too late).
       const referencingAgents = (await store(c).listUserAgents())

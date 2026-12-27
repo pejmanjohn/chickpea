@@ -3,6 +3,7 @@ import { encodeBase64Url } from '../security/base64url.ts';
 import { trimmedNonEmpty } from '../security/content-validation.ts';
 import {
   hostedGithubApp,
+  forgetHostedGithubBindings,
   hostedGithubBindings,
   reportHostedGithubInstallationGone,
   type HostedGithubBinding,
@@ -320,6 +321,21 @@ export async function getGithubConnection(
     };
   }
   return { mode: 'none' };
+}
+
+/**
+ * `getGithubConnection`, with an installation's bound accounts read from the
+ * host now. An account connected in the last 30 seconds may be missing from
+ * the list this isolate cached, so whatever would tell a person an account
+ * is not connected reads it here.
+ */
+export async function freshGithubConnection(
+  settings: SettingsStore,
+  env?: Record<string, unknown>,
+): Promise<GithubConnection> {
+  const scope = deploymentServesManyInstallations(env) ? installationScopeOf(env) : undefined;
+  if (scope) forgetHostedGithubBindings(scope.installationId);
+  return getGithubConnection(settings, env);
 }
 
 async function hostedGithubConnection(env: Record<string, unknown> | undefined): Promise<GithubConnection> {
