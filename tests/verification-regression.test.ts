@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { resolveNodeCredentialKeyringPath } from '../src/slack/credential-keyring.ts';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { lockfileDrift } from '../scripts/lib/installed-dependencies.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { createRegressionPlan } from '../scripts/lib/regression-plan.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
-import { resolveNodeCredentialKeyringPath } from '../src/slack/credential-keyring.ts';
 import { changedFiles, isHygieneStep, main, needsHostReservation, parseRegressionArgs, printRunSummary, regressionEnvironment, runRegressionSteps, runWithHostReservation, settleHostLease, splitAtHostReservation, stepOutcome } from '../scripts/verify-regression.mjs';
 
 const testFiles = readdirSync(new URL('.', import.meta.url), { recursive: true })
