@@ -98,6 +98,8 @@ interface BillingStatus {
   funding: BillingFunding;
   taskPlan?: boolean;
   starter?: boolean;
+  /** The free plan's monthly price after early access, "$25". */
+  starterPrice?: string;
   /** Tasks beside the plan's: trial usage, or extra usage bought before the workspace used its own AI. */
   earlierTasks?: { from: 'trial' | 'bought'; tasks: string; until: string }[];
   /** `included` is null for a plan no longer on sale; `tasks` also when a task draws nothing. */
@@ -578,6 +580,7 @@ function billingStatus(summary: BillingSummary, minimum: PlanOffer): BillingStat
     funding,
     ...(taskPlan ? { taskPlan: true } : {}),
     ...(starter ? { starter: true } : {}),
+    ...(starter?.laterPriceCents ? { starterPrice: formatPriceCents(starter.laterPriceCents) } : {}),
     ...(taskPlan ? { earlierTasks: earlierTasks(summary) } : {}),
     plan: summary.plan && {
       key: summary.plan.key,

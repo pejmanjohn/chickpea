@@ -100,7 +100,7 @@ test('usage retention preserves daily aggregates before deleting operation detai
     assert.equal(connectorSummary.retainedFrom, usageRetentionCutoffs(NOW).rawBefore);
     assert.equal(connectorSummary.isComplete, false);
     assert.equal(connectorSummary.attemptCount, 0);
-    assert.equal((await store.listUsageAuditEvents()).some((event) => event.eventType === 'usage.retention_applied'), true);
+    assert.equal((await store.listUsageAuditEvents(500)).some((event) => event.eventType === 'usage.retention_applied'), true);
   } finally {
     store.close();
   }

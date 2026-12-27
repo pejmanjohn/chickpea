@@ -9,6 +9,7 @@ import {
   ANTHROPIC_PRICING_URL,
   GOOGLE_PRICING_URL,
   IMAGE_FIELDS,
+  OPENROUTER_MODELS_URL,
   TOKEN_FIELDS,
   cloudflareModelUrl,
   openAiModelUrl,
@@ -26,7 +27,7 @@ export const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.me
 const DAY = 24 * 60 * 60 * 1_000;
 export const REVIEW_INTERVAL_DAYS = 90;
 
-export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+export { OPENROUTER_MODELS_URL };
 type TokenField = keyof typeof TOKEN_FIELDS;
 type ImageField = keyof typeof IMAGE_FIELDS;
 export type PriceField = TokenField | ImageField | 'longContext.fromPromptTokens' | `longContext.${TokenField}`;
@@ -864,7 +865,7 @@ function registerCatalog(source: string, exportName: string, modulePath: string)
 }
 
 /** Each source a row can name, so most rows name a builder instead of spelling the URL. */
-const ROW_SOURCES = { ANTHROPIC_PRICING_URL, GOOGLE_PRICING_URL, cloudflareModelUrl, openAiModelUrl, openRouterEndpointsUrl };
+const ROW_SOURCES = { ANTHROPIC_PRICING_URL, GOOGLE_PRICING_URL, OPENROUTER_MODELS_URL, cloudflareModelUrl, openAiModelUrl, openRouterEndpointsUrl };
 
 export function reviewRow(proposed: ProposedVersion, reviewDueAt: number): ReviewRow {
   const { rate } = proposed;
