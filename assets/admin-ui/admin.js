@@ -3820,7 +3820,7 @@
       var end = billing.starter ? 'Resets ' + esc(tasks.resets) + ' UTC' : billingPeriodEndText(billing);
       var title = billing.starter ? 'Starter' : esc(billing.plan.name);
       var price = !billing.starter ? esc(billing.plan.price) + ' a month' : (billing.starterPrice
-        ? '<span class="sr-only">Normally </span><s>' + esc(billing.starterPrice) + ' a month</s> ' : '') + 'Free during early access';
+        ? '<span class="sr-only">Normally </span><s>' + esc(billing.starterPrice) + ' a month</s><span class="sr-only">,</span> ' : '') + 'Free during early access';
       var paused = balance.exhausted ? billingAlertHtml('Tasks are paused. Your teammates can still chat.') : '';
       var bar = tasks ? billingMeterHtml("Plan tasks", tasks.percent, tasks.onPacePercent, balance.exhausted,
         '<b>' + esc(tasks.tasksUsed) + '</b> of ' + esc(tasks.tasksIncluded) + ' tasks used', end) : '';
