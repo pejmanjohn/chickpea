@@ -83,8 +83,9 @@ export interface HostedGithubConnect {
 let port: HostedGithubPort | undefined;
 let connectPath: string | null = null;
 let clock: () => number = Date.now;
+const NO_BINDINGS: readonly HostedGithubBinding[] = Object.freeze([]);
 const answers = new Map<string, CachedBindings>();
-const pending = new Map<string, Promise<readonly HostedGithubBinding[]>>();
+const pending = new Map<string, Promise<readonly HostedGithubBinding[] | undefined>>();
 const loggedAt = new Map<string, number>();
 
 /** The composition seam: the host's port, installed once at module scope; undefined removes it. */
@@ -159,14 +160,16 @@ export async function hostedGithubBindings(installationId: string): Promise<read
   const cached = answers.get(installationId);
   if (cached && clock() - cached.at < HOSTED_GITHUB_BINDINGS_TTL_MS) return cached.bindings;
   const inFlight = pending.get(installationId);
-  if (inFlight) return inFlight;
+  if (inFlight) return await inFlight ?? NO_BINDINGS;
   const read = readBindings(current, installationId);
   pending.set(installationId, read);
-  try {
-    return await read;
-  } finally {
-    if (pending.get(installationId) === read) pending.delete(installationId);
-  }
+  const bindings = await read;
+  // A list forgotten while it was read answers only its own callers: one read before an account connected
+  // must not replace the list read after. Nor does a replaced port's.
+  if (pending.get(installationId) !== read) return bindings ?? NO_BINDINGS;
+  pending.delete(installationId);
+  if (bindings && port === current) keepBindings(installationId, bindings);
+  return bindings ?? NO_BINDINGS;
 }
 
 /**
@@ -238,11 +241,11 @@ export function parseHostedGithubBinding(value: unknown): HostedGithubBinding | 
   return Object.freeze({ githubInstallationId, accountLogin, accountType, repositorySelection, status });
 }
 
+/** The host's list, or undefined when it could not be read. Never rejects. */
 async function readBindings(
   current: HostedGithubPort,
   installationId: string,
-): Promise<readonly HostedGithubBinding[]> {
-  let bindings: readonly HostedGithubBinding[];
+): Promise<readonly HostedGithubBinding[] | undefined> {
   try {
     const listed = await current.bindings.list(installationId);
     if (!Array.isArray(listed)) throw new Error('not a list');
@@ -257,21 +260,22 @@ async function readBindings(
     };
     const repeatedInstallation = repeated((binding) => binding.githubInstallationId);
     const repeatedAccount = repeated((binding) => binding.accountLogin.toLowerCase());
-    bindings = Object.freeze(valid.filter((binding) => !repeatedInstallation(binding) && !repeatedAccount(binding)));
+    const bindings = Object.freeze(valid.filter((binding) => !repeatedInstallation(binding) && !repeatedAccount(binding)));
     if (bindings.length !== valid.length) logAtMostEachMinute('github_binding_repeated', 'error');
+    return bindings;
   } catch {
     logAtMostEachMinute('github_bindings_unavailable', 'warn');
-    return Object.freeze([]);
+    return undefined;
   }
-  // A port replaced while this read was in flight does not answer for it.
-  if (port !== current) return bindings;
+}
+
+function keepBindings(installationId: string, bindings: readonly HostedGithubBinding[]): void {
   answers.delete(installationId);
   answers.set(installationId, { bindings, at: clock() });
   if (answers.size > MAX_CACHED_INSTALLATIONS) {
     const oldest = answers.keys().next();
     if (!oldest.done) answers.delete(oldest.value);
   }
-  return bindings;
 }
 
 /** Content-free: names no installation, account or key. */

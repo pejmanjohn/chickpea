@@ -119,7 +119,7 @@ import { slackPlatformErrorCode } from '../slack/errors.ts';
 import { SlackInstallationUnavailableError } from '../slack/installation-execution.ts';
 import { activeOwnerSlackUserIds } from '../slack/credits-ask.ts';
 import { SlackTransportError } from '../slack/transport/types.ts';
-import { getGithubConnection, isValidRepositoryFullName, type GithubConnection } from '../config/github-app.ts';
+import { freshGithubConnection, isValidRepositoryFullName, type GithubConnection } from '../config/github-app.ts';
 import { newAgentCredentialIncarnation } from '../config/connection-credential-binding.ts';
 import {
   applyConnectionCapabilityCeiling,
@@ -4862,7 +4862,7 @@ export class WorkspaceManagementService {
   async githubConnection(context: ManagementActorContext): Promise<GithubConnection | undefined> {
     await this.requireLiveActor(context, { cleanupRetention: false });
     if (!this.stores.settings) return undefined;
-    return getGithubConnection(this.stores.settings, this.stores.env).catch((): GithubConnection => ({ mode: 'none' }));
+    return freshGithubConnection(this.stores.settings, this.stores.env).catch((): GithubConnection => ({ mode: 'none' }));
   }
 
   private async generatedAvatarSeeds(): Promise<string[]> {
