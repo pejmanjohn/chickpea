@@ -2112,10 +2112,11 @@ async function main() {
 
     {
       const output = [...previousWorkerOutputs, wrangler.getOutput()].join('\n');
-      const runnerRan = /thread_runner_alarm[\s\S]{0,300}?ran['"]?:\s*[1-9]/.test(output);
-      const runnerLatency = /turn_latency[\s\S]{0,400}?executor['"]?:\s*['"]runner['"]/.test(output);
-      const alarmLatency = /turn_latency[\s\S]{0,400}?executor['"]?:\s*['"]alarm['"]/.test(output);
-      const dispatched = /relay_alarm[\s\S]{0,600}?jobsDispatched['"]?:\s*[1-9]/.test(output);
+      // Each record is one flat object, so `[^}]*` stays inside it however many fields it gains.
+      const runnerRan = /thread_runner_alarm[^}]*?\bran['"]?:\s*[1-9]/.test(output);
+      const runnerLatency = /turn_latency[^}]*?\bexecutor['"]?:\s*['"]runner['"]/.test(output);
+      const alarmLatency = /turn_latency[^}]*?\bexecutor['"]?:\s*['"]alarm['"]/.test(output);
+      const dispatched = /relay_alarm[^}]*?\bjobsDispatched['"]?:\s*[1-9]/.test(output);
       if (SMOKE_TURN_EXECUTOR === 'runner') {
         // The admission hands a new turn to its runner itself; the relay alarm
         // dispatches only what that hand-off missed, so its count proves nothing

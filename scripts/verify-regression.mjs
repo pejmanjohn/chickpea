@@ -38,13 +38,19 @@ export function parseRegressionArgs(argv) {
 /** Tokens that let a nested command share its parent's host reservation or shared CPU slot. */
 const OWNER_TOKENS = ['CHICKPEA_CHECK_OWNER', 'CHICKPEA_SHARED_CHECK_OWNER'];
 
-export function regressionEnvironment(env = process.env) {
+/**
+ * The offline checks' env. State is in memory, so there is no state file for
+ * the Node credential keyring to sit beside; it goes in `keyringDirectory`.
+ */
+export function regressionEnvironment(env = process.env, keyringDirectory) {
   const clean = { ...env };
   // Coordination tokens are not verification inputs.
   for (const key of [...OWNER_TOKENS, 'CHICKPEA_VERIFY_HOST_PID']) delete clean[key];
   // Keep parent-process Node injection from changing tests and their nested tools.
   delete clean.NODE_OPTIONS;
   delete clean.NODE_PATH;
+  // An operator's own keyring is never a test's.
+  delete clean.CHICKPEA_CREDENTIAL_KEYRING_PATH;
   // Do not let a QA deploy/local lane's selectors stamp offline build artifacts.
   for (const key of Object.keys(clean)) {
     if (/^(?:CHICKPEA_DEPLOY_|CHICKPEA_LOCAL_|CHICKPEA_ENV_|WRANGLER_CI_|WORKERS_CI|CLOUDFLARE_ENV$)/.test(key)) delete clean[key];
@@ -54,6 +60,7 @@ export function regressionEnvironment(env = process.env) {
     PATH: [path.dirname(process.execPath), clean.PATH].filter(Boolean).join(path.delimiter),
     FLUE_NODE_BIN: process.execPath,
     TAG_DB_PATH: ':memory:', SLACK_STATE_DB_PATH: ':memory:', CHICKPEA_AUTH_DB_PATH: ':memory:',
+    ...(keyringDirectory ? { CHICKPEA_CREDENTIAL_KEYRING_PATH: path.join(keyringDirectory, 'credential-keyring.json') } : {}),
   };
 }
 
@@ -248,7 +255,7 @@ export async function main(argv) {
     }
     const scratch = mkdtempSync(path.join(tmpdir(), 'chickpea-regression-'));
     let env = {
-      ...regressionEnvironment(),
+      ...regressionEnvironment(process.env, scratch),
       // Steps share the reservation or shared slot this run is nested in, so a nested typecheck never waits on its parent.
       ...Object.fromEntries(OWNER_TOKENS.filter((key) => process.env[key]).map((key) => [key, process.env[key]])),
       npm_config_cache: path.join(scratch, 'npm-cache'),
