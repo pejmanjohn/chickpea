@@ -20,6 +20,7 @@ import {
   onPost,
   type Posted,
   type PresentCardsInput,
+  type PresentCardsSpec,
   type PresentChartInput,
   type PresentDetailsInput,
 } from './presentation-tools.ts';
@@ -124,6 +125,21 @@ export interface RecordedDisplayComponent extends SlackDisplayComponentPart {
 
 const part = ({ kind, spec, post }: RecordedDisplayComponent): SlackDisplayComponentPart => onPost({ kind, spec }, post ?? 1);
 
+/** "Buttons:" opening a field, a line or a phrase; "fix two buttons: save and cancel" is ordinary text. */
+const TYPED_BUTTONS = /(?:^\W*|[^\w\s-]\s*)buttons?[*_\]]*\s*:/im;
+
+/**
+ * Button labels typed into a card's text ("Buttons: Review | Skip"),
+ * which Slack draws as words nobody can click. Names the field.
+ */
+function typedButtonsField({ cards }: PresentCardsSpec): string | undefined {
+  for (const [index, card] of cards.entries()) {
+    const field = (['subtitle', 'body', 'footnote'] as const).find((name) => TYPED_BUTTONS.test(card[name] ?? ''));
+    if (field) return `cards[${index}].${field}`;
+  }
+  return undefined;
+}
+
 export function createDisplayTools(
   /** Receives the reply's whole list each time: a later write replaces the part. */
   write: (parts: SlackDisplayComponentPart[]) => void,
@@ -198,6 +214,13 @@ export function createDisplayTools(
       output: v.string(),
       run: ({ data: { post, ...data }, toolCallId }: { data: Posted<PresentCardsInput>; toolCallId: string }) => teaching(() => {
         const cards = validatePresentCards(data);
+        const typed = typedButtonsField(cards);
+        if (typed) {
+          throw new Error(`${typed} lists buttons as text, which nobody can click. Take them out of the text and ${
+            options.requestButtons === false
+              ? 'give the card only buttons that open a link, each in its actions with a url.'
+              : 'put each label in that card\'s actions.'}`);
+        }
         // A request button nobody could ever press is refused while the model can still fix it.
         if (options.requestButtons === false &&
             cards.cards.some((card) => card.actions?.some((action) => !action.url))) {

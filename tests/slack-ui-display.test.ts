@@ -194,6 +194,19 @@ test('where no click can be admitted (group DMs, legacy DM sessions), cards keep
   assert.equal(written.length, 1);
 });
 
+test('button labels typed into a card\'s text are refused, with where the labels go instead', () => {
+  const run = (card: Record<string, string>, requestButtons = true) => createDisplayTools(() => undefined, { requestButtons })
+    .cards.run({ data: { cards: [{ title: 'Checkout' }, { title: 'Billing', ...card }] }, toolCallId: 'c1' });
+  for (const typed of ['Buttons: Review | Skip', 'Seen today. Buttons: Review', '- *Buttons*: Review', 'Evidence\n[Button]: Review']) {
+    assert.throws(() => run({ body: typed }), /cards\[1\]\.body lists buttons as text.*put each label in that card's actions/s, typed);
+  }
+  assert.throws(() => run({ footnote: 'Buttons: Review | Skip' }), /cards\[1\]\.footnote/);
+  assert.throws(() => run({ footnote: 'Buttons: Review | Skip' }, false), /only buttons that open a link/);
+  for (const plain of ['Fix two buttons: save and cancel', 'The button is hidden on mobile', 'Radio-buttons: two are broken']) {
+    assert.match(run({ body: plain }).output, /Cards recorded/, plain);
+  }
+});
+
 test('two display components survive the data part being replaced in place', () => {
   // Flue keeps a data part's latest write; each write carries the whole list.
   let part: SlackDisplayComponentPart[] | undefined;
