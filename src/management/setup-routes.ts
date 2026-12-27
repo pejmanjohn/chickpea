@@ -48,7 +48,7 @@ import type { AuthorizationCodeServer } from '../config/api-oauth-custom.ts';
 import { connectionAccountSecretSettingKey } from '../config/connector-secrets.ts';
 import {
   exchangeGithubAppManifest,
-  getGithubConnection,
+  freshGithubConnection,
   getRepositoryInstallation,
   GITHUB_OWNER_PATTERN,
   GITHUB_SETTING_KEYS,
@@ -758,7 +758,7 @@ export function createManagementSetupRoutes(
         try {
           await requireCurrentLegacySetupAuthority(principal, setup, dependencies);
           if (setup.action === 'repository_access') {
-            const github = await getGithubConnection(dependencies.settings, dependencies.platformEnv);
+            const github = await freshGithubConnection(dependencies.settings, dependencies.platformEnv);
             if (github.mode !== 'app') requirePermission(principal, 'admin.configure');
           }
         } catch {
@@ -1284,7 +1284,7 @@ export function createManagementSetupRoutes(
       const repositoryIndex = agent.repositories.findIndex(({ id }) => id === setup.target.repositoryId);
       if (repositoryIndex < 0) throw new Error('target_changed');
       const repository = agent.repositories[repositoryIndex]!;
-      const github = await getGithubConnection(dependencies.settings, dependencies.platformEnv);
+      const github = await freshGithubConnection(dependencies.settings, dependencies.platformEnv);
       if (github.mode !== 'app') throw new Error('github_not_connected');
       // Serving many installations, only the installation's own binding for the repository's owner resolves.
       const installation = await getRepositoryInstallation(github, repository.fullName);
@@ -3460,7 +3460,7 @@ async function beginRepositorySetup(
   principal: AuthPrincipal,
   dependencies: SetupDependencies,
 ): Promise<Response> {
-  const github = await getGithubConnection(dependencies.settings, dependencies.platformEnv);
+  const github = await freshGithubConnection(dependencies.settings, dependencies.platformEnv);
   if (github.mode === 'app') {
     return c.redirect(
       `/setup/${encodeURIComponent(setup.setupOperationId)}/repository/finish`,

@@ -2,7 +2,7 @@
 import type { z } from 'zod';
 
 import { browserCapabilityForTurn } from '../../browser/capability.ts';
-import { getGithubConnection, type GithubConnection } from '../../config/github-app.ts';
+import { freshGithubConnection, type GithubConnection } from '../../config/github-app.ts';
 import { MAX_MCP_TOOL_MATCHES, MAX_MCP_TOOLS } from '../../config/mcp-limits.ts';
 import { isMetaAdsMcpConnection, metaAdsOfferedTools } from '../../config/meta-ads-policy.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
@@ -701,7 +701,7 @@ async function scheduleChecks(deps: FiveZeroDeps, reading: AgentRunReading): Pro
 async function repositoryChecks(deps: FiveZeroDeps, reading: AgentRunReading): Promise<Check[]> {
   const grants = reading.agent.repositories.filter(({ enabled }) => enabled);
   if (grants.length === 0 || !reading.stores.settings) return [];
-  const github = await getGithubConnection(reading.stores.settings, reading.stores.env)
+  const github = await freshGithubConnection(reading.stores.settings, reading.stores.env)
     .catch((): GithubConnection => ({ mode: 'none' }));
   const problems = repositoryProblems(grants, github);
   const [first] = problems;
