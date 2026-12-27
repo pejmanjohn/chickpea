@@ -783,7 +783,7 @@ test('ordinary eligible answers start once, append ordered suffixes, and stop on
         'complete',
         observer(events),
       ),
-      { handled: true, messageTs: '1785700100.000201', text: 'Hello progressive world.' },
+      { handled: true, messageTs: '1785700100.000201', text: 'Hello progressive world.', closes: true },
     );
     await h.presentation.markCanonicalFinalized();
     await h.presentation.markCanonicalFinalized();
@@ -1987,7 +1987,7 @@ test('a V1 progressive-off presentation stays terminal-only after the V2 deploy'
 
     assert.deepEqual(
       await h.presentation.finalize('Legacy terminal answer.', 'markdown', 'complete', observer([])),
-      { handled: true, messageTs: '1785700100.000201', text: 'Legacy terminal answer.' },
+      { handled: true, messageTs: '1785700100.000201', text: 'Legacy terminal answer.', closes: true },
     );
     const stored = h.store.get(h.runId);
     assert.equal(stored?.schemaVersion, 1);
@@ -3586,7 +3586,7 @@ test('a stopped ending seals an open stream with the note after its prefix, neve
     const result = await h.presentation.finalize(note, 'markdown', 'complete', observer(events), undefined, [], {
       stopped: true,
     });
-    assert.deepEqual(result, { handled: true, messageTs: '1785700100.000201', text: note });
+    assert.deepEqual(result, { handled: true, messageTs: '1785700100.000201', text: note, closes: true });
     assert.deepEqual(h.calls.map((call) => call.method), ['chat.stopStream']);
     const stop = h.calls[0]!.input;
     assert.deepEqual(stop.chunks, [{ type: 'markdown_text', text: `\n\n${note}` }]);

@@ -35,6 +35,12 @@ it spends none of the workspace's Slack read budget.
 | `lookup_slack_user` | A person's display name, real name, title, timezone, and whether they are a guest. No email or phone. |
 | `read_slack_file` | A file shared in this conversation, by its `file:N` handle: text, a PDF, a Word, Excel, or PowerPoint file, or a zip's file list and one file inside it. |
 
+A message reads as a person sees it: its text, then its section text, alert
+fields and cards, each card with its evidence, links and button labels. A read
+returns whole messages while the result stays within 32 KB. Past that, the
+longest ones are shortened and marked `truncated`, and a smaller `limit` shows
+more of each.
+
 An Agent can read:
 
 - the conversation it was asked in, including a DM, a group DM, or a Slack
@@ -126,7 +132,9 @@ Chickpea shares that budget across every Agent and turn in a workspace:
 ## Stored data
 
 The thread record keeps the Slack-visible messages of threads an Agent is part
-of: at most 200 per thread, with Slack edits and deletions applied. A thread
+of: at most 200 per thread, with Slack edits and deletions applied. An
+Agent's own reply or scheduled post is kept with the cards it carried. Its
+tables, charts and details are not kept. A thread
 with no activity for 30 days is no longer read, and is deleted by the next
 cleanup, which runs when the record is next read or written. Shared files are kept by Slack file id, name,
 type, and size, never contents, so a later turn can still use an image or read

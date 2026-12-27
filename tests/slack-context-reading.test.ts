@@ -25,6 +25,8 @@ import { slackContextSinceWatermark } from '../src/slack/thread-continuity.ts';
 import { toContextMessages, type SlackTurnContext } from '../src/slack/thread-context.ts';
 import { hydrateTurnSlackContext } from '../src/slack/turn-context-reads.ts';
 import type { NormalizedSlackTurn } from '../src/slack/types.ts';
+import { validatePresentCards } from '../src/slack/ui/presentation-tools.ts';
+import { renderCards } from '../src/slack/ui/render-display.ts';
 import {
   assembleSlackPrompt,
   hydrateSlackContextViaWebClient,
@@ -155,6 +157,37 @@ test('section and context blocks add their text once, after the message text', (
     ],
   });
   assert.equal(text, 'Sentry: new issue\nTypeError in checkout\n*Events:* 312\nproduction v2.4.1');
+});
+
+/** A card set as the host posts it, request buttons included. */
+function postedCards(count: number, filler = '') {
+  return renderCards(validatePresentCards({
+    caption: 'Tickets to sort',
+    cards: Array.from({ length: count }, (_, index) => ({
+      title: `Ticket ${index + 1}`, subtitle: `Raise priority ${index + 1}`,
+      body: `Evidence ${index + 1}${filler}`, footnote: `Reviewed ${index + 1}${filler}`,
+      link: `https://tickets.example.com/${index + 1}`, actions: [{ label: `Raise ${index + 1}` }, { label: 'Skip' }],
+    })),
+  }), 'a'.repeat(32));
+}
+
+test('a card reads as a person sees it, its evidence, buttons and links included, alone or in a carousel', () => {
+  for (const count of [1, 3]) {
+    const { blocks, fallbackText } = postedCards(count);
+    const text = slackMessageText({ text: `Three tickets came in.\n\n${fallbackText}`, blocks });
+    for (let card = 1; card <= count; card += 1) {
+      assert.ok(text.includes([
+        `Ticket ${card}`, `Raise priority ${card}`, `Evidence ${card}`, `Reviewed ${card}`,
+        `Buttons: Open (https://tickets.example.com/${card}) | Raise ${card} | Skip`,
+      ].join('\n')), text);
+    }
+  }
+});
+
+test('the ten full cards one set may hold are all read', () => {
+  const { blocks } = postedCards(10, '.'.repeat(185));
+  const text = slackMessageText({ text: 'Ten tickets came in.', blocks });
+  assert.ok(text.endsWith('Raise 10 | Skip'), `read ${text.length} chars, ending ${text.slice(-60)}`);
 });
 
 test('extracted block and attachment text is capped; a person\'s own text is not', () => {
@@ -558,6 +591,62 @@ test('the thread root keeps a reserved share of a crowded context budget', async
     assert.equal(context.messages[0]?.ts, ROOT);
     assert.match(context.messages[0]?.text ?? '', /Triggered #4821/);
   });
+});
+
+test('a long first message is whole while newer messages leave room for it', async () => {
+  const brief = `${'The rollout is on track. '.repeat(120)}The last step is the billing page.`;
+  const reply = (index: number, text: string) => ({ user: 'U_DANA', ts: `${1001 + index}.000100`, thread_ts: ROOT, text });
+  const assemble = (replies: string[]) => assembleRetainedSlackContext({
+    mode: 'thread', truncated: false, degradations: [],
+    messages: toContextMessages([{ user: 'U_DANA', ts: ROOT, text: brief }, ...replies.map((text, index) => reply(index, text))]),
+  }, turn({ messageTs: '1100.000100' }));
+
+  const quiet = await assemble(['Which step is next?']);
+  assert.equal(quiet.messages[0]?.text, brief);
+  assert.deepEqual(quiet.degradations, []);
+
+  const crowded = await assemble(Array.from({ length: 12 }, () => 'y'.repeat(1_000)));
+  assert.equal(crowded.messages[0]?.text.length, 1_500, 'newer messages keep the rest of the budget');
+  assert.ok(crowded.degradations.includes('slack_context.prompt:bounded'));
+});
+
+test('a later turn that reads the record sees the cards a reply carried', async () => {
+  await withStore(async (store) => {
+    const request = turn({ messageTs: ROOT, text: 'which tickets came in?' });
+    const assignment = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall' } as const;
+    await recordAcceptedSlackHumanMessage(store, request, assignment);
+    const presenter = new WebClientPresenter({ chat: { postMessage: async () => ({ ok: true, ts: '1005.000100' }) } } as never, {
+      workspaceId: 'T1', channelId: 'C1', threadTs: ROOT, agentId: 'agent_oncall', agentName: 'On-call',
+    }, undefined, {
+      onPublicDelivery: (delivery) => recordDeliveredSlackAgentMessage(store, request, assignment, delivery),
+    });
+    await presenter.deliverFinal('Three tickets came in.', 'markdown', 'complete', { components: postedCards(3) });
+
+    const client = repliesClient([]);
+    const context = await hydrateTurnSlackContext({
+      client: client as never, turn: turn(), sharedAppReads: true, state: GRANTING_STATE, record: store,
+    });
+    assert.equal(client.calls.length, 0);
+    const assembled = await assembleRetainedSlackContext(context, turn(), { store, agentId: 'agent_oncall' });
+    const reply = assembled.messages.find((message) => message.ts === '1005.000100')?.text ?? '';
+    assert.match(reply, /^Three tickets came in\./);
+    assert.match(reply, /Ticket 3\nRaise priority 3\nEvidence 3\nReviewed 3\nButtons: Open \(\S+\) \| Raise 3 \| Skip$/);
+  });
+});
+
+test('a reply that shares files is recorded with its cards as the text Slack was sent, which has no buttons', async () => {
+  const recorded: string[] = [];
+  const presenter = new WebClientPresenter({ chat: { postMessage: async () => ({ ok: true, ts: '1005.000100' }) } } as never, {
+    workspaceId: 'T1', channelId: 'C1', threadTs: ROOT, agentId: 'agent_oncall', agentName: 'On-call',
+  }, undefined, { onPublicDelivery: ({ text }) => { recorded.push(text); } });
+  await presenter.deliverFinal('One ticket came in.', 'markdown', 'complete', { components: postedCards(1) }, [{
+    schemaVersion: 2, fileId: 'F0TABLE001', filename: 'table.csv', kind: 'file', byteLength: 4096, stagedAt: 1, completedAt: 2,
+    destination: { workspaceId: 'T1', agentId: 'agent_oncall', channelId: 'C1', threadTs: ROOT },
+    permalink: 'https://fixture.slack.com/files/UBOT/F0TABLE001/table.csv',
+  }]);
+  assert.deepEqual(recorded, [
+    'One ticket came in.\n\nTickets to sort\n• Ticket 1 — Raise priority 1 (https://tickets.example.com/1)',
+  ]);
 });
 
 test('a continuing turn keeps other Agents\' new replies and drops only its own', () => {

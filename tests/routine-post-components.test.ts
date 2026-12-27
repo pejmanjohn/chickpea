@@ -169,6 +169,8 @@ interface Fixture {
   reply(threadTs: string, user: string, text: string): Promise<void>;
   surface(id: string): Promise<UiSurfaceRecord | undefined>;
   turnSurfaces(turnJobId: string): Promise<UiSurfaceRecord[]>;
+  /** A top-level post's words in its thread's record. */
+  recorded(ts: string): Promise<string | undefined>;
 }
 
 /** One workspace whose Channel grants the Agent, and a gateway that answers Slack's reads for a click. */
@@ -260,6 +262,9 @@ async function withFixture(body: (f: Fixture) => Promise<void>): Promise<void> {
       async surface(id) {
         const response = await execute({ kind: 'get_surface', id });
         return response.kind === 'surface' ? response.surface ?? undefined : undefined;
+      },
+      async recorded(ts) {
+        return (await stores.config.listSlackPublicContext(TEAM, CHANNEL, ts)).find((row) => row.messageTs === ts)?.text;
       },
       async turnSurfaces(turnJobId) {
         const response = await execute({ kind: 'list_turn_surfaces', turnJobId });
@@ -537,6 +542,8 @@ test('cards, a chart, details and a table render in a scheduled post, and its ca
   for (const fallback of ['Spend reached 92%', 'Spring sale', 'Spend by hour', 'Campaign spend so far today']) {
     assert.ok(post.text?.includes(fallback), `the text fallback carries ${fallback}`);
   }
+  assert.equal(await f.recorded(post.ts), `${MESSAGE}\n*Campaigns over pace*\nSpring sale\n118% of pace\nButtons: Pause it`,
+    'a reply under the post reaches an Agent that can read its cards');
   const set = await f.surface(cards);
   assert.equal(set?.status, 'open');
   assert.equal(set?.threadTs, post.ts);
@@ -650,6 +657,7 @@ test('a post Slack refuses for its blocks posts once more as its text alone, and
   assert.ok(post.text?.startsWith(MESSAGE), 'the message leads');
   assert.match(post.text ?? '', /Spend by hour\n6am 40, 7am 71, 8am 92/, 'what the refused chart said still reaches the Channel');
   assert.equal(run.deliveryMessageTs, post.ts, 'the receipt is the post that stands');
+  assert.match(await f.recorded(post.ts) ?? '', /^Spend reached 92%.*\n\nSpend by hour\n6am 40, 7am 71, 8am 92$/, 'the record holds the text that posted');
   assert.deepEqual(await f.turnSurfaces('occurrence:rrun_chart_refused'), []);
   assert.equal((await f.stores.config.getAgentThreadRoute(TEAM, CHANNEL, post.ts))?.agentId, AGENT.id, 'the post that stands owns its thread');
 

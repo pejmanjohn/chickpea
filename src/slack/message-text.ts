@@ -7,13 +7,15 @@ import { preserveSlackRichTextLinks } from './rich-text-links.ts';
  *
  * People write in `text` (plus rich_text blocks, whose links are preserved).
  * Apps often do not: an alert from PagerDuty or Sentry may carry an empty or
- * summary-only `text` and put the substance in section blocks or legacy
- * attachments. Those parts are appended once each, bounded, so an alert is
- * visible to the Agent the way it is visible to a person in Slack.
+ * summary-only `text` and put the substance in section blocks, cards or
+ * legacy attachments. Those parts are appended once each, bounded, so an alert
+ * is visible to the Agent the way it is visible to a person in Slack.
  */
 
 /** Drawn from blocks and attachments per message: an alert with its fields fits. */
 const MAX_SLACK_MESSAGE_EXTRA_CHARS = 4_000;
+/** The same for a message with cards: the ten full ones present_cards takes fit. */
+const MAX_SLACK_CARD_MESSAGE_EXTRA_CHARS = 8_000;
 const MAX_PART_CHARS = 1_500;
 const MAX_PARTS = 24;
 const MAX_FILES_PER_MESSAGE = 10;
@@ -41,12 +43,18 @@ export type SlackFileSummary = SlackPublicContextFile;
 export function slackMessageText(message: SlackMessageContentSource): string {
   const base = preserveSlackRichTextLinks(message.text, message.blocks);
   const parts: string[] = [];
+  let maxExtraChars = MAX_SLACK_MESSAGE_EXTRA_CHARS;
   const seen = (value: string) => base.includes(value) || parts.some((part) => part.includes(value));
   const add = (value: unknown) => {
     if (parts.length >= MAX_PARTS || typeof value !== 'string') return;
     const trimmed = value.trim();
     if (!trimmed || seen(trimmed)) return;
     parts.push(trimmed.length > MAX_PART_CHARS ? `${trimmed.slice(0, MAX_PART_CHARS)}…` : trimmed);
+  };
+  const addCard = (card: unknown) => {
+    if (!isRecord(card)) return;
+    maxExtraChars = MAX_SLACK_CARD_MESSAGE_EXTRA_CHARS;
+    add(cardText(card));
   };
   for (const block of Array.isArray(message.blocks) ? message.blocks : []) {
     if (!isRecord(block)) continue;
@@ -55,6 +63,10 @@ export function slackMessageText(message: SlackMessageContentSource): string {
       if (Array.isArray(block.fields)) for (const field of block.fields) add(textObject(field));
     } else if (block.type === 'context' && Array.isArray(block.elements)) {
       add(block.elements.map(textObject).filter(Boolean).join(' '));
+    } else if (block.type === 'card') {
+      addCard(block);
+    } else if (block.type === 'carousel' && Array.isArray(block.elements)) {
+      block.elements.forEach(addCard);
     }
   }
   const attachments = Array.isArray(message.attachments) ? message.attachments : [];
@@ -84,7 +96,7 @@ export function slackMessageText(message: SlackMessageContentSource): string {
   // The message's own text is bounded later with the rest of the context;
   // only what is drawn from blocks and attachments is capped here.
   let extra = parts.join('\n');
-  if (extra.length > MAX_SLACK_MESSAGE_EXTRA_CHARS) extra = `${extra.slice(0, MAX_SLACK_MESSAGE_EXTRA_CHARS)}…`;
+  if (extra.length > maxExtraChars) extra = `${extra.slice(0, maxExtraChars)}…`;
   return [base, extra].filter(Boolean).join('\n');
 }
 
@@ -165,6 +177,19 @@ export function formatBytes(bytes: number): string {
 function textObject(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined;
   return typeof value.text === 'string' ? value.text : undefined;
+}
+
+/** One card as a person sees it, its buttons last. Slack's fallback text for a card is only its title and subtitle. */
+function cardText(card: Record<string, unknown>): string {
+  const buttons = (Array.isArray(card.actions) ? card.actions : []).flatMap((action) => {
+    const label = isRecord(action) ? textObject(action.text) : undefined;
+    if (!label) return [];
+    return [typeof action.url === 'string' ? `${label} (${action.url})` : label];
+  });
+  return [
+    textObject(card.title), textObject(card.subtitle), textObject(card.body), textObject(card.subtext),
+    buttons.length ? `Buttons: ${buttons.join(' | ')}` : undefined,
+  ].filter(Boolean).join('\n');
 }
 
 function isLinkPreview(attachment: Record<string, unknown>): boolean {

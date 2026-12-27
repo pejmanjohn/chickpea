@@ -9,6 +9,7 @@ import {
   type SlackReplyFooter,
   type SlackReplyFormat,
 } from './message-format.ts';
+import { slackMessageText } from './message-text.ts';
 import {
   appendSlackTableToRenderedMessage,
   renderSlackTablePresentation,
@@ -147,4 +148,21 @@ export function renderSlackReplyPart(
     ),
     ...(webFiles.length > 0 ? { web_files: webFiles } : {}),
   };
+}
+
+/**
+ * One delivered message's words for the thread record, which later turns
+ * read in place of Slack's copy: its text and the cards it carries, as a
+ * Slack read shows them. A message that shares Slack files goes out without
+ * blocks, so it says its components' fallback text instead.
+ */
+export function recordedSlackReplyText(
+  text: string,
+  closing?: Pick<SlackReplyClosing, 'components' | 'files'>,
+): string {
+  if (!closing?.components) return text;
+  const { blocks, fallbackText } = closing.components;
+  return closing.files?.some(isCompletedSlackArtifactReceipt)
+    ? [text, fallbackText].filter(Boolean).join('\n\n')
+    : slackMessageText({ text, blocks });
 }

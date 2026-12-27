@@ -40,7 +40,6 @@ export const SLACK_READ_NOTICE =
 
 /** Serialized result bound, like the Lists tools. */
 export const MAX_SLACK_READ_RESULT_BYTES = 32_768;
-const MAX_ROW_TEXT_CHARS = 2_000;
 const MIN_ROW_TEXT_CHARS = 200;
 /** Slack reads (history or replies) one request may make across the tools. */
 export const MAX_SLACK_READS_PER_REQUEST = 20;
@@ -396,9 +395,13 @@ export class SlackReadingService {
     }));
   }
 
-  /** Bound the serialized result by shortening row text, never by dropping rows. */
+  /**
+   * Bound the serialized result by shortening its longest rows, never by
+   * dropping one. A result that fits is returned whole.
+   */
   private result(status: 'ok' | 'partial', head: JsonResult, rows: SlackReadRow[], nextCursor: string | undefined): JsonResult {
-    for (let cap = MAX_ROW_TEXT_CHARS; ; cap = Math.floor(cap / 2)) {
+    const longest = Math.max(MIN_ROW_TEXT_CHARS, ...rows.map((row) => row.text.length));
+    for (let cap = longest; ; cap = Math.floor(cap * 0.75)) {
       const messages = rows.map((row) => row.text.length > cap
         ? { ...row, text: `${row.text.slice(0, cap)}…`, truncated: true as const }
         : row);

@@ -39,6 +39,7 @@ import { agentAvatarUrlForPresentation } from '../slack/agent-presence/avatar-as
 import {
   isCompletedSlackArtifactReceipt,
   selectDeliverableArtifacts,
+  type CompletedSlackArtifactReceipt,
   type SlackArtifactReceipt,
 } from '../slack/artifact-receipts.ts';
 import type { SlackFileTransport } from '../slack/file-transport.ts';
@@ -46,6 +47,7 @@ import { createSlackWebClient } from '../slack/web-client.ts';
 import { ARTIFACT_UNDELIVERED_NOTE } from '../slack/web-client-presenter.ts';
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import {
+  recordedSlackReplyText,
   renderSlackReplyPart,
   slackReplyClosingExtras,
   type RenderedSlackReplyExtras,
@@ -203,14 +205,12 @@ export async function deliverRoutineResult(
   return deliverRoutineSlackMessage({
     ...input,
     approvedOutput: canonicalSlackReplyText(input.message, 'markdown'),
-    // As a reply's record does: the note on a file Slack did not take, and the files it shares.
-    recordedPost: { text: canonicalSlackReplyText(message, 'markdown'), ...recordedArtifactFiles(completedFiles) },
+    // As a reply's record does: the note on a file Slack did not take, the cards it carries, and the files it shares.
+    recordedPost: { text: recordedPostText(message, post, completedFiles), ...recordedArtifactFiles(completedFiles) },
     unfurlArtifacts: completedFiles.length > 0,
     // What the refused components said rides in the text, as it does beside files.
     ...(completedFiles.length === 0 && post?.extras
-      ? { textOnly: renderRoutineDelivery(
-          post.extras.fallbackText ? `${message}\n\n${post.extras.fallbackText}` : message, footer,
-        ) }
+      ? { textOnly: routineTextOnly(message, post.extras.fallbackText, footer) }
       : {}),
     ...routineAfterDelivered(input, post, message),
     ...(input.moreMessages?.length
@@ -231,12 +231,25 @@ async function routineMorePost(
   const extras = components?.extras;
   return {
     rendered: renderRoutineDelivery(text, footer, extras),
-    text: canonicalSlackReplyText(text, 'markdown'),
-    ...(extras
-      ? { textOnly: renderRoutineDelivery(extras.fallbackText ? `${text}\n\n${extras.fallbackText}` : text, footer) }
-      : {}),
+    text: recordedPostText(text, components),
+    ...(extras ? { textOnly: routineTextOnly(text, extras.fallbackText, footer) } : {}),
     ...routineAfterDelivered(input, components, text),
   };
+}
+
+/** A post's words for its thread's record: its text and the cards it carries. */
+function recordedPostText(
+  message: string,
+  post: RoutinePostComponents | undefined,
+  files: readonly CompletedSlackArtifactReceipt[] = [],
+): string {
+  const components = post?.extras?.components;
+  return recordedSlackReplyText(canonicalSlackReplyText(message, 'markdown'), { ...(components ? { components } : {}), files });
+}
+
+function routineTextOnly(message: string, fallbackText: string, footer: SlackReplyFooter): RoutineTextOnlyPost {
+  const text = fallbackText ? `${message}\n\n${fallbackText}` : message;
+  return { rendered: renderRoutineDelivery(text, footer), text: canonicalSlackReplyText(text, 'markdown') };
 }
 
 /** The post the run makes at `index`, from 0, as read back after its acknowledgement was lost. */
@@ -244,7 +257,7 @@ export async function routineReadBackPost(input: Parameters<typeof deliverRoutin
   if (index === 0) {
     const { message, completedFiles, post } = await routineResultPost(input);
     return {
-      text: canonicalSlackReplyText(input.message, 'markdown'), ...recordedArtifactFiles(completedFiles),
+      text: recordedPostText(input.message, post, completedFiles), ...recordedArtifactFiles(completedFiles),
       ...routineAfterDelivered(input, post, message),
     };
   }
@@ -427,7 +440,7 @@ export interface ClaimedRoutineMessageInput {
    * The post without its components, sent once in its place when Slack
    * refuses its content for good, as a live reply recovers.
    */
-  textOnly?: RenderedSlackMessage;
+  textOnly?: RoutineTextOnlyPost;
   /** Once Slack confirmed the post and its receipt is kept. It must not throw: the post stands. */
   afterDelivered?: (posted: RoutinePosted) => Promise<void>;
   /** Just before it posts; never when nothing is posted. */
@@ -450,11 +463,18 @@ export interface ClaimedRoutineMessageInput {
 /** A post after a run's first: its text with the scheduled footer and its components, and that text for the thread record. */
 export interface RoutineMorePost {
   rendered: RenderedSlackMessage;
+  /** Its words for the thread record. */
   text: string;
   /** As the first post's: the post without its components, sent once in its place when Slack refuses its content for good. */
-  textOnly?: RenderedSlackMessage;
+  textOnly?: RoutineTextOnlyPost;
   /** As the first post's: once Slack confirmed it. It must not throw. */
   afterDelivered?: (posted: RoutinePosted) => Promise<void>;
+}
+
+/** A post without its components: what is sent, and its words for the thread record. */
+interface RoutineTextOnlyPost {
+  rendered: RenderedSlackMessage;
+  text: string;
 }
 
 /** A post Slack confirmed, with the client and access that posted it. */
@@ -626,7 +646,7 @@ async function postClaimedRoutineMessage(
           console.warn('[chickpea] Slack refused a scheduled post for its content; posting its text alone', JSON.stringify({
             code: slackCode(slackPlatformErrorCode(error) ?? slackErrorCode(error)),
           }));
-          content = textOnly;
+          content = textOnly.rendered;
           textOnly = undefined;
           payload = payloadFor(postedAs);
           continue;
@@ -663,6 +683,7 @@ async function postClaimedRoutineMessage(
         'Slack delivery returned an incomplete receipt; Chickpea did not retry it.',
       );
     }
+    const asTextOnly = content !== postAt(index).rendered;
     // The post is in Slack whether or not its receipt is kept, so the record takes it either way.
     try {
       if (more.length) {
@@ -674,12 +695,13 @@ async function postClaimedRoutineMessage(
     } finally {
       await recordRoutinePost(input.threadRecord, { workspaceId: input.routine.workspaceId, destination: { threadTs: threadTs() } }, input.access.config.agentId, {
         channelId, messageTs, ...(index === 0 ? { text: input.approvedOutput, ...input.recordedPost } : { text: more[index - 1]!.text }),
+        ...(asTextOnly ? { text: postAt(index).textOnly!.text } : {}),
       });
       await routeRoutineThread(input.threadRecord, input.routine, postedAs.config.agent, { messageTs, threadTs: threadTs() });
     }
     if (index === 0) lifecycle = undefined;
     await postAt(index).afterDelivered?.({
-      messageTs, client: poster, access: postedAs, textOnly: content !== postAt(index).rendered,
+      messageTs, client: poster, access: postedAs, textOnly: asTextOnly,
       ...routinePostSteps(typeof content === 'string' ? undefined : content.blocks),
       ...(dayThreads[0] ? { dayThreadTs: dayThreads[0] } : {}),
     });

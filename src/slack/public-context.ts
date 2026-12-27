@@ -311,7 +311,8 @@ export async function reconcileSlackPublicContextMutation(
  * Rows of this root come from the Slack read and the thread record; across DM
  * roots only this Agent's own replies are imported. A capped forward Slack
  * scan has already dropped its stale middle (the root is kept); the thread
- * record supplies later rows. The root keeps a reserved share of the budget.
+ * record supplies later rows. The root keeps a reserved share of the budget,
+ * and more when the newer messages leave room.
  */
 export async function assembleRetainedSlackContext(
   context: SlackTurnContext,
@@ -389,7 +390,10 @@ export async function assembleRetainedSlackContext(
   const maxMessages = options.maxMessages ?? DEFAULT_MAX_MESSAGES;
   const visible = rest.slice(-(root ? Math.max(0, maxMessages - 1) : maxMessages));
   if (visible.length < rest.length) degradations.push('slack_context.prompt:bounded');
-  const rootText = root ? truncatePublicText(root.text, ROOT_RESERVED_CHARS) : '';
+  const visibleChars = visible.reduce((sum, message) => sum + message.text.length, 0);
+  const rootText = root
+    ? truncatePublicText(root.text, Math.max(ROOT_RESERVED_CHARS, MAX_SLACK_PUBLIC_HANDOFF_CHARS - visibleChars))
+    : '';
   if (root && rootText.length < root.text.length) degradations.push('slack_context.prompt:bounded');
   let remaining = MAX_SLACK_PUBLIC_HANDOFF_CHARS - rootText.length;
   const bounded = [];
@@ -413,7 +417,7 @@ export async function assembleRetainedSlackContext(
   };
 }
 
-/** Share of the context character budget kept for a thread's first message. */
+/** Share of the context character budget always kept for a thread's first message; it also takes what newer messages leave. */
 const ROOT_RESERVED_CHARS = 1_500;
 
 /**
