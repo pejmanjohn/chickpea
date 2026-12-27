@@ -148,7 +148,7 @@ for (const [provider, model, funding] of profiles) test(provider === 'openai'
     assert.deepEqual(calls, [
       'config.getWorkspaceInstallation', 'identity.provisionSlackMember', 'config.listAgents',
       'config.listAgentChannelGrants', 'config.getAgentThreadRoute', 'config.putAgentThreadRoute', 'snapshots.get',
-      'config.getWorkspaceModelDefault', 'settings.getSetting', 'settings.getSetting', 'config.getModelConnections',
+      'config.getModelConnections', 'config.getWorkspaceModelDefault', 'settings.getSettings',
       ...attribution, 'slackState.admitCanonical', 'config.putSlackPublicContext',
     ]);
     assert.deepEqual(fundingCalls, env ? ['inst_admission'] : []);

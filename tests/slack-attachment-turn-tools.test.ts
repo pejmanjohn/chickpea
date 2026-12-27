@@ -383,7 +383,8 @@ async function dispatchUploads(ids: string[], read: GatewayAttachmentClient['rea
     open: () => ({
       firstPermit: true,
       job: { hostId: 'host', harness: options.engine ?? 'codex', instanceId: 'thread', submissionId: randomUUID(),
-        generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: Date.now() + 30_000 },
+        generation: 1, fundingId: 'offline', expiresAt: Date.now() + 30_000,
+        model: options.engine === 'claude-code' ? 'anthropic/claude-sonnet-5' : 'openai/gpt-6-astra' },
       async exchange({ job, command }) {
         if (command.kind === 'start') message = command.turn.message;
         return { job, progress: command.kind === 'erase' ? { kind: 'erased' } : { kind: 'answer', text: 'Done.' } };

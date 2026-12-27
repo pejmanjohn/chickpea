@@ -17,6 +17,8 @@ import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sand
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT } from '../src/slack/presentation-intent.ts';
 
 const turnJobId = 'msg:C1:123.000001';
+const codexModel = 'openai/gpt-6-astra';
+const codexBudget = (272_000 * 0.9 - 128_000) * 3 - 16_384;
 const signal = new AbortController().signal;
 const tool = { name: 'orders', description: 'Look up an order', parameters: { type: 'object' } };
 const system: Message = { role: 'system', timestamp: 0, content: 'Answer in Slack.', toolsAdded: [tool] };
@@ -57,7 +59,8 @@ function harness(
       return {
         ...capabilities,
         job: { hostId: 'host', harness: capabilities.media ? 'claude-code' : 'codex', instanceId: 'thread', submissionId: randomUUID(),
-          generation: 1, fundingId: 'offline', model: 'fixture', expiresAt: expiresAt ?? Date.now() + 30_000 },
+          generation: 1, fundingId: 'offline', expiresAt: expiresAt ?? Date.now() + 30_000,
+          model: capabilities.media ? 'anthropic/claude-sonnet-5' : codexModel },
         restore(completed, check) { restores.push(completed); checks.push(check); },
         async exchange({ job, command }) {
           sent.push(command);
@@ -692,7 +695,7 @@ test('a skill can add a tool mid-turn only after the previous worker exits and t
         if (expiresAt && mode === 'revoked') authorized = false;
         return {
           job: { hostId: 'host', harness: 'codex', instanceId: 'thread', submissionId: randomUUID(), generation: 1,
-            fundingId: 'offline', model: expiresAt && mode === 'wrong model' ? 'other' : 'fixture',
+            fundingId: 'offline', model: expiresAt && mode === 'wrong model' ? 'openai/gpt-6-sol' : codexModel,
             expiresAt: expiresAt ? expiresAt + (mode === 'late' ? 1 : 0) : Date.now() + 30_000 },
           ...(mode !== 'no restore' && { restore(completed: readonly CompletedSlackTool[]) {
             if (mode === 'restore failed') throw new Error('Slack restore failed.');
@@ -814,7 +817,7 @@ test('an answer arriving after the worker lease is unusable', async (t) => {
 });
 
 test('Slack cleanup waits for a confirmed worker exit before erasing an interrupted read', async () => {
-  const route = { hostId: 'host', harness: 'codex', fundingId: 'offline', model: 'fixture' };
+  const route = { hostId: 'host', harness: 'codex', fundingId: 'offline', model: codexModel };
   const events: string[] = [];
   const worker = new PracticeWorker(route, {
     async execute(turn, permit) {
@@ -1455,7 +1458,7 @@ test('escaped excerpts fit before active history, shrink beside the catalog and 
       const prior = [request('old', 'old'), fauxAssistantMessage('x'.repeat(80_000)), request('recent', 'recent'), call(), result];
       const canonical = slackHarnessPrompt([system, ...pair], turnJobId);
       const projected = { ...canonical, reads: [{ name: tool.name, description: '', inputSchema: tool.parameters }], exactReadHistory: true };
-      const budget = (200_000 * 0.9 - 32_000) * 3 - 16_384 - 128;
+      const budget = codexBudget - 128;
       const padding = budget - Buffer.byteLength(JSON.stringify(projected)) - room;
       const mounted = { ...system, toolsAdded: [{ ...tool, description: 'x'.repeat(padding) }] };
       await turn.step([...prior, mounted, ...pair], signal);
@@ -1494,7 +1497,7 @@ test('catalog replacement budgets the actual escaped replay before reapplying th
     const next = { ...sent[0].turn, message: canonical.message, reads: [...sent[0].turn.reads,
       { name: added.name, description: added.description, inputSchema: added.parameters }] };
     const empty = [{ name: 'orders', callId: 'call', args: read.args, output: '' }];
-    const room = (200_000 * 0.9 - 32_000) * 3 - 16_384 - 2 * 128 - 256 - 2
+    const room = codexBudget - 2 * 128 - 256 - 2
       - Buffer.byteLength(JSON.stringify(next)) - Buffer.byteLength(JSON.stringify(empty));
     const output = '"'.repeat(Math.floor((room - 80) / 2));
     await turn.step([...messages, call(), { ...result, content: [{ type: 'text', text: output }] }, update], signal);
