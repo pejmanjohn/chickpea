@@ -2256,6 +2256,17 @@ for (const used of [0, 73, 200]) {
   });
 }
 
+test('Starter crosses out its later price when the host names one', async () => {
+  const summary = starter(0);
+  const named = { ...summary, earlyAccess: { ...summary.earlyAccess!, laterPriceCents: 2_500 } };
+  const shown = hero((await harness({ path: '/admin/plan', billingOffered: true, summary: named })).html());
+  assert.match(shown, /<s>\$25 a month<\/s><span class="sr-only">,<\/span> Free during early access/);
+  assertShows(shown, 'Free during early access');
+  for (const unnamed of [summary, { ...summary, earlyAccess: { ...summary.earlyAccess!, laterPriceCents: 0 } }]) {
+    assert.doesNotMatch(hero((await harness({ path: '/admin/plan', billingOffered: true, summary: unnamed })).html()), /<s>|\$/);
+  }
+});
+
 test('Team on your own AI counts tasks through upgrade and checkout', async () => {
   const summary: BillingSummary = { ...OWN_AI_TEAM, debtMicros: usd(4),
     lastPurchase: { kind: 'plan', first: true, granted: true, addedMicros: usd(50) } };

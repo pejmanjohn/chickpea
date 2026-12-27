@@ -183,6 +183,8 @@ export interface BillingSummary {
     readonly usedMicros: UsageMicros;
     readonly includedMicros: UsageMicros;
     readonly resetsAt: Date;
+    /** What the free plan costs a month once early access ends; Admin crosses it out. */
+    readonly laterPriceCents?: number;
   } | null;
   readonly rollover: { readonly remainingMicros: UsageMicros; readonly expiresAt: Date } | null;
   /**
