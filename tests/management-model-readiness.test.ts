@@ -276,3 +276,14 @@ test('a standalone deployment still needs a key for the pinned provider, and nev
     assert.deepEqual(asked, []);
   });
 });
+
+test('management refuses a new Argon pin even with a Google key', async (t) => {
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, GEMINI_API_KEY: 'fake-google-key' }, async () => {
+    const { createPinned, selfManagedModels } = await workspace(t, undefined);
+    const argon = 'google/gemini-4-argon';
+    assert.equal((await createPinned('google/gemini-4-carbon')).result.status, 'completed');
+    assert.equal((await createPinned(argon)).result.outcomes[0]?.code, 'model_provider_unavailable');
+    assert.deepEqual((await selfManagedModels(argon)).filter(id => id.startsWith('google/')),
+      ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite']);
+  });
+});

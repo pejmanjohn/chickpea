@@ -1292,10 +1292,10 @@ test('a credits installation offers Gemini only when the host funds Google', asy
     (await read<{ unavailable: string | null }>(`/admin/api/models/readiness?modelId=${encodeURIComponent(modelId)}`)).unavailable;
   const platformCredential = () =>
     resolveModelCredentialAttribution('google/gemini-3.8-flash', hostedEnv('inst_credits'), settings, usageStore);
-  const GEMINI = ['google/gemini-4-argon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'];
+  const GEMINI = ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'];
 
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
-    t.mock.timers.setTime(Date.UTC(2026, 10, 7, 12));
+    t.mock.timers.setTime(Date.UTC(2026, 11, 28));
     const withoutGoogle = new Set(EVERY_PROVIDER_FUNDED.fundedProviders);
     withoutGoogle.delete('google');
     fakePort({ fundedProviders: withoutGoogle });

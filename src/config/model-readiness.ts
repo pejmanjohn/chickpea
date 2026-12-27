@@ -1,7 +1,7 @@
 import { engineModel } from '../model-catalog/engines.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
-import { isGeminiModelId } from './gemini-models.ts';
+import { isGeminiModelId, LEGACY_GEMINI_MODEL } from './gemini-models.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import {
   modelProviderUnavailable,
@@ -22,7 +22,7 @@ export type ModelUnavailable =
   | { unavailable: ModelProviderUnavailableReason };
 
 /** Why one model cannot serve a turn now, or nothing when it can. */
-export type ModelReadiness = (modelId: string, purpose?: 'practice') => Promise<ModelUnavailable | undefined>;
+export type ModelReadiness = (modelId: string, purpose?: 'practice' | 'choice') => Promise<ModelUnavailable | undefined>;
 
 /**
  * Everything one request's readiness answers share, the funding read included.
@@ -51,6 +51,9 @@ export async function resolveModelReadiness(input: {
   const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
   return async (modelId, purpose) => {
+    if (purpose === 'choice' && modelId === LEGACY_GEMINI_MODEL) {
+      return { unavailable: 'model_unsupported', message: GEMINI_UNSUPPORTED_TEXT };
+    }
     const vendor = modelId.split('/')[0]!;
     if (workspaceVendor(vendor)) {
       const selection = input.selections?.[vendor];
@@ -68,7 +71,7 @@ export async function resolveModelReadiness(input: {
       }
       const view = await read;
       const route = await resolveModelRoute(modelId, { getModelConnection: async () => view }, env, undefined,
-        view.method === 'subscription' ? undefined : await funding, purpose ? undefined : 'choice');
+        view.method === 'subscription' ? undefined : await funding, purpose === 'practice' ? undefined : 'choice');
       if (!route) return { unavailable: 'credential_missing' };
       if (route.harness !== 'standard') return undefined;
     }
@@ -120,8 +123,8 @@ export async function activeCatalogCompatibilityError(
   return undefined;
 }
 
-const GEMINI_UNSUPPORTED_TEXT =
-  'Chickpea does not offer this Gemini model. Choose Gemini 4 Argon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.';
+export const GEMINI_UNSUPPORTED_TEXT =
+  'Chickpea does not offer this Gemini model. Choose Gemini Carbon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.';
 
 export function workersAiStatus(env: PlatformEnv | undefined): ProviderKeySource {
   // Deployment-funded: not offered to an installation of a deployment serving many.

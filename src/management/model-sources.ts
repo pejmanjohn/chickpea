@@ -93,10 +93,11 @@ export function createManagementModelSources(input: {
         }),
       };
     },
-    async workspaceModelRefusal({ role, model, effort }) {
+    async workspaceModelRefusal({ role, model, effort, currentModel }) {
       return workspaceModelChoiceRefusal({
         role,
         modelId: model,
+        currentModel,
         effort,
         settings,
         env,

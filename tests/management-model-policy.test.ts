@@ -783,3 +783,17 @@ test('both doors accept the model operations and refuse a role or model they do 
     assert.equal(v.safeParse(managementOperationValibotSchema, operation).success, false, JSON.stringify(operation));
   }
 });
+
+test('management can keep an Argon default but cannot set it anew', async (t) => {
+  await withEnv(NO_DEPLOYMENT_KEYS, async () => {
+    const { f, service, workspaceId } = await workspace(t);
+    const model = 'google/gemini-4-argon';
+    const choose = (expectedRevision: number) => apply(service, ownerMcpContext(f), [{
+      itemId: 'chat', kind: 'set_workspace_model', role: 'chat', model, modelEffort: 'low', expectedRevision,
+    }]);
+    assert.equal((await choose(1)).outcomes[0]?.code, 'invalid_request');
+    await f.config.putWorkspaceModelDefault({ workspaceId, modelId: model, provenance: 'admin_selected' });
+    assert.equal((await choose(2)).status, 'completed');
+    assert.equal((await f.config.getWorkspaceModelDefault(workspaceId))?.modelId, model);
+  });
+});

@@ -160,7 +160,7 @@ type OnboardingFixture = {
   revision: string;
   workspace: { id: string; name: string | null } | null;
   channel: { id: string; name: string } | null;
-  providerId?: 'cloudflare' | 'anthropic' | 'openai' | 'openrouter' | null;
+  providerId?: 'cloudflare' | 'anthropic' | 'openai' | 'openrouter' | 'google' | null;
   modelId?: string | null;
   slackAppId?: string | null;
   tryStartedAt: number | null;
@@ -521,6 +521,7 @@ type ModelCatalogStatusFixture = {
   lkgAvailable: boolean;
 };
 type WorkspaceDefaultFixture = {
+  modelName?: string;
   workspaceId: string;
   modelId: string | null;
   revision: number;
@@ -16443,6 +16444,26 @@ test('a Workspace default conflict preserves the selected model and current revi
   });
 });
 
+test('Settings shows Argon only as the saved default and keeps it out of the coding picker', async () => {
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/settings/providers',
+    workspaceDefault: {
+      workspaceId: 'T_DESIGN', modelId: 'google/gemini-4-argon', modelName: 'Gemini 4 Argon',
+      revision: 2, provenance: 'admin_selected', runtimeContract: 'chickpea-v1', live: true,
+      inheritingAgentCount: 0, health: { status: 'ready', providerId: 'google' },
+    },
+    modelProviders: [{
+      id: 'google', configured: true, source: 'stored',
+      suggestions: ['google/gemini-4-carbon'], modelNames: { 'google/gemini-4-carbon': 'Gemini Carbon' },
+    }],
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /<option value="google\/gemini-4-argon" selected>Gemini 4 Argon · google\/gemini-4-argon<\/option>/);
+  assert.equal(html.match(/<option value="google\/gemini-4-argon"/g)?.length, 1);
+  assert.match(html, /<option value="google\/gemini-4-carbon">Gemini Carbon · google\/gemini-4-carbon<\/option>/);
+});
+
 test('Settings distinguishes pending activation and static provider repair', async () => {
   const harness = runAdminPageHarness({
     initialPath: '/admin/settings/providers',
@@ -19714,8 +19735,8 @@ test('the profile Model picker names each model beside its id and finds it by na
         id: 'google',
         configured: true,
         source: 'registered in src/app.ts',
-        suggestions: ['google/gemini-4-argon'],
-        modelNames: { 'google/gemini-4-argon': 'Gemini 4 Argon' },
+        suggestions: ['google/gemini-4-carbon'],
+        modelNames: { 'google/gemini-4-carbon': 'Gemini Carbon' },
       },
       {
         id: 'openrouter',
@@ -19737,14 +19758,14 @@ test('the profile Model picker names each model beside its id and finds it by na
 
   let html = harness.app.innerHTML;
   assert.match(html, /<div class="combo-group">Google Gemini<span class="src">· via your key<\/span><\/div>/);
-  assert.match(html, /data-model="google\/gemini-4-argon"><span class="combo-name">Gemini 4 Argon<\/span><span class="combo-id"> · google\/gemini-4-argon<\/span><\/button>/);
+  assert.match(html, /data-model="google\/gemini-4-carbon"><span class="combo-name">Gemini Carbon<\/span><span class="combo-id"> · google\/gemini-4-carbon<\/span><\/button>/);
   assert.match(html, /data-model="openrouter\/acme\/ops-large">openrouter\/acme\/ops-large<\/button>/);
 
-  // "gemini 4" is in the name only; the id spells it gemini-4.
-  input({ target: inputTarget({ 'data-action': 'profile-model' }, 'Gemini 4') });
+  // "Gemini Carbon" is in the name only.
+  input({ target: inputTarget({ 'data-action': 'profile-model' }, 'Gemini Carbon') });
   await flushAsync();
   html = harness.app.innerHTML;
-  assert.match(html, /data-model="google\/gemini-4-argon"/);
+  assert.match(html, /data-model="google\/gemini-4-carbon"/);
   assert.doesNotMatch(html, /data-model="openrouter\//);
 });
 
@@ -22541,6 +22562,23 @@ test('an own-key provider step whose providers cannot load says so, and Try agai
   await flushAsync();
   assert.match(harness.app.innerHTML, /Choose your model provider/);
   assert.doesNotMatch(harness.app.innerHTML, /could not load/);
+});
+
+test('Google onboarding recommends Flash even though Carbon is the first choice', async () => {
+  const harness = runAdminPageHarness({
+    initialPath: '/admin/onboarding',
+    onboarding: { ...onboardingAt('choose_model'), providerId: 'google' },
+    modelProviders: [{
+      id: 'google', configured: true, source: 'stored',
+      suggestions: ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'],
+    }],
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /<option value="google\/gemini-4-carbon">/);
+  assert.match(html, /<option value="google\/gemini-3\.8-flash" selected>gemini-3\.8-flash · recommended<\/option>/);
+  assert.match(html, /Gemini Carbon costs more/);
+  assert.doesNotMatch(html, /argon/i);
 });
 
 test('hosted onboarding opens at Choose provider with Slack done, offering API keys only', async () => {

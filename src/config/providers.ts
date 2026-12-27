@@ -1,4 +1,4 @@
-import { GEMINI_MODELS } from './gemini-models.ts';
+import { OFFERED_GEMINI_MODELS } from './gemini-models.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 
 // The shared runtime bootstrap records the deployment lanes available in
@@ -70,7 +70,7 @@ const BUILTIN_ENV_PROVIDERS: readonly ProviderCatalogEntry[] = [
   {
     id: 'google',
     envVars: ['GEMINI_API_KEY'],
-    suggestions: Object.keys(GEMINI_MODELS).map((id) => `google/${id}`),
+    suggestions: Object.keys(OFFERED_GEMINI_MODELS).map((id) => `google/${id}`),
   },
   {
     id: 'cloudflare-workers-ai',

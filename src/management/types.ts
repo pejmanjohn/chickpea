@@ -1295,6 +1295,7 @@ export interface ManagementModelSources {
     providers: Array<{ id: ManagementModelProviderId; access?: ManagementModelAccess }>;
   }>;
   workspaceModelRefusal(input: {
+    currentModel: string | null;
     role: ModelRole;
     model: string | null;
     effort: ModelEffort | undefined;
