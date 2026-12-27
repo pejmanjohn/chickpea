@@ -1,9 +1,8 @@
 import { specs } from '../sandbox/native/engine-spec.ts';
-import { decodeEngineDocument, parseEngineDocument } from './engine-schema.ts';
+import { ENGINE_LIST_MAX_BYTES, decodeEngineDocument, parseEngineDocument } from './engine-schema.ts';
 import { sha256Hex } from '../security/digest.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import {
-  MODEL_CATALOG_MAX_BYTES,
   parseModelCatalogBytes,
   parseModelCatalogValue,
   type ModelCatalogDocumentV1,
@@ -62,7 +61,10 @@ export async function readModelCatalogMode(settings: SettingsStore): Promise<Mod
 
 export function catalogStore<D extends { revision: number }>(descriptor: {
   keys: typeof MODEL_CATALOG_SETTING_KEYS | typeof ENGINE_MODEL_SETTING_KEYS;
-  parseBytes(bytes: Uint8Array): D;
+  parseBytes(bytes: Uint8Array): { document: D; source?: unknown };
+  /** A later engine pin may understand rows this installation had to skip. */
+  preserveSource?: boolean;
+  replaceInvalid?: boolean;
   parseValue(value: unknown): D;
 }) {
   const lkgKey = descriptor.keys.lkg;
@@ -83,7 +85,7 @@ export function catalogStore<D extends { revision: number }>(descriptor: {
     // Parse and hash one defensive copy here, at the persistence boundary. A
     // caller cannot pair trusted-looking metadata with different fetched bytes.
     const bytes = Uint8Array.from(candidate.bytes);
-    const document = descriptor.parseBytes(bytes);
+    const { document, source } = descriptor.parseBytes(bytes);
     const sha256 = await sha256Hex(bytes);
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
       const currentRaw = await settings.getSetting(lkgKey);
@@ -92,7 +94,7 @@ export function catalogStore<D extends { revision: number }>(descriptor: {
         try { current = parse(currentRaw); }
         catch (error) {
           // A corrupt engine list can be replaced under the same CAS fence.
-          if (descriptor.keys !== ENGINE_MODEL_SETTING_KEYS) throw error;
+          if (!descriptor.replaceInvalid) throw error;
         }
       }
       if (current) {
@@ -110,7 +112,7 @@ export function catalogStore<D extends { revision: number }>(descriptor: {
           key: lkgKey,
           value: currentRaw ?? null,
         },
-        set: [{ key: lkgKey, value: JSON.stringify(next) }],
+        set: [{ key: lkgKey, value: JSON.stringify(source ? { ...next, document: source } : next) }],
       });
       if (stored) {
         return {
@@ -150,9 +152,10 @@ export function catalogStore<D extends { revision: number }>(descriptor: {
         ? { lastModified: boundedHeader(metadata.lastModified, 'lastModified', 128) }
         : current.lastModified ? { lastModified: current.lastModified } : {}),
     };
+    const persisted = descriptor.preserveSource ? { ...next, document: JSON.parse(raw).document } : next;
     const updated = await settings.applySettingsPatch({
       expected: { key: lkgKey, value: raw },
-      set: [{ key: lkgKey, value: JSON.stringify(next) }],
+      set: [{ key: lkgKey, value: JSON.stringify(persisted) }],
     });
     return updated ? next : (await read(settings)) ?? current;
   }
@@ -259,15 +262,20 @@ export function catalogStore<D extends { revision: number }>(descriptor: {
 
 export const engineStore = catalogStore({
   keys: ENGINE_MODEL_SETTING_KEYS,
-  parseBytes: bytes => parseEngineDocument(decodeEngineDocument(bytes), specs),
+  preserveSource: true,
+  replaceInvalid: true,
+  parseBytes: bytes => {
+    const source = decodeEngineDocument(bytes);
+    return { document: parseEngineDocument(source, specs), source };
+  },
   parseValue: value => {
-    if (new TextEncoder().encode(JSON.stringify(value)).length > MODEL_CATALOG_MAX_BYTES) throw new Error('Engine catalog oversized');
+    if (new TextEncoder().encode(JSON.stringify(value)).length > ENGINE_LIST_MAX_BYTES) throw new Error('Engine catalog oversized');
     return parseEngineDocument(value, specs);
   },
 });
 
 export const modelStore = catalogStore({
-  keys: MODEL_CATALOG_SETTING_KEYS, parseBytes: parseModelCatalogBytes, parseValue: parseModelCatalogValue,
+  keys: MODEL_CATALOG_SETTING_KEYS, parseBytes: bytes => ({ document: parseModelCatalogBytes(bytes) }), parseValue: parseModelCatalogValue,
 });
 export const {
   read: readModelCatalogLkg, accept: acceptModelCatalogCandidate, touch: touchModelCatalogLkg,

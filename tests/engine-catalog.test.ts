@@ -55,6 +55,8 @@ test('engine refresh has its own hourly lease, validator, URL and last good copy
   const now = () => 100;
   const options = { settings, now, env: { CHICKPEA_ENGINE_MODELS_URL: 'https://example.org/engines' } };
   const current = document();
+  const future = { ...row, id: 'gpt-902', minVersion: '999.0.0' };
+  current.engines.codex.push(future);
   const fetch: typeof globalThis.fetch = async (url, init) => {
     assert.equal(String(url), options.env.CHICKPEA_ENGINE_MODELS_URL);
     assert.equal(init?.redirect, 'manual');
@@ -73,6 +75,9 @@ test('engine refresh has its own hourly lease, validator, URL and last good copy
     },
   });
   assert.equal(modified.status, 'not_modified');
+  // A pin upgrade must recover the skipped row even after a 304.
+  const persisted = JSON.parse((await settings.getSetting(ENGINE_MODEL_SETTING_KEYS.lkg))!);
+  assert.deepEqual(parseEngineDocument(persisted.document, { ...specs, codex: { version: '999.0.0' } }).engines.codex, [row, future]);
   for (const response of [new Response(null, { status: 302 }), new Response(null, { status: 503 }),
     new Response(' '.repeat(128 * 1024 + 1)), Response.json({ ...current, schemaVersion: 2 })]) {
     assert.equal((await refreshEngineModels({ ...forced, fetch: async () => response })).status, 'failed');

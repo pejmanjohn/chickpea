@@ -2,10 +2,7 @@
 import { MODEL_EFFORTS, isModelEffort, type ModelEffort } from '../config/effort-levels.ts';
 import type { EngineId } from '../sandbox/native/engine-spec.ts';
 
-export const engineShapes = {
-  'claude-code': { provider: 'anthropic/', pattern: /^anthropic\/claude-[a-z0-9]+(?:[.-][a-z0-9]+)*$/ },
-  codex: { provider: 'openai/', pattern: /^openai\/gpt-\d+(?:\.\d+)?(?:-[a-z0-9]+)*$/ },
-} as const satisfies Record<EngineId, unknown>;
+import { engineShapes } from './engine-shapes.ts';
 
 export interface EngineModel {
   id: string;
