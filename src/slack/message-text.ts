@@ -14,7 +14,7 @@ import { preserveSlackRichTextLinks } from './rich-text-links.ts';
 
 /** Drawn from blocks and attachments per message: an alert with its fields fits. */
 const MAX_SLACK_MESSAGE_EXTRA_CHARS = 4_000;
-/** The same for a message with cards: the ten full ones present_cards takes fit. */
+/** The same for a message with cards: ten long ones with ordinary links fit. */
 const MAX_SLACK_CARD_MESSAGE_EXTRA_CHARS = 8_000;
 const MAX_PART_CHARS = 1_500;
 const MAX_PARTS = 24;
@@ -45,16 +45,18 @@ export function slackMessageText(message: SlackMessageContentSource): string {
   const parts: string[] = [];
   let maxExtraChars = MAX_SLACK_MESSAGE_EXTRA_CHARS;
   const seen = (value: string) => base.includes(value) || parts.some((part) => part.includes(value));
-  const add = (value: unknown) => {
-    if (parts.length >= MAX_PARTS || typeof value !== 'string') return;
-    const trimmed = value.trim();
-    if (!trimmed || seen(trimmed)) return;
-    parts.push(trimmed.length > MAX_PART_CHARS ? `${trimmed.slice(0, MAX_PART_CHARS)}…` : trimmed);
+  const push = (value: string) => {
+    if (parts.length >= MAX_PARTS || !value) return;
+    parts.push(value.length > MAX_PART_CHARS ? `${value.slice(0, MAX_PART_CHARS)}…` : value);
   };
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && !seen(value.trim())) push(value.trim());
+  };
+  // Every card counts, even one whose words the message or another card repeats.
   const addCard = (card: unknown) => {
     if (!isRecord(card)) return;
     maxExtraChars = MAX_SLACK_CARD_MESSAGE_EXTRA_CHARS;
-    add(cardText(card));
+    push(cardText(card));
   };
   for (const block of Array.isArray(message.blocks) ? message.blocks : []) {
     if (!isRecord(block)) continue;
@@ -179,17 +181,21 @@ function textObject(value: unknown): string | undefined {
   return typeof value.text === 'string' ? value.text : undefined;
 }
 
-/** One card as a person sees it, its buttons last. Slack's fallback text for a card is only its title and subtitle. */
+/**
+ * One card as a person sees it; Slack's fallback text for a card is only its
+ * title and subtitle. The labels are bracketed as a note about the card, not
+ * words to copy into a reply, and come before the links, which can be long.
+ */
 function cardText(card: Record<string, unknown>): string {
   const buttons = (Array.isArray(card.actions) ? card.actions : []).flatMap((action) => {
     const label = isRecord(action) ? textObject(action.text) : undefined;
-    if (!label) return [];
-    return [typeof action.url === 'string' ? `${label} (${action.url})` : label];
+    return label ? [{ label, url: (action as { url?: unknown }).url }] : [];
   });
   return [
     textObject(card.title), textObject(card.subtitle), textObject(card.body), textObject(card.subtext),
-    buttons.length ? `Buttons: ${buttons.join(' | ')}` : undefined,
-  ].filter(Boolean).join('\n');
+    buttons.length ? `[card buttons: ${buttons.map(({ label }) => label).join(' | ')}]` : undefined,
+    ...buttons.map(({ label, url }) => typeof url === 'string' ? `${label}: ${url}` : undefined),
+  ].filter(Boolean).join('\n').trim();
 }
 
 function isLinkPreview(attachment: Record<string, unknown>): boolean {

@@ -542,7 +542,7 @@ test('cards, a chart, details and a table render in a scheduled post, and its ca
   for (const fallback of ['Spend reached 92%', 'Spring sale', 'Spend by hour', 'Campaign spend so far today']) {
     assert.ok(post.text?.includes(fallback), `the text fallback carries ${fallback}`);
   }
-  assert.equal(await f.recorded(post.ts), `${MESSAGE}\n*Campaigns over pace*\nSpring sale\n118% of pace\nButtons: Pause it`,
+  assert.equal(await f.recorded(post.ts), `${MESSAGE}\n*Campaigns over pace*\nSpring sale\n118% of pace\n[card buttons: Pause it]`,
     'a reply under the post reaches an Agent that can read its cards');
   const set = await f.surface(cards);
   assert.equal(set?.status, 'open');

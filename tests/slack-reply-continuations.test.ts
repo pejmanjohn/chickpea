@@ -591,7 +591,7 @@ test('a long streamed answer whose stream expired posts part 1 fresh and its con
 
 test('the message that closes a reply is recorded with the cards it carries, on a replay too', async () => {
   const components = renderCards({ cards: [{ title: 'Billing page', actions: [{ label: 'Review' }] }] }, 'a'.repeat(32));
-  const cards = '\nBilling page\nButtons: Review';
+  const cards = '\nBilling page\n[card buttons: Review]';
   for (const text of ['One step is left.', longPlan()]) {
     const h = harness();
     try {

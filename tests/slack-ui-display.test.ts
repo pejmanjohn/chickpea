@@ -197,12 +197,12 @@ test('where no click can be admitted (group DMs, legacy DM sessions), cards keep
 test('button labels typed into a card\'s text are refused, with where the labels go instead', () => {
   const run = (card: Record<string, string>, requestButtons = true) => createDisplayTools(() => undefined, { requestButtons })
     .cards.run({ data: { cards: [{ title: 'Checkout' }, { title: 'Billing', ...card }] }, toolCallId: 'c1' });
-  for (const typed of ['Buttons: Review | Skip', 'Seen today. Buttons: Review', '- *Buttons*: Review', 'Evidence\n[Button]: Review']) {
+  for (const typed of ['Buttons: Review | Skip', 'Seen today. Action buttons: Review | Skip', '- *Buttons*: Review | Skip', 'Evidence\n[card buttons: Review | Skip]']) {
     assert.throws(() => run({ body: typed }), /cards\[1\]\.body lists buttons as text.*put each label in that card's actions/s, typed);
   }
   assert.throws(() => run({ footnote: 'Buttons: Review | Skip' }), /cards\[1\]\.footnote/);
   assert.throws(() => run({ footnote: 'Buttons: Review | Skip' }, false), /only buttons that open a link/);
-  for (const plain of ['Fix two buttons: save and cancel', 'The button is hidden on mobile', 'Radio-buttons: two are broken']) {
+  for (const plain of ['Button: fix hover state on checkout', 'Seen today. Buttons: padding is off (design-system)', 'Fix two buttons: save and cancel', 'Checkout | Billing']) {
     assert.match(run({ body: plain }).output, /Cards recorded/, plain);
   }
 });

@@ -178,16 +178,25 @@ test('a card reads as a person sees it, its evidence, buttons and links included
     for (let card = 1; card <= count; card += 1) {
       assert.ok(text.includes([
         `Ticket ${card}`, `Raise priority ${card}`, `Evidence ${card}`, `Reviewed ${card}`,
-        `Buttons: Open (https://tickets.example.com/${card}) | Raise ${card} | Skip`,
+        `[card buttons: Open | Raise ${card} | Skip]`, `Open: https://tickets.example.com/${card}`,
       ].join('\n')), text);
     }
   }
 });
 
-test('the ten full cards one set may hold are all read', () => {
+test('ten long cards are all read', () => {
   const { blocks } = postedCards(10, '.'.repeat(185));
   const text = slackMessageText({ text: 'Ten tickets came in.', blocks });
-  assert.ok(text.endsWith('Raise 10 | Skip'), `read ${text.length} chars, ending ${text.slice(-60)}`);
+  assert.ok(text.endsWith('[card buttons: Open | Raise 10 | Skip]\nOpen: https://tickets.example.com/10'), `read ${text.length} chars, ending ${text.slice(-60)}`);
+});
+
+test('a long link never costs a card its button labels, and a repeated card is still counted', () => {
+  const card = (title: string, link?: string) => ({ title, ...(link ? { link } : {}), actions: [{ label: 'Review' }] });
+  const read = (cards: Array<ReturnType<typeof card> | { title: string }>) =>
+    slackMessageText({ text: 'Billing is ready.', blocks: renderCards(validatePresentCards({ cards }), 'a'.repeat(32)).blocks });
+  assert.match(read([card('Refund', `https://files.example.com/export?signature=${'s'.repeat(2_500)}`)]), /\[card buttons: Open \| Review\]/);
+  assert.equal(read([{ title: 'Billing' }, card('Refund'), card('Refund')]),
+    'Billing is ready.\nBilling\nRefund\n[card buttons: Review]\nRefund\n[card buttons: Review]');
 });
 
 test('extracted block and attachment text is capped; a person\'s own text is not', () => {
@@ -630,7 +639,7 @@ test('a later turn that reads the record sees the cards a reply carried', async 
     const assembled = await assembleRetainedSlackContext(context, turn(), { store, agentId: 'agent_oncall' });
     const reply = assembled.messages.find((message) => message.ts === '1005.000100')?.text ?? '';
     assert.match(reply, /^Three tickets came in\./);
-    assert.match(reply, /Ticket 3\nRaise priority 3\nEvidence 3\nReviewed 3\nButtons: Open \(\S+\) \| Raise 3 \| Skip$/);
+    assert.match(reply, /Ticket 3\nRaise priority 3\nEvidence 3\nReviewed 3\n\[card buttons: Open \| Raise 3 \| Skip\]\nOpen: \S+$/);
   });
 });
 

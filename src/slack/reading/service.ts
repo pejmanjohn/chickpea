@@ -40,7 +40,8 @@ export const SLACK_READ_NOTICE =
 
 /** Serialized result bound, like the Lists tools. */
 export const MAX_SLACK_READ_RESULT_BYTES = 32_768;
-const MIN_ROW_TEXT_CHARS = 200;
+/** Rows are cut no further than about this: a page of 100 with files then fits. */
+const MIN_ROW_TEXT_CHARS = 125;
 /** Slack reads (history or replies) one request may make across the tools. */
 export const MAX_SLACK_READS_PER_REQUEST = 20;
 /** Person lookups one request may make, in the same spirit as the read cap. */

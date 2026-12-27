@@ -705,6 +705,20 @@ test('a long message is read whole while the result fits, and only the longest r
   assert.deepEqual([short!.text, short!.truncated], ['ok', undefined]);
 });
 
+test('a full page of 100 messages with files still fits the tool limit', async () => {
+  const { createSlackReadingTools } = await import('../src/slack/reading/tools.ts');
+  for (const chars of [230, 1_000, 5_000]) {
+    const client = slackClient({ history: () => ({ ok: true, messages: Array.from({ length: 100 }, (_, index) => ({
+      user: REQUESTER, ts: `${1001 + index}.000100`, text: 'x'.repeat(chars),
+      files: [{ id: `F${index}`, name: 'weekly-report.pdf', filetype: 'pdf', size: 4_096 }],
+    })) }) });
+    const [, readChannel] = createSlackReadingTools(async () => service(client, gate(Infinity, false)));
+    const result = JSON.parse(await readChannel!.run({ data: { channel: 'C0OTHER', limit: 100 } } as never) as string);
+    assert.equal(result.status, 'ok', `${chars} characters each: ${result.code}`);
+    assert.equal(result.messages.length, 100);
+  }
+});
+
 test('a thread page Slack returns newest first reads oldest first', async () => {
   const client = slackClient({ replies: () => ({ ok: true, messages: [
     { user: REQUESTER, ts: '1.000001', thread_ts: '1.000001', text: 'root' },

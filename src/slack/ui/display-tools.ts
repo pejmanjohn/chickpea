@@ -125,8 +125,8 @@ export interface RecordedDisplayComponent extends SlackDisplayComponentPart {
 
 const part = ({ kind, spec, post }: RecordedDisplayComponent): SlackDisplayComponentPart => onPost({ kind, spec }, post ?? 1);
 
-/** "Buttons:" opening a field, a line or a phrase; "fix two buttons: save and cancel" is ordinary text. */
-const TYPED_BUTTONS = /(?:^\W*|[^\w\s-]\s*)buttons?[*_\]]*\s*:/im;
+/** "Buttons:" and labels set apart by a bar; "Button: fix hover state on checkout" is ordinary text. */
+const TYPED_BUTTONS = /\bbuttons?[*_\]]*\s*:[^\n]*\S\s*\|/i;
 
 /**
  * Button labels typed into a card's text ("Buttons: Review | Skip"),
