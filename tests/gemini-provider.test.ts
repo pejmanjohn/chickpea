@@ -4,8 +4,10 @@ import { test } from 'node:test';
 import { normalizeContext, type Api, type Model, type ModelThinkingLevel } from '@earendil-works/pi-ai';
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
 import { GOOGLE_MODELS } from '@earendil-works/pi-ai/providers/google.models';
+import type { FlueExecutionContext, FlueExecutionOperation } from '@flue/runtime';
 import { resolveModel } from '@flue/runtime/internal';
 
+import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { GEMINI_MODELS } from '../src/config/gemini-models.ts';
 import {
   decorateGeminiPayloadStreams,
@@ -25,6 +27,7 @@ import { validateProviderApiKey, ProviderKeyRejectedError } from '../src/config/
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { getBuiltinModel } from '../src/model-catalog/pi-builtin-models.ts';
 import { hasCredentialLikeContent, redactCredentialLikeContent } from '../src/security/content-validation.ts';
+import { responseMetadataInterceptor } from '../src/usage/response-metadata.ts';
 import { withEnv } from './helpers/env.ts';
 import { FAKE_PROVIDER_KEYS, FakeProvidersBackend } from './helpers/fake-providers.ts';
 
@@ -228,6 +231,26 @@ test('Gemini key validation sends the key in a header, never the URL, and lists 
   } finally {
     globalThis.fetch = previous;
   }
+});
+
+test('a Slack Agent\'s reply reaches Google, though pi-ai\'s Gemini adapter refuses the fetch that times other providers', async () => {
+  await withEnv({ GEMINI_API_KEY: FAKE_PROVIDER_KEYS.google, GEMINI_BASE_URL: BASE_URL }, async () => {
+    invalidateProviderKeyCache();
+    configureModelAccessResolver(installationModelAccessResolver);
+    registerBuiltinPiProvider('google');
+    const model = resolveModel('google/gemini-3.8-flash');
+    const requests = await withGeminiWire(async (sent) => {
+      await responseMetadataInterceptor({ type: 'agent' } as FlueExecutionOperation, { agentName: CHICKPEA_SLACK_AGENT_NAME } as FlueExecutionContext, () =>
+        withStatelessModelAccess('google/gemini-3.8-flash', { env: undefined, runId: 'gemini-reply', purpose: 'reply' }, async () => {
+          const { providerStreamsForModel } = await import('../src/config/pi-provider.ts');
+          const result = await providerStreamsForModel(model).streamSimple(model, context(), { maxRetries: 0 }).result();
+          assert.equal(result.stopReason, 'stop', result.errorMessage ?? 'the stream ended without stopping');
+        }));
+      return sent;
+    });
+    assert.equal(requests.length, 1);
+  });
+  invalidateProviderKeyCache();
 });
 
 test('a turn on the registered Google provider carries the key in x-goog-api-key and its base URL path', async () => {
