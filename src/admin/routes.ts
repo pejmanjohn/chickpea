@@ -2943,7 +2943,10 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   const agentModelsForRequest = async (c: Context): Promise<AgentProjectionModels> => {
     const env = c.env as PlatformEnv | undefined;
     const [choices] = await Promise.all([store(c).getModelConnections(env), loadModelCatalog(settings(c), env)]);
-    const methods = { openai: choices.openai?.method ?? null, anthropic: choices.anthropic?.method ?? null };
+    const methods = {
+      ...(choices.openai && { openai: choices.openai.method }),
+      ...(choices.anthropic && { anthropic: choices.anthropic.method }),
+    };
     const resolved = new Map<string, Promise<ModelEffort[]>>();
     return {
       efforts: (model) => {
@@ -7692,7 +7695,6 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (!installation) {
       return c.json({ error: 'workspace_installation_required' }, 409);
     }
-    await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
     return c.json({
       workspaceDefault: await workspaceModelDefaultProjection({
         installation,
@@ -14396,18 +14398,16 @@ async function workspaceModelDefaultProjection(input: {
   platformEnv: PlatformEnv | undefined;
   runtimeProviders: RuntimeModelProvider[];
 }): Promise<WorkspaceModelDefaultProjection> {
-  const [workspaceDefault, agents, unavailable] = await Promise.all([
+  const [workspaceDefault, agents, { workspaceVendor, workerSelection }] = await Promise.all([
     input.configStore.getWorkspaceModelDefault(input.installation.workspaceId),
     input.configStore.listUserAgents(),
-    resolveModelReadiness({
-      settings: input.settingsStore,
-      env: input.platformEnv,
-      runtimeProviders: input.runtimeProviders,
-    }),
+    import('../config/model-routing.ts'),
   ]);
   const modelId = workspaceDefault?.modelId ?? null;
   const separator = modelId?.indexOf('/') ?? -1;
   const providerId = modelId && separator > 0 ? modelId.slice(0, separator) : null;
+  const selection = providerId && workspaceVendor(providerId)
+    ? await workerSelection(providerId, input.platformEnv, input.settingsStore) : undefined;
   let health: WorkspaceModelDefaultProjection['health'];
   if (!workspaceDefault || !modelId) {
     health = {
@@ -14424,6 +14424,12 @@ async function workspaceModelDefaultProjection(input: {
       repairPath: '/admin/settings/providers',
     };
   } else {
+    const unavailable = await resolveModelReadiness({
+      settings: input.settingsStore,
+      env: input.platformEnv,
+      runtimeProviders: input.runtimeProviders,
+      selections: selection ? { [selection.vendor]: selection } : {},
+    });
     const answer = await unavailable(modelId);
     health = answer
       ? {
@@ -14441,6 +14447,8 @@ async function workspaceModelDefaultProjection(input: {
     ...await modelEffortProjection(modelId, workspaceDefault?.effort, (model) => resolveModelEfforts(model, {
       settings: input.settingsStore,
       env: input.platformEnv,
+      catalogLoaded: true,
+      methods: selection ? { [selection.vendor]: selection.method } : {},
     })),
     revision: workspaceDefault?.revision ?? 0,
     provenance: workspaceDefault?.provenance ?? 'migration_pending',

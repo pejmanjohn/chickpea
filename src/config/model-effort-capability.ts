@@ -59,8 +59,10 @@ async function keyProviderEfforts(
     case 'openai': {
       const { settings, env } = dependencies;
       if (!dependencies.catalogLoaded) await loadModelCatalog(settings, env);
-      const method = dependencies.methods?.[provider] ??
-        (await (await import('./model-routing.ts')).workerSelection(provider, env, settings)).method;
+      const shared = dependencies.methods?.[provider];
+      const method = shared === undefined
+        ? (await (await import('./model-routing.ts')).workerSelection(provider, env, settings)).method
+        : shared;
       if (!method) throw (await import('./installation-model-access.ts')).providerSetupRequired(provider, true);
       if (method === 'subscription') return [...(engineModel(subscriptionEngines[provider], canonicalModel, env)?.efforts ?? [])];
       const route = resolveActiveCatalogRoute(canonicalModel, provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key', env);

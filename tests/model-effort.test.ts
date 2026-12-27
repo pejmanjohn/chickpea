@@ -50,6 +50,16 @@ test('each lane offers the efforts its runtime model accepts', async () => {
   });
 });
 
+test('a shared connection without a method cannot fall through to another settings read', async t => {
+  await withSettings(async settings => {
+    const reads = t.mock.method(settings, 'getSettings');
+    await assert.rejects(resolveModelEfforts('openai/gpt-6-astra', {
+      settings, catalogLoaded: true, methods: { openai: null },
+    }), /needs setup/);
+    assert.equal(reads.mock.callCount(), 0);
+  });
+});
+
 test('the ChatGPT subscription never offers max', async () => {
   await withSettings(async (settings) => {
     await settings.setSetting(OPENAI_AUTH_METHOD_SETTING_KEY, 'subscription');
