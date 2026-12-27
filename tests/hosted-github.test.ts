@@ -482,6 +482,25 @@ test('X1: a grant save names the installation\'s binding for its account, and re
   assert.deepEqual(fetched, []);
 });
 
+test('an account connected a moment ago serves an Agent save and Settings at once, though this isolate cached the list without it', async (t) => {
+  const port = platform(t);
+  github(t);
+  port.bindings.set(INSTALLATION_A, []);
+  const { request } = hostedAdmin(t);
+  const status = async () => (await (await request(ENV_A, '/admin/api/github/status')).json() as { installations: { accountLogin: string }[] })
+    .installations.map(({ accountLogin }) => accountLogin);
+  const create = (id: string) => request(ENV_A, '/admin/api/agents', { method: 'POST', body: JSON.stringify({
+    id, name: id, instructions: 'New.', enabled: true, model: 'local-stub/coder',
+    repositories: [{ id: 'repo_a', installationId: GITHUB_A, accountLogin: 'acme-a', fullName: 'acme-a/app', enabled: true }],
+  }) });
+  assert.equal((await create('agent-early')).status, 400);
+  port.bindings.set(INSTALLATION_A, [binding(GITHUB_A, 'acme-a')]);
+  const created = await create('agent-new');
+  assert.equal(created.status, 201, await created.clone().text());
+  port.bindings.set(INSTALLATION_A, [binding(GITHUB_A, 'acme-a'), binding(GITHUB_B + 1, 'acme-second')]);
+  assert.deepEqual(await status(), ['acme-a', 'acme-second']);
+});
+
 test('X1 standalone: a grant save stores the installation ID it was given, as before', async (t) => {
   const { store, request } = hostedAdmin(t, [agent()]);
   const grant = { id: 'repo_b', installationId: GITHUB_B, accountLogin: 'acme-b', fullName: 'acme-b/app', enabled: true };
