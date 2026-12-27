@@ -44,7 +44,8 @@ const grant = { providerId: 'local-stub' as const, installationId: 'test', runId
   credentialRefId: 'workspace', credentialVersion: 1, fundingSource: 'customer' as const };
 
 async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv) {
-  const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
+  const model = engine === 'claude-code' ? 'anthropic/claude-sonnet-4-6'
+    : env ? 'openai/gpt-6-astra' : 'openai/gpt-5.5';
   const id = model.split('/')[1]!;
   const route = { agentId: agent.id, engine, ownerMembershipId: owner };
   const native = engineRuntimeModel(route, model);

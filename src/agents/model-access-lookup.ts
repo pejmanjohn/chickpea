@@ -83,6 +83,7 @@ import {
   type AttemptModelAccess,
 } from '../config/model-access.ts';
 import {
+  getSettingsStore,
   getRoutineStore,
   getSlackStateStore,
   isCloudflareTarget,
@@ -110,12 +111,14 @@ export async function lookupAttemptModelAccess(
   const env = await agentEnv();
   const { instanceId, submissionId } = context;
   let earlyRequestId: string | undefined;
+  let envelope: import('./turn-envelope.ts').TurnEnvelopeV1 | undefined;
   let plan: RuntimePlanV2 | undefined;
   switch (context.agentName) {
     case CHICKPEA_SLACK_AGENT_NAME:
       if (instanceId && submissionId) {
         const match = await slackTurnPlan(instanceId, submissionId, env);
         plan = match?.plan;
+        envelope = match?.turnEnvelope;
         earlyRequestId = match?.earlyRequestId;
       } else if (deploymentServesManyInstallations(env)) {
         hostedRefusal('lookup', !instanceId ? 'instance' : 'submission', currentFlueObservationContext()?.target?.turnJobId, env, submissionId);
@@ -182,6 +185,10 @@ export async function lookupAttemptModelAccess(
       }
       throw error;
     }
+    const { loadEngineModels } = await import('../model-catalog/refresh.ts');
+    const { TurnSettingsView } = await import('./turn-envelope.ts');
+    const liveSettings = getSettingsStore(env);
+    await loadEngineModels(envelope ? new TurnSettingsView(liveSettings, envelope) : liveSettings, env);
     if (env && deploymentServesManyInstallations(env) && submissionId) {
       return (await import('./hosted-attempt.ts')).hostedAccess(env, plan, instanceId, submissionId);
     }
@@ -340,7 +347,7 @@ async function slackTurnPlan(
     if (hosted) hostedRefusal('lookup', live ? 'active_turn' : 'turn_ended', target.turnJobId, env, submissionId);
     return;
   }
-  return { plan, earlyRequestId: staged.early?.executionId };
+  return { plan, earlyRequestId: staged.early?.executionId, turnEnvelope: staged.turnEnvelope };
 }
 
 async function testRunPlan(

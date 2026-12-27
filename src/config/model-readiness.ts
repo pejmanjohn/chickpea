@@ -1,3 +1,4 @@
+import { engineModel } from '../model-catalog/engines.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
 import { isGeminiModelId } from './gemini-models.ts';
@@ -101,15 +102,16 @@ export async function activeCatalogCompatibilityError(
   _store: SettingsStore, env?: PlatformEnv,
 ): Promise<string | undefined> {
   if (!model) return undefined;
-  if (model.startsWith('openai/')) {
-    const lane = method === 'subscription' ? 'openai_subscription' : 'openai_api_key';
-    if (resolveActiveCatalogRoute(model, lane, env)) return undefined;
-    return method === 'subscription'
-      ? 'The selected ChatGPT subscription does not support this OpenAI model.'
-      : 'The active OpenAI API-key catalog does not support this model.';
+  if (method === 'subscription') {
+    if (model.startsWith('openai/')) return engineModel('codex', model, env)
+      ? undefined : 'The selected ChatGPT subscription does not support this OpenAI model.';
+    if (model.startsWith('anthropic/')) return engineModel('claude-code', model, env)
+      ? undefined : 'Choose a model available through the connected subscription.';
   }
-  if (model.startsWith('anthropic/') &&
-      !resolveActiveCatalogRoute(model, 'anthropic_api_key', env)) {
+  if (model.startsWith('openai/') && !resolveActiveCatalogRoute(model, 'openai_api_key', env)) {
+    return 'The active OpenAI API-key catalog does not support this model.';
+  }
+  if (model.startsWith('anthropic/') && !resolveActiveCatalogRoute(model, 'anthropic_api_key', env)) {
     return 'The active Anthropic API-key catalog does not support this model.';
   }
   if (model.startsWith('google/') && !isGeminiModelId(model.slice('google/'.length))) {

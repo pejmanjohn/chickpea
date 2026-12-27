@@ -5,10 +5,10 @@ import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
 import type { ResolvedAssignment } from './types.ts';
 import type { ConnectionView, Vendor } from './workspace-connection-record.ts';
-import { allowedForNewSubscription, parseEngineRoutes, specs } from '../sandbox/native/engine-spec.ts';
+import { parseEngineRoutes, specs } from '../sandbox/native/engine-spec.ts';
 import { PROVIDER_KEY_IDS } from './provider-key-ids.ts';
 import { credentialFundingSource, installationFunding } from './platform-funding.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { engineModel } from '../model-catalog/engines.ts';
 
 import { defaults, parseRouteOverlay, registered, row, workspaceVendor, type Payer, type FrozenToolSelections, type FrozenModelRoute } from './model-route-record.ts';
 
@@ -166,8 +166,8 @@ export async function resolveModelRoute(model: string, config: Reader, env?: Pla
     if (!matchesConnection(route, view)) return;
   }
   if (route.harness !== 'standard') {
-    const { pattern, lane } = specs[route.harness];
-    if (!pattern.test(model) || ((hosted || !frozen) && (!allowedForNewSubscription(model) || !resolveActiveCatalogRoute(model, lane, env)))) return;
+    if (!specs[route.harness].pattern.test(model)) return;
+    if ((hosted || !frozen) && !engineModel(route.harness, model, env)) return;
   }
   return route;
 }

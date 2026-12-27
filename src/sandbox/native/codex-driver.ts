@@ -578,7 +578,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         // Count JSON framing too, including the Lite catalog and instructions.
         const size = Buffer.byteLength(JSON.stringify([input.instructions, dynamicTools, injected])) +
           16_384 + reads.length * 128;
-        if (size >= codexCompactionLimit(input.model) * 4) {
+        if (size >= codexCompactionLimit(input.clientWindow ?? 272_000) * 4) {
           record('window', 'codex_context');
           throw new Error('Codex context limit exceeded.');
         }

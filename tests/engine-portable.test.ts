@@ -16,7 +16,7 @@ import { engineIds, registerHarnesses, type EngineSpec } from '../src/sandbox/na
 
 test('a registered third harness prepares, claims, spends once and reports a model answer', async t => {
   const spec: EngineSpec = {
-    pattern: /^fixture\/model$/, provider: 'anthropic/', lane: 'fixture', api: 'test',
+    pattern: /^fixture\/model$/, provider: 'anthropic/', api: 'test',
     reserved: /^reserved$/, binary: 'fixture', version: '1', prefix: 'test-', placeholder: 'fixture',
     fixedTools: false, pictures: false, modelList: false, failureTelemetry: undefined,
   };

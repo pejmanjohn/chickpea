@@ -1,14 +1,14 @@
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
-import type { ModelAuthLane } from '../model-catalog/types.ts';
+import { engineModel } from '../model-catalog/engines.ts';
+import { subscriptionEngines } from './installation-admission.ts';
 import { providerPrefix } from './model-access.ts';
 import { modelEffortsFor, type ModelEffort } from './model-effort.ts';
-import { resolveOpenAiAuthMethod } from './openai-auth.ts';
 import { openRouterModelEfforts } from './openrouter-runtime-model.ts';
 import { isProviderKeyId, type ProviderKeyId } from './provider-key-ids.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import type { OpenAiAuthMethod } from './types.ts';
+import type { ModelConnection, Vendor } from './model-routing.ts';
 import { thinkingLevelForModel } from './workers-ai-models.ts';
 
 export interface ModelEffortDependencies {
@@ -16,8 +16,8 @@ export interface ModelEffortDependencies {
   env?: PlatformEnv | undefined;
   /** The caller already loaded the stored catalog for this request, so a lookup need not. */
   catalogLoaded?: true;
-  /** The installation's OpenAI authentication, when the caller already read it for this request. */
-  openAiAuthMethod?: OpenAiAuthMethod;
+  /** Share the picker's selection instead of reading it again for each row. */
+  methods?: Partial<Record<Vendor, ModelConnection['method']>>;
 }
 
 /**
@@ -56,12 +56,16 @@ async function keyProviderEfforts(
 ): Promise<ModelEffort[]> {
   switch (provider) {
     case 'anthropic':
-      return catalogEfforts(canonicalModel, 'anthropic_api_key', dependencies);
-    // Subscription effort is bounded by the workspace route.
-    case 'openai':
-      return (dependencies.openAiAuthMethod ?? await resolveOpenAiAuthMethod(dependencies.settings)) === 'api_key'
-        ? catalogEfforts(canonicalModel, 'openai_api_key', dependencies)
-        : catalogEfforts(canonicalModel, 'openai_subscription', dependencies, 'xhigh');
+    case 'openai': {
+      const { settings, env } = dependencies;
+      if (!dependencies.catalogLoaded) await loadModelCatalog(settings, env);
+      const method = dependencies.methods?.[provider] ??
+        (await (await import('./model-routing.ts')).workerSelection(provider, env, settings)).method;
+      if (!method) throw (await import('./installation-model-access.ts')).providerSetupRequired(provider, true);
+      if (method === 'subscription') return [...(engineModel(subscriptionEngines[provider], canonicalModel, env)?.efforts ?? [])];
+      const route = resolveActiveCatalogRoute(canonicalModel, provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key', env);
+      return route ? modelEffortsFor(route.model) : [];
+    }
     case 'openrouter':
       return openRouterModelEfforts(canonicalModel, dependencies.env, dependencies.settings);
     case 'google': {
@@ -69,17 +73,6 @@ async function keyProviderEfforts(
       return model ? modelEffortsFor(model) : [];
     }
   }
-}
-
-async function catalogEfforts(
-  canonicalModel: string,
-  lane: ModelAuthLane,
-  dependencies: ModelEffortDependencies,
-  ceiling?: ModelEffort,
-): Promise<ModelEffort[]> {
-  if (!dependencies.catalogLoaded) await loadModelCatalog(dependencies.settings, dependencies.env);
-  const route = resolveActiveCatalogRoute(canonicalModel, lane, dependencies.env);
-  return route ? modelEffortsFor(route.model, ceiling) : [];
 }
 
 export type ModelEffortRejection = 'effort_not_supported' | 'effort_requires_model';

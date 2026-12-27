@@ -1,9 +1,8 @@
 import type { Message, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai';
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { requireEngineModel } from '../model-catalog/engines.ts';
 import { codexCompactionLimit } from '../sandbox/native/engine-spec.ts';
-import { pins } from '../sandbox/native/engine-routes.ts';
 import { claudeHistory } from '../sandbox/native/claude-history.ts';
 import { codexHistory } from '../sandbox/native/codex-history.ts';
 import type { HistoryItem, ThreadHistory } from '../sandbox/native/thread-history.ts';
@@ -131,9 +130,9 @@ function historyBytes(piece: ThreadHistory, codex: boolean) {
 // Reserve these separately from the UTF-8 link and model window.
 export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, history?: ActiveHistory) {
   const codex = job.harness === 'codex';
-  const model = resolveActiveCatalogRoute(job.model, pins[codex ? 'codex' : 'claude-code'].lane, job.env)?.model;
-  const window = model?.contextWindow ?? 200_000;
-  const output = turn.maxOutputTokens ?? model?.maxTokens ?? 32_000;
+  const model = requireEngineModel(codex ? 'codex' : 'claude-code', job.model, job.env);
+  const window = model.contextWindow;
+  const output = turn.maxOutputTokens ?? model.maxTokens;
   const replay = restored ? bytes(restored.completed) : 0;
   const fixed = bytes(turn) + (history?.minimumBytes(codex) ?? 0) + 16_384 + turn.reads.length * 128 + replay +
     (restored ? bytes(restored.fileCheck ?? {}) + restored.completed.length * 256 : 0);
@@ -145,7 +144,7 @@ export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, hi
   const tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
   // The CLI uses reported usage after sampling. Leave room for another tool
   // result even when dense text costs more than the catalog estimate above.
-  const denseTokens = codex ? codexCompactionLimit(job.model) - Math.ceil(fixed / 3) - 12_288 : Infinity;
+  const denseTokens = codex ? codexCompactionLimit(model.clientWindow ?? window) - Math.ceil(fixed / 3) - 12_288 : Infinity;
   return { room, tokens, denseTokens };
 }
 

@@ -25,7 +25,7 @@ import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduledEngineAccess } from '../src/routines/engine-turn.ts';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
-import { binding, defaultBody, endpoint, headers, inputSchema } from './fixtures/codex/request.ts';
+import { binding, defaultBody, endpoint, headers, inputSchema, meta } from './fixtures/codex/request.ts';
 import { nativeEnginesConfigured, occurrenceId } from '../src/sandbox/native/engine-config.ts';
 import { engineHost, occurrenceHost } from '../src/sandbox/native/engine-host.ts';
 import type { NativeEngineId } from '../src/sandbox/native/engine-routes.ts';
@@ -50,7 +50,8 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false, mod
   const route = { agentId, ownerMembershipId, engine };
   const lane = { CHICKPEA_NATIVE_ENGINES: JSON.stringify([{ engine: route.engine }]), ENGINE: unusedEngineBinding };
   const env = standalone ? lane : scopeInstallationEnv({ ...lane, CHICKPEA_TENANCY: 'installation' }, { installationId });
-  const model = engine === 'codex' ? 'openai/gpt-5.5' : 'anthropic/claude-sonnet-4-6';
+  const model = engine === 'claude-code' ? 'anthropic/claude-sonnet-4-6'
+    : standalone ? 'openai/gpt-5.5' : 'openai/gpt-6-astra';
   const apiModel = model.split('/')[1]!;
   const installation = installationOwnershipOf(env);
   const plan = compileRuntimePlanV2({
@@ -108,7 +109,10 @@ function fixture(t: TestContext, engine: NativeEngineId, standalone = false, mod
   } });
   const spend = () => outbound(new Request(codex ? endpoint : 'https://api.anthropic.com' + messagesRequest.url, {
     method: 'POST', headers: { ...codex ? headers : messagesRequest.headers, authorization: 'Bearer ' + container.launches[0]!.placeholder },
-    body: JSON.stringify(codex ? defaultBody : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
+    body: JSON.stringify(codex ? {
+      ...defaultBody, model: apiModel, client_metadata: { ...defaultBody.client_metadata,
+        'x-codex-turn-metadata': JSON.stringify({ ...meta, model: apiModel, reasoning_effort: 'medium' }) },
+    } : { ...messagesRequest.body, output_config: { effort: 'medium' } }),
   }), {
     ENGINE: { idFromString: String, get: () => ({ engineEgress: egress }) },
     ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(runtime.deps.until),

@@ -23,7 +23,7 @@ export interface Submission {
   history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
   signals: {
     harness: string; model: string; effort: import('../config/model-effort.ts').ModelEffort | null;
-    maxOutputTokens?: number; maxThinkingTokens?: number; streamAnswer?: true;
+    maxOutputTokens?: number; maxThinkingTokens?: number; clientWindow?: number; streamAnswer?: true;
   };
 }
 
@@ -81,10 +81,11 @@ export function parseSubmissionShadow(value: unknown): SubmissionShadow {
 }
 
 export function commandDigests(job: LinkRequest['job'], command: Extract<LinkRequest['command'], { kind: 'start' }>) {
-  const { instructions, message, history, reads, effort, maxOutputTokens, maxThinkingTokens } = command.turn;
+  const { instructions, message, history, reads, effort, maxOutputTokens, maxThinkingTokens, clientWindow } = command.turn;
   return submissionDigests({
     instructions, tools: reads, user: message, ...(history ? { history } : {}),
     signals: { harness: job.harness, model: job.model, effort: effort ?? null, ...(maxOutputTokens ? { maxOutputTokens } : {}),
+      ...(clientWindow ? { clientWindow } : {}),
       ...(maxThinkingTokens ? { maxThinkingTokens } : {}), ...(command.streamAnswer ? { streamAnswer: true } : {}) },
   });
 }

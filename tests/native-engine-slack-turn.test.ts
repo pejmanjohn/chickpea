@@ -437,6 +437,9 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           ...workspaceEnv,
           CF_VERSION_METADATA: { id: 'fixture-build' },
           TAG_STATE: { getByName: () => ({
+            async settingGetMany(keys: readonly string[]) {
+              return { ok: true, value: state.settings.getSettings(keys).map(value => value ?? null) };
+            },
             async configModelConnection(vendor: 'anthropic' | 'openai') {
               return { ok: true, value: await state.config.getModelConnection(vendor, laneEnv) };
             },
@@ -3899,22 +3902,22 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
 
         await t.test('the hosted-only pin that answers the creator also permits a cold schedule', async () => {
           const { settings, config } = lane.stores;
-          const { MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
-          const { activateBundledModelCatalog } = await import('../src/model-catalog/catalog.ts');
+          const { ENGINE_MODEL_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
+          const { activateEngineModels } = await import('../src/model-catalog/engines.ts');
           await installHostedPin(settings);
           try {
             await enroll(config, AGENT, hostedPin);
-            activateBundledModelCatalog();
+            activateEngineModels(undefined);
             standIn.seen.script = { calls: [], reply: 'The total is 42.' };
             const turn = await say({ user: OWNER, text: 'What is six times seven?', mode: 'script' });
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'The total is 42.']], JSON.stringify(turn.engineEvents));
             assert.equal(turn.turnRow.credential, null);
             assert.equal(turn.replyRows[0]?.model, 'claude-zeta-9');
-            activateBundledModelCatalog();
+            activateEngineModels(undefined);
             assert.equal((await state.config.getModelConnection('anthropic', laneEnv)).method, 'subscription');
           } finally {
-            await settings.deleteSetting(MODEL_CATALOG_SETTING_KEYS.lkg);
-            activateBundledModelCatalog();
+            await settings.deleteSetting(ENGINE_MODEL_SETTING_KEYS.lkg);
+            activateEngineModels(undefined);
             await enroll(config, AGENT, AGENT_MODEL);
           }
         });

@@ -1,28 +1,32 @@
-import { clampThinkingLevel, type Model } from '@earendil-works/pi-ai';
 import { adjustMaxTokensForThinking } from '@earendil-works/pi-ai/api/simple-options';
-import { isModelEffort, type ModelEffort } from '../config/model-effort.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { MODEL_EFFORTS, type ModelEffort } from '../config/effort-levels.ts';
+import { requireEngineModel } from '../model-catalog/engines.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from '../sandbox/native/practice-worker.ts';
-import { pins, type EngineRoute } from '../sandbox/native/engine-routes.ts';
+import type { EngineRoute } from '../sandbox/native/engine-routes.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 
+function nearest(requested: ModelEffort, efforts: readonly ModelEffort[]) {
+  const index = MODEL_EFFORTS.indexOf(requested);
+  for (let distance = 0; distance < MODEL_EFFORTS.length; distance++) {
+    for (const i of [index + distance, index - distance]) {
+      const level = MODEL_EFFORTS[i];
+      if (level && efforts.includes(level)) return level;
+    }
+  }
+  throw new Error('Engine model has no supported effort.');
+}
+
 export function engineSettings(plan: Pick<RuntimePlanV2, 'model' | 'effort'>, engine: EngineRoute['engine'], env?: PlatformEnv) {
-  const model = resolveActiveCatalogRoute(plan.model, pins[engine].lane, env)?.model;
+  const model = requireEngineModel(engine, plan.model, env);
   const requested = plan.effort ?? 'medium';
   if (engine === 'codex') {
-    const level = model ? clampThinkingLevel(model, requested) : requested;
-    return { effort: isModelEffort(level) && level !== 'max' ? level : 'xhigh' as const };
+    return { effort: nearest(requested, model.efforts), clientWindow: model.clientWindow ?? model.contextWindow };
   }
-  // Pi's adaptive Anthropic path maps an unmapped extended level to high.
-  const mapped = model?.thinkingLevelMap?.[requested];
-  const effort: ModelEffort = isModelEffort(mapped) ? mapped :
-    requested === 'xhigh' || requested === 'max' ? 'high' : requested;
-  const maxOutputTokens = Math.min(model?.maxTokens ?? ENGINE_MAX_OUTPUT_TOKENS, ENGINE_MAX_OUTPUT_TOKENS);
-  // Pi selects budget thinking unless the route explicitly requests adaptive thinking.
-  // Claude Code can omit effort in budget mode. Bind the same limit we give the client.
-  const claude = model as Model<'anthropic-messages'> | undefined;
-  if (claude?.compat?.forceAdaptiveThinking === true) return { effort, maxOutputTokens };
+  const effort = model.efforts.includes(requested) ? requested :
+    requested === 'xhigh' || requested === 'max' ? 'high' : nearest(requested, model.efforts);
+  const maxOutputTokens = Math.min(model.maxTokens, ENGINE_MAX_OUTPUT_TOKENS);
+  if (model.thinking !== 'budget') return { effort, maxOutputTokens };
   const { thinkingBudget } = adjustMaxTokensForThinking(undefined, maxOutputTokens, requested);
   return { effort, maxOutputTokens, maxThinkingTokens: thinkingBudget };
 }

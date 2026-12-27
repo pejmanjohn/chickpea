@@ -1,3 +1,4 @@
+import bundledEngines from '../../catalog/engines.json' with { type: 'json' };
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -81,12 +82,15 @@ export async function enroll(config: import('../../src/config/store.ts').ConfigS
 export const hostedPin = 'anthropic/claude-zeta-9';
 
 export async function installHostedPin(settings: import('../../src/config/settings-store.ts').SettingsStore) {
-  const { acceptModelCatalogCandidate } = await import('../../src/model-catalog/store.ts');
+  const { engineStore } = await import('../../src/model-catalog/store.ts');
   const at = Date.now();
-  await acceptModelCatalogCandidate(settings, {
+  await engineStore.accept(settings, {
     bytes: new TextEncoder().encode(JSON.stringify({
-      schemaVersion: 1, revision: 30, generatedAt: '2026-11-06T00:00:00Z',
-      entries: [{ canonical: hostedPin, lanes: { apiKey: 'anthropic-messages-sonnet-tier@1' } }],
+      schemaVersion: 1, revision: bundledEngines.revision + 1, generatedAt: '2026-11-06T00:00:00Z',
+      engines: {
+        'claude-code': [{ id: hostedPin.split('/')[1], name: 'Zeta', contextWindow: 200000, maxTokens: 32000, efforts: ['medium'] }],
+        codex: [{ id: 'gpt-909', name: 'Test', contextWindow: 200000, maxTokens: 32000, efforts: ['medium'] }],
+      },
     })), checkedAt: at, nextRefreshAt: at + 60_000,
   });
 }

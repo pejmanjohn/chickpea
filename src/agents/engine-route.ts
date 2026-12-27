@@ -2,7 +2,7 @@ import { CoreError } from '../core-error.ts';
 import { standaloneEngineDeployment } from '../config/installation-admission.ts';
 import { installedEngines, validateFrozenRoute } from '../config/model-routing.ts';
 export { useOfflineEngineLaneForTests } from '../config/model-routing.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { engineModel, frozenEngineModel } from '../model-catalog/engines.ts';
 import { pins } from '../sandbox/native/engine-routes.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -13,12 +13,12 @@ import type { RuntimePlanV2 } from './runtime-plan.ts';
 export type FrozenEngineRoute = Extract<FrozenRuntimeModelRoute, { source: 'native_engine' }>;
 type Unavailable = 'invalid_variable' | 'model_mismatch';
 
-export function engineRouteFor(env: PlatformEnv | undefined, _agentId: string, canonicalModel: string): EngineRoute | undefined {
+export function engineRouteFor(env: PlatformEnv | undefined, _agentId: string, canonicalModel: string, frozen = false): EngineRoute | undefined {
   if (!standaloneEngineDeployment(env)) return;
   const routes = installedEngines(env);
   if (env?.CHICKPEA_NATIVE_ENGINES && !parseEngineRoutes(env.CHICKPEA_NATIVE_ENGINES).length) return unavailable('invalid_variable');
-  return routes.find(r => pins[r.engine].pattern.test(canonicalModel) &&
-    !!resolveActiveCatalogRoute(canonicalModel, pins[r.engine].lane, env));
+  const lookup = frozen ? frozenEngineModel : engineModel;
+  return routes.find(r => lookup(r.engine, canonicalModel, env));
 }
 
 let reported = false;

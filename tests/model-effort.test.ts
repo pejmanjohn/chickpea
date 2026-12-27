@@ -55,7 +55,7 @@ test('the ChatGPT subscription never offers max', async () => {
     await settings.setSetting(OPENAI_AUTH_METHOD_SETTING_KEY, 'subscription');
     assert.deepEqual(
       await resolveModelEfforts('openai/gpt-5.5', { settings }),
-      ['low', 'medium', 'high', 'xhigh'],
+      [],
     );
     assert.deepEqual(await resolveModelEfforts('openai/gpt-6.1-sol', { settings }), ['low', 'medium', 'high', 'xhigh']);
   });

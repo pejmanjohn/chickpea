@@ -1,5 +1,5 @@
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { engineModel } from '../model-catalog/engines.ts';
 import { pins } from '../sandbox/native/engine-routes.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
@@ -57,5 +57,5 @@ export function routeRefusal(env: PlatformEnv, plan: RuntimePlanV2) {
   const refusal = currentRefusal(env, route.provider);
   if (refusal) return refusal;
   if (routeFor(route.provider, route.payer, env)?.harness !== route.harness) return 'route';
-  if (!resolveActiveCatalogRoute(plan.model, pins[route.harness].lane, env)) return 'catalog';
+  if (!engineModel(route.harness, plan.model, env)) return 'catalog';
 }

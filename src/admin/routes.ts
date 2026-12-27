@@ -2940,19 +2940,24 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     });
   };
   // Agents in one listing mostly share a model; resolve each model's efforts once.
-  const agentModelsForRequest = (c: Context): AgentProjectionModels => {
+  const agentModelsForRequest = async (c: Context): Promise<AgentProjectionModels> => {
     const env = c.env as PlatformEnv | undefined;
+    const [choices] = await Promise.all([store(c).getModelConnections(env), loadModelCatalog(settings(c), env)]);
+    const methods = { openai: choices.openai?.method ?? null, anthropic: choices.anthropic?.method ?? null };
     const resolved = new Map<string, Promise<ModelEffort[]>>();
     return {
       efforts: (model) => {
         let efforts = resolved.get(model);
         if (!efforts) {
-          efforts = resolveModelEfforts(model, { settings: settings(c), env });
+          efforts = resolveModelEfforts(model, { settings: settings(c), env, methods, catalogLoaded: true });
           resolved.set(model, efforts);
         }
         return efforts;
       },
-      displayName: (model) => chatModelName(model, env),
+      displayName: (model) => {
+        const vendor = model.split('/')[0];
+        return chatModelName(model, env, (vendor === 'openai' || vendor === 'anthropic') && methods[vendor] === 'subscription');
+      },
     };
   };
   const agentAdminProjectionForRequest = async (
@@ -2968,7 +2973,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ? await memberVisibleAgentChannels(c, agentGrants)
         : new Map<string, SlackChannel>()
       : undefined;
-    return agentAdminProjection(agent, store(c), snapshots(c), agentAvatarOrigin(c), agentModelsForRequest(c), undefined, {
+    return agentAdminProjection(agent, store(c), snapshots(c), agentAvatarOrigin(c), await agentModelsForRequest(c), undefined, {
       canEdit: principal ? canEditAgent(principal, agent) : true,
       canChangeUnplacedDmAccess: principal ? canChangeAgentUnplacedDmAccess(principal, agent) : true,
       ...extraAccess,
@@ -7539,7 +7544,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         [workspaceId, await configStore.getWorkspaceModelRole(workspaceId, 'image')] as const),
     ));
     const avatarOrigin = agentAvatarOrigin(c);
-    const models = agentModelsForRequest(c);
+    const models = await agentModelsForRequest(c);
     return c.json({
       // The connected workspace, when unambiguous. Admin loads Agent
       // connections against it without first waiting for Slack status.
@@ -7591,7 +7596,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refresh = parsed.output.mode === 'bundled'
       ? ({
           status: 'bundled',
-          revision: (await loadModelCatalog(settingsStore, c.env)).revision,
+          revision: (await loadModelCatalog(settingsStore, c.env as PlatformEnv | undefined)).revision,
         } satisfies ModelCatalogRefreshResult)
       : await refreshCatalog(c, true);
     return c.json({
@@ -7609,8 +7614,9 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (id !== 'anthropic' && id !== 'openai') return;
     return subscriptionModels(id, c.env);
   };
-  const adminModelCompatibility = async (c: Context, model?: string | null) => {
+  const adminModelCompatibility = async (c: Context, model?: string | null, current?: string) => {
     const group = model && await selectedSubscription(c, model.split('/')[0]!);
+    if (group && model === current) return activeCatalogCompatibilityError(model, 'subscription', settings(c), c.env);
     if (group && model) return group.suggestions.includes(model)
       ? undefined : 'Choose a model available through the connected subscription.';
     return activeCatalogCompatibilityError(model, 'api_key', settings(c), c.env);
@@ -8190,7 +8196,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         if (group) return c.json({
           provider: id, cached: true,
           models: group.configured ? group.suggestions.map(model => ({
-            id: model.slice(id.length + 1), display_name: chatModelName(model, platformEnv) ?? model,
+            id: model.slice(id.length + 1), display_name: chatModelName(model, platformEnv, true) ?? model,
           })) : [],
         });
       }
@@ -10895,7 +10901,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         id: agentId,
       };
       await loadModelCatalog(settings(c), c.env as PlatformEnv | undefined);
-      const modelCompatibilityError = await adminModelCompatibility(c, next.model);
+      const modelCompatibilityError = await adminModelCompatibility(c, next.model, current.model);
       if (modelCompatibilityError) return invalidRequest(c, modelCompatibilityError);
       const modelError = await configuredModelResolutionError(configStore, {
         ...next,
@@ -14235,8 +14241,11 @@ async function configuredModelResolutionError(
   }
   const workspaceDefault = await configStore.getWorkspaceModelDefault(installation.workspaceId);
   try {
+    const vendor = (agent.model ?? workspaceDefault?.modelId)?.split('/')[0];
+    const subscription = (vendor === 'openai' || vendor === 'anthropic') &&
+      (await configStore.getModelConnection(vendor, platformEnv)).method === 'subscription';
     resolveAgentModelPolicy({
-      agent,
+      agent, subscription,
       runtimeContract: installation.runtimeContract,
       ...(workspaceDefault ? { workspaceDefault } : {}),
       ...(platformEnv ? { platformEnv } : {}),

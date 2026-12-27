@@ -95,7 +95,11 @@ export async function scheduledEngineAccess(env: PlatformEnv, instanceId: string
   const repair = fileCheckSignal(plan, message, request);
   const hosted = deploymentServesManyInstallations(env);
   const route = plan.modelRoute;
-  const reports = await prepareOccurrenceReports(stub, target);
+  const { loadEngineModels } = await import('../model-catalog/refresh.ts');
+  const { CfSettingsStore } = await import('../config/cf-state-proxies.ts');
+  const [reports] = await Promise.all([
+    prepareOccurrenceReports(stub, target), loadEngineModels(new CfSettingsStore(stub), env),
+  ]);
   if (!reports) return refuse();
   if (hosted) {
     const reason = !route || !workspaceVendor(route.provider) || !plan.runtimeModel ? 'route'

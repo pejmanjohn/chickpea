@@ -1,9 +1,9 @@
 import { engineBound, subscriptionEngines, workspaceSubscriptionEnrollmentConfigured } from './installation-admission.ts';
 import { routeFor, workerSelection, type ModelConnection, type Vendor } from './model-routing.ts';
-import { allowedForNewSubscription, specs } from '../sandbox/native/engine-spec.ts';
+import { engineModel, engineModels } from '../model-catalog/engines.ts';
 import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
 import { findImageModel, listImageModels, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
-import { activeModelCatalogSnapshot, loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
+import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
@@ -21,7 +21,7 @@ import { installationFunding, platformFundsProvider } from './platform-funding.t
 import { isProviderKeyId } from './provider-key-ids.ts';
 import { describeProviderKeySources } from './provider-keys.ts';
 import { getProviderFavorites, getWorkersAiEnabled } from './provider-models.ts';
-import { builtinModelSuggestions, type RuntimeModelProvider } from './providers.ts';
+import type { RuntimeModelProvider } from './providers.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import type { ConfigStore } from './store.ts';
@@ -45,13 +45,8 @@ export async function subscriptionModels(vendor: Vendor, env: PlatformEnv | unde
         await warmRefusal(env, vendor) || currentRefusal(env, vendor)) return;
   }
   if (!subscriptionOffered(vendor, env)) return;
-  const spec = specs[subscriptionEngines[vendor]];
-  // Some key suggestions are built into the runtime and have no catalog entry.
-  const suggestions = uniqueStrings([
-    ...activeCatalogModels(spec.lane, env).map(({ canonical }) => canonical),
-    ...builtinModelSuggestions(vendor),
-  ]).filter(model => allowedForNewSubscription(model) && spec.pattern.test(model) &&
-    resolveActiveCatalogRoute(model, spec.lane, env));
+  const suggestions = engineModels(subscriptionEngines[vendor], env)
+    .filter(model => !model.legacy).map(model => vendor + '/' + model.id);
   return { source: 'workspace_subscription', configured: view.usable, suggestions };
 }
 
@@ -63,14 +58,14 @@ export interface ChatModelPickerProvider extends RuntimeModelProvider {
   modelNames: Record<string, string>;
 }
 
-/**
- * A chat model's name for people: the active catalog's, else Pi's. Null for
- * a model neither knows.
- */
-export function chatModelName(model: string, env: PlatformEnv | undefined): string | null {
+/** Use the name from the same source as the selected model. */
+export function chatModelName(model: string, env: PlatformEnv | undefined, subscription = false): string | null {
+  const provider = chatModelProviderId(model);
+  if (subscription && (provider === 'openai' || provider === 'anthropic')) {
+    return engineModel(subscriptionEngines[provider], model, env)?.name ?? null;
+  }
   const catalogName = activeModelCatalogSnapshot(env).entries.find((entry) => entry.id === model)?.displayName;
   if (catalogName) return catalogName;
-  const provider = chatModelProviderId(model);
   if (!provider) return null;
   // The keyless binding pins Workers AI models as `cloudflare/<model>`.
   const piProvider = provider === 'cloudflare' ? 'cloudflare-workers-ai' : provider;
@@ -98,7 +93,7 @@ export async function chatModelPickerProviders(input: ChatModelPickerInput): Pro
   return (await chatModelPickerGroups(input)).map((provider) => ({
     ...provider,
     modelNames: Object.fromEntries(provider.suggestions.flatMap((model) => {
-      const name = chatModelName(model, input.env);
+      const name = chatModelName(model, input.env, provider.source === 'workspace_subscription');
       return name ? [[model, name]] : [];
     })),
   }));
@@ -168,7 +163,7 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
 }
 
 export function activeCatalogModels(
-  lane: 'anthropic_api_key' | 'openai_api_key' | 'openai_subscription',
+  lane: 'anthropic_api_key' | 'openai_api_key',
   env: PlatformEnv | undefined,
 ): Array<{
   canonical: string;

@@ -13,6 +13,7 @@ const commands = [
   [
     'scripts/run-tests.mjs',
     'tests/engine-catalog.test.ts',
+    'tests/engine-model-routing.test.ts',
     'tests/model-catalog.test.ts',
     'tests/model-catalog-refresh.test.ts',
     'tests/model-catalog-concurrency.test.ts',

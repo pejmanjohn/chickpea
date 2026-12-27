@@ -61,11 +61,11 @@ export function createManagementModelSources(input: {
         .filter(({ id, configured }) => (configured || subscribed(id)) && id !== 'cloudflare-workers-ai')
         .flatMap(({ suggestions }) => suggestions));
       const unavailable = await resolveModelReadiness(picker);
-      const openAiAuthMethod = providers.find(p => p.id === 'openai')?.source === 'workspace_subscription'
-        ? 'subscription' : 'api_key';
+      const method = (id: Vendor) => providers.find(p => p.id === id)?.source === 'workspace_subscription'
+        ? 'subscription' as const : 'api_key' as const;
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));
       // Use the same selection as the catalog, without another read per model.
-      const effortLookup = { settings, env, catalogLoaded: true, openAiAuthMethod } as const;
+      const effortLookup = { settings, env, catalogLoaded: true, methods: { openai: method('openai'), anthropic: method('anthropic') } } as const;
       const chat = await Promise.all(candidates.filter((_, index) => ready[index]).map(async (id) => ({
         id,
         efforts: await resolveModelEfforts(id, effortLookup),

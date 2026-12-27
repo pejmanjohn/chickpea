@@ -1398,6 +1398,10 @@ async function runTurnAttempt(
       if (!assignment.modelUnavailable) {
         if (!held.modelRoute && !/^(anthropic|openai)\//.test(held.model)) return;
         const { resolveModelRoute } = await import('../config/model-routing.ts');
+        if (held.modelRoute?.payer === 'workspace-subscription') {
+          const { loadEngineModels } = await import('../model-catalog/refresh.ts');
+          await loadEngineModels(settingsStore ?? getSettingsStore(platformEnv), platformEnv);
+        }
         const route = await resolveModelRoute(held.model, options.appStores?.config ?? getConfigStore(platformEnv),
           platformEnv, held.modelRoute, undefined, turn);
         if (route && (held.modelRoute || route.harness === 'standard')) return;
@@ -3490,6 +3494,12 @@ export async function freezeRuntimePlanForTurn(input: {
       return view;
     },
   };
+  // The runner may be cold even though admission saw a published model.
+  // These settings are in the turn's existing state-read batch.
+  if (input.assignment.modelRoute?.payer === 'workspace-subscription') {
+    const { loadEngineModels } = await import('../model-catalog/refresh.ts');
+    await loadEngineModels(input.settingsStore ?? getSettingsStore(input.platformEnv), input.platformEnv);
+  }
   const assignment = await routeAssignment({ ...input.assignment, model: canonicalModel }, choices, input.platformEnv,
     input.assignment.modelRoute ? input.turn : undefined);
   const route = assignment.modelRoute;
