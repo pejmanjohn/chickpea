@@ -10,6 +10,7 @@ import { lockfileDrift } from '../scripts/lib/installed-dependencies.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
 import { createRegressionPlan } from '../scripts/lib/regression-plan.mjs';
 // @ts-expect-error Executable helpers are JavaScript, shared with the CLI.
+import { resolveNodeCredentialKeyringPath } from '../src/slack/credential-keyring.ts';
 import { changedFiles, isHygieneStep, main, needsHostReservation, parseRegressionArgs, printRunSummary, regressionEnvironment, runRegressionSteps, runWithHostReservation, settleHostLease, splitAtHostReservation, stepOutcome } from '../scripts/verify-regression.mjs';
 
 const testFiles = readdirSync(new URL('.', import.meta.url), { recursive: true })
@@ -120,6 +121,11 @@ test('offline execution clears live build selectors and overrides operator state
   for (const key of ['TAG_DB_PATH', 'SLACK_STATE_DB_PATH', 'CHICKPEA_AUTH_DB_PATH']) assert.equal(env[key], ':memory:');
   for (const key of ['CHICKPEA_DEPLOY_TARGET', 'CHICKPEA_DEPLOY_AUTH_DB_ID', 'CHICKPEA_LOCAL_STATE_PATH', 'CHICKPEA_ENV_TARGET', 'WRANGLER_CI_OVERRIDE_NAME', 'WORKERS_CI', 'CLOUDFLARE_ENV', 'NODE_OPTIONS', 'NODE_PATH', 'CHICKPEA_CHECK_OWNER', 'CHICKPEA_SHARED_CHECK_OWNER', 'CHICKPEA_VERIFY_HOST_PID']) assert.equal(env[key], undefined);
   assert.equal(env.TAG_REQUIRE_LOOPBACK, '1');
+});
+
+test('offline checks encrypt with a key file of their own, since state in memory has none beside it', () => {
+  const env = regressionEnvironment({ PATH: '/test/bin', CHICKPEA_CREDENTIAL_KEYRING_PATH: '/operator/keyring.json' }, '/scratch');
+  assert.equal(resolveNodeCredentialKeyringPath(env), '/scratch/credential-keyring.json');
 });
 
 test('every plan starts with source hygiene and orders the rest cheapest first', () => {
