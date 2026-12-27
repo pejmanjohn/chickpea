@@ -72,7 +72,7 @@ import { recordRegisteredProvider } from '../src/config/providers.ts';
 import { registerPiProvider, registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
-import { closeNodeStateStores, getConfigStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
+import { closeNodeStateStores, getConfigStore, getSettingsStore, getRoutineStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { createWorkModelInvocationInterceptor } from '../src/work/model-invocation.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
@@ -755,6 +755,55 @@ test('routine intent is refused on a deployment serving many installations, with
 
     await assert.rejects(lookupAttemptModelAccess({ ...intent, instanceId: 'routineintent_x' }, async () => undefined),
       (error: unknown) => error instanceof ModelAccessError && error.code === 'scope_missing');
+  });
+});
+
+test('a published-only Slack model reloads at both the cold runner and the cold Agent', async t => {
+  const { resetEngineModelsForTests, engineModel } = await import('../src/model-catalog/engines.ts');
+  const { loadModelCatalog } = await import('../src/model-catalog/refresh.ts');
+  const { engineSettings } = await import('../src/agents/engine-settings.ts');
+  const { freezeRuntimePlanForTurn } = await import('../src/slack/run-turn.ts');
+  const { buildTurnEnvelope } = await import('../src/slack/turn-envelope-builder.ts');
+  const { routeAssignment } = await import('../src/config/model-routing.ts');
+  const { enroll, routeForEnrollment, hostedPin, installHostedPin, workspaceIdentity, workspaceEnv, unusedEngineBinding } =
+    await import('./fixtures/engine-binding.ts');
+  t.after(closeNodeStateStores);
+  t.after(resetEngineModelsForTests);
+  await withEnv({ ...NO_DEPLOYMENT_KEYS, SLACK_STATE_DB_PATH: ':memory:' }, async () => {
+    const config = getConfigStore(), settings = getSettingsStore();
+    const base = assistantAssignment();
+    const agent = await config.createAgent({ ...base.agent, model: hostedPin, creatorMembershipId: 'membership_1' });
+    await workspaceIdentity(config, base.workspaceId);
+    t.after(routeForEnrollment(agent.id, 'membership_1'));
+    const env = { ...workspaceEnv, ENGINE: unusedEngineBinding, CHICKPEA_NATIVE_ENGINES: '[{"engine":"claude-code"}]' };
+    await enroll(config, agent.id, hostedPin);
+    await installHostedPin(settings);
+    await loadModelCatalog(settings, env);
+    const { modelCredential, ...admission } = base;
+    const assignment = await routeAssignment({ ...admission, agent, model: hostedPin }, config, env);
+    assert.equal(assignment.modelRoute?.harness, 'claude-code');
+    const cold = () => {
+      resetEngineModelsForTests();
+      assert.equal(engineModel('claude-code', hostedPin, env), undefined);
+    };
+    cold();
+    const { decision: { runtimePlan, instanceId } } = await freezeRuntimePlanForTurn({
+      assignment, platformEnv: env, configStore: config, settingsStore: settings, memoryEpoch: Promise.resolve(1),
+      turn: { workspaceId: 'T1', channelId: 'C1', eventId: 'E1', text: 'Hello', userId: 'U1', actorMembershipId: 'membership_1',
+        messageTs: '1788000000.000200', threadTs: '1788000000.000100', source: 'app_mention', contextMode: 'thread' },
+    });
+    assert.equal(engineSettings(runtimePlan, 'claude-code', env).maxOutputTokens, 32000, 'runner');
+    const turnJobId = 'turn_published_only';
+    const turnEnvelope = await buildTurnEnvelope({ plan: runtimePlan, config, settings, env });
+    assert.ok(turnEnvelope);
+    rememberInProcessTurnInput(createSlackTurnInput({ turnJobId, instanceId, runtimePlan, turnEnvelope }));
+    cold();
+    const work = createWorkModelInvocationInterceptor({
+      resolveTarget: async () => ({ generation: 'g1', turnJobId, instanceId }),
+    });
+    const context = attemptContext(instanceId);
+    await work(AGENT_OPERATION, context, () => lookupAttemptModelAccess(context, async () => env));
+    assert.equal(engineSettings(runtimePlan, 'claude-code', env).maxOutputTokens, 32000, 'Agent');
   });
 });
 

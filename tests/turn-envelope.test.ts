@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import released from './fixtures/released-plans/fields.json' with { type: 'json' };
 import { prepareCodingModel } from '../src/agents/coding-worker.ts';
 import { compileRuntimePlanV2, type RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import {
@@ -25,7 +26,7 @@ import type { SettingsPatch, SettingsStore } from '../src/config/settings-store.
 import { getSettingsStore, getSlackStateStore, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { CustomAgentConfig, RepositoryGrant, ResolvedAssignment } from '../src/config/types.ts';
 import { resolveImageProvider } from '../src/images/provider.ts';
-import { MODEL_CATALOG_SETTING_KEYS } from '../src/model-catalog/store.ts';
+import { ENGINE_MODEL_SETTING_KEYS, MODEL_CATALOG_SETTING_KEYS } from '../src/model-catalog/store.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { buildTurnEnvelope } from '../src/slack/turn-envelope-builder.ts';
 import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
@@ -47,6 +48,17 @@ const GRANT: RepositoryGrant = {
   fullName: 'chickpea/app',
   enabled: true,
 };
+
+test('turn envelope writes only released settings and accepts the next engine key on read', async () => {
+  const key = ENGINE_MODEL_SETTING_KEYS.lkg;
+  const plan = compileRuntimePlanV2({ turn: turn(), assignment: assignment(), instructions: 'Envelope.', memoryEpoch: 1 });
+  for (const settings of [memorySettings({}), memorySettings({ [key]: 'new list' })]) {
+    const envelope = await buildTurnEnvelope({ plan, settings, config: fakeConfig(agent()), now: () => NOW });
+    assert.ok(envelope);
+    assert.deepEqual(Object.keys(envelope.settings).filter(k => !released.fields['Turn envelope settings'].includes(k)), []);
+    assert.equal(parseTurnEnvelope({ ...envelope, settings: { ...envelope.settings, [key]: 'new list' } }).settings[key], 'new list');
+  }
+});
 
 test('prepareFlueDispatch freezes the turn envelope once, beside (not inside) the model-visible dispatch', async () => {
   const db = openStateDb(':memory:');

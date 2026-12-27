@@ -8,7 +8,8 @@ import type { WebClient } from '@slack/web-api';
 
 import { compileRuntimePlanV2, deriveRuntimePlanInstanceId } from '../src/agents/runtime-plan.ts';
 import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
-import { enroll, frozenSubscription } from './fixtures/engine-binding.ts';
+import { resetEngineModelsForTests, engineModel } from '../src/model-catalog/engines.ts';
+import { enroll, frozenSubscription, hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
 import { activityStatus } from '../src/activity/status.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { RuntimeModelReadinessError } from '../src/config/runtime-model.ts';
@@ -220,6 +221,7 @@ async function message(
     },
   } as unknown as WebClient;
   const settings = new SqliteSettingsStore(':memory:');
+  if (assignment.model === hostedPin) await installHostedPin(settings);
   if (options.openRouterKey) {
     await settings.setSetting(PROVIDER_KEY_SETTING_KEYS.openrouter, options.openRouterKey);
   }
@@ -254,7 +256,7 @@ async function message(
     const runtimePlan = options.frozen && compileRuntimePlanV2({
       turn, assignment, instructions: 'Answer directly.', memoryEpoch: 1,
       ...(options.frozen === 'retired' ? { runtimeModel: 'chatgpt-plan/retired' } : {}),
-      ...(options.frozen === 'engine' ? { runtimeModel: 'claude-code/claude-sonnet-4-6',
+      ...(options.frozen === 'engine' ? { runtimeModel: 'claude-code/' + assignment.model!.split('/')[1],
         runtimeModelRoute: { source: 'native_engine' as const, engine: 'claude-code' as const } } : {}),
     });
     const attempt = (runAttempt: number, replayText?: string) => withEnv({ ANTHROPIC_API_KEY: undefined, OPENAI_API_KEY: undefined, OPENROUTER_API_KEY: undefined, ...options.env }, () => runTurn(turn, assignment, undefined, {
@@ -466,6 +468,18 @@ test('Slack and web chat give the pin or Workspace default repair reply on first
       }
     }
   }
+});
+
+test('a held Slack plan reloads a published-only model before checking its frozen connection', async t => {
+  t.after(resetEngineModelsForTests);
+  const assignment = pinned(hostedPin);
+  resetEngineModelsForTests();
+  assert.equal(engineModel('claude-code', hostedPin), undefined);
+  // The saved connection is no longer available, so this still ends in repair.
+  const held = { ...assignment, modelRoute: frozenSubscription(assignment.workspaceId, 'claude-code') };
+  const result = await message(held, { actor: agent.creatorMembershipId!, frozen: 'engine' });
+  assert.equal(result.dispatched, 0);
+  assert.equal(engineModel('claude-code', hostedPin)?.maxTokens, 32000);
 });
 
 test('a retired plan still gives the generic failure even if the assignment lost its route', async () => {

@@ -50,8 +50,10 @@ export const TURN_ENVELOPE_SETTING_KEYS: readonly string[] = Object.freeze([
   OPENAI_AUTH_METHOD_SETTING_KEY,
   MODEL_CATALOG_SETTING_KEYS.mode,
   MODEL_CATALOG_SETTING_KEYS.lkg,
-  ENGINE_MODEL_SETTING_KEYS.lkg,
 ]);
+
+// Write the engine list only once every serving build accepts this key.
+const readableSettings = new Set([...TURN_ENVELOPE_SETTING_KEYS, ENGINE_MODEL_SETTING_KEYS.lkg]);
 
 /** The Agent as it stood at dispatch: liveness and repository grants only. */
 export interface TurnEnvelopeAgentV1 {
@@ -133,7 +135,7 @@ export function parseTurnEnvelope(value: unknown): TurnEnvelopeV1 {
   const settingsRecord = objectRecord(record.settings, 'Turn envelope settings');
   const settings: Record<string, string | null> = {};
   for (const [key, entry] of Object.entries(settingsRecord)) {
-    if (!TURN_ENVELOPE_SETTING_KEYS.includes(key)) {
+    if (!readableSettings.has(key)) {
       throw new Error('Turn envelope carries a setting that may not be frozen.');
     }
     if (entry !== null && (typeof entry !== 'string' || utf8Bytes(entry) > TURN_ENVELOPE_MAX_SETTING_BYTES)) {

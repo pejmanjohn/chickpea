@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { StateRpcResult, TagStateRpc } from '../config/state-rpc.ts';
 import type { TurnTimeline } from '../observability/turn-timeline.ts';
+import { ENGINE_MODEL_SETTING_KEYS } from '../model-catalog/store.ts';
 import { TURN_ENVELOPE_SETTING_KEYS } from '../agents/turn-envelope.ts';
 import { WEBSITE_LOGINS_SETTING, websiteLoginStateKey } from '../browser/logins.ts';
 import { BROWSER_SETTING_KEYS } from '../browser/settings.ts';
@@ -37,7 +38,7 @@ export function turnPlanReads(
   const { agentId } = assignment;
   const hosted = deploymentServesManyInstallations(env);
   // Every turn reads the model catalog and what its dispatch freezes (turn-envelope.ts).
-  const settingKeys = [...TURN_ENVELOPE_SETTING_KEYS];
+  const settingKeys = [...TURN_ENVELOPE_SETTING_KEYS, ENGINE_MODEL_SETTING_KEYS.lkg];
   if (!hosted) {
     // A hosted browser comes from the host's access (browser/capability.ts):
     // an installation's stored browser key is never read there.

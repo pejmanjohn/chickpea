@@ -23,7 +23,7 @@ import {
 import { resolveApiKeyModelSpecifier } from '../model-compat/routing.ts';
 import {
   activeModelCatalogSnapshot,
-  loadModelCatalog,
+  loadStandardModelCatalog,
   materializeCatalogModel,
   resolveActiveCatalogRoute,
   type ModelCatalogLoadResult,
@@ -301,7 +301,7 @@ export async function resolveRuntimeModel(
     throw providerSetupRequired('openai', true);
   }
   const keyProvider = isProviderKeyId(providerId) ? providerId : undefined;
-  const catalog = (dependencies.loadCatalog ?? loadModelCatalog)(dependencies.settings, dependencies.env);
+  const catalog = (dependencies.loadCatalog ?? loadStandardModelCatalog)(dependencies.settings, dependencies.env);
   const key = keyProvider ? requireProviderKey(keyProvider, dependencies) : undefined;
   key?.catch(() => undefined);
   await catalog;

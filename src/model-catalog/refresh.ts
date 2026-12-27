@@ -64,9 +64,13 @@ function engineUrl(env?: PlatformEnv) {
   return ENGINE_MODELS_URL;
 }
 
-export const catalogSettings = [
-  MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg, ENGINE_MODEL_SETTING_KEYS.lkg,
-] as const;
+const standardSettings = [MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg] as const;
+export const catalogSettings = [...standardSettings, ENGINE_MODEL_SETTING_KEYS.lkg] as const;
+
+/** Standard runtime routes can resolve entirely from the released turn envelope. */
+export async function loadStandardModelCatalog(settings: SettingsStore, env?: PlatformEnv) {
+  return activateStandardCatalog(await settings.getSettings(standardSettings), env);
+}
 
 /** Admission reads only persisted settings. Both lists travel in one batch. */
 export async function loadModelCatalog(settings: SettingsStore, env?: PlatformEnv): Promise<ModelCatalogLoadResult> {
@@ -82,6 +86,10 @@ function stored<D>(raw: string | undefined, parse: (raw: string) => ModelCatalog
 
 export function activateStoredModelCatalog([mode, raw, engines]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
   activateEngineModels(mode === 'bundled' ? undefined : stored(engines, engineStore.parse)?.document, env, mode);
+  return activateStandardCatalog([mode, raw], env);
+}
+
+function activateStandardCatalog([mode, raw]: readonly (string | undefined)[], env?: PlatformEnv) {
   return activatePersistedCatalog(mode === 'bundled' ? undefined : stored(raw, modelStore.parse), env);
 }
 
