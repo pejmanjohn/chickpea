@@ -19,7 +19,7 @@ import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.t
 import { seedSubscription, syntheticAccess } from './fixtures/workspace-subscription.ts';
 import { resolveModelRoute } from '../src/config/model-routing.ts';
 import { resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
-import { activateEngineModels } from '../src/model-catalog/engines.ts';
+import { resetEngineModelsForTests } from '../src/model-catalog/engines.ts';
 import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { lookupAttemptModelAccess } from '../src/agents/model-access-lookup.ts';
 import { createNativeEngineInterceptor } from '../src/agents/native-engine-provider.ts';
@@ -255,7 +255,7 @@ for (const scenario of cases) {
         },
         async routinesExecute(request: RoutineRpcRequest) {
           events.push(request.kind);
-          if (hosted && request.kind === 'engine_prepare') activateEngineModels(undefined);
+          if (hosted && request.kind === 'engine_prepare') resetEngineModelsForTests();
           if (scenario === 'edited at prepare' && request.kind === 'engine_prepare') {
             change();
           }
@@ -281,7 +281,7 @@ for (const scenario of cases) {
               contextId: crypto.randomUUID(), scope: { membershipId: payer, installationId: 'fixture', engine },
             } } } };
           }
-          if (hosted) activateEngineModels(undefined);
+          if (hosted) resetEngineModelsForTests();
           return { ok: true, value: { kind: 'occurrence', v: 1, decision: await withCloudflareUserAgent(async () =>
             (await import('../src/config/engine-source.ts')).authorizeEngineSource(state, env, request, true, {
               fetch: async () => {
@@ -368,8 +368,8 @@ for (const scenario of cases) {
       }
     }
     if (hosted) {
-      t.after(() => { activateEngineModels(undefined); });
-      activateEngineModels(undefined);
+      t.after(resetEngineModelsForTests);
+      resetEngineModelsForTests();
       assert.equal(resolveActiveCatalogRoute(model, 'anthropic_api_key'), undefined);
       await installHostedPin(lane.stores.settings);
     }
@@ -389,7 +389,7 @@ for (const scenario of cases) {
       await loadModelCatalog(lane.stores.settings, env);
       const chat = await resolveModelRoute(model, config, env);
       assert.equal(chat?.harness, 'claude-code');
-      activateEngineModels(undefined);
+      resetEngineModelsForTests();
     }
     if (scenario.startsWith('archived') || scenario === 'needs attention') {
       t.after(() => useOfflineEngineLaneForTests(undefined));
@@ -528,7 +528,7 @@ for (const scenario of cases) {
       id: 'fixture',
       async dispatch(req) {
         events.push('dispatch');
-        if (hosted) activateEngineModels(undefined);
+        if (hosted) resetEngineModelsForTests();
         handle = init(Agent, { id: run().flueAgentEnvelope!.instanceId });
         const copy = structuredClone(req) as typeof req & {
           message: { body: string; attributes: Record<string, string>; tagName?: string };

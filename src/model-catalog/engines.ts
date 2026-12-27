@@ -1,20 +1,45 @@
-import { deploymentServesManyInstallations } from '../config/installation-scope.ts';
+import { deploymentServesManyInstallations, installationScopeOf, type InstallationScope } from '../config/installation-scope.ts';
 import shipped from '../../catalog/engines.json' with { type: 'json' };
 import { specs, type EngineId } from '../sandbox/native/engine-spec.ts';
 import { parseEngineDocument, type EngineDocument, type EngineModel } from './engine-schema.ts';
 import { installationSnapshots, type CatalogEnv } from './snapshots.ts';
 
 const bundled = parseEngineDocument(shipped, specs);
-const snapshots = installationSnapshots(bundled);
+interface ActiveList { document: EngineDocument; bundledOnly: boolean }
+const snapshots = installationSnapshots<ActiveList | undefined>(undefined);
 
-export function activateEngineModels(document: EngineDocument | undefined, env?: CatalogEnv) {
-  const active = document && document.revision > bundled.revision ? document : bundled;
-  snapshots.set(snapshots.requireSnapshotKey(env), active);
+// Engine metadata is consumed synchronously throughout an attempt. Keep the
+// loaded list reachable from its immutable scope for as long as the turn lives,
+// even if other installations evict it from the shared 64-entry cache.
+let inUse = new WeakMap<InstallationScope, ActiveList>();
+
+export function resetEngineModelsForTests() {
+  snapshots.clear();
+  inUse = new WeakMap();
+}
+
+function listFor(env: CatalogEnv) {
+  const scope = installationScopeOf(env);
+  const held = scope && inUse.get(scope);
+  const list = snapshots.get(env) ?? held ?? { document: bundled, bundledOnly: false };
+  if (!list.bundledOnly && held && held.document.revision > list.document.revision) list.document = held.document;
+  if (scope) inUse.set(scope, list);
+  return list;
+}
+
+export function activateEngineModels(document: EngineDocument | undefined, env?: CatalogEnv, mode?: string) {
+  const key = snapshots.requireSnapshotKey(env);
+  const list = listFor(env);
+  list.bundledOnly = mode === 'bundled';
+  if (list.bundledOnly) list.document = bundled;
+  else if (document && document.revision > list.document.revision) list.document = document;
+  snapshots.set(key, list);
+  const active = list.document;
   return { status: active === bundled ? 'bundled' as const : 'activated' as const, revision: active.revision };
 }
 
 export function engineModels(engine: EngineId, env?: CatalogEnv) {
-  return snapshots.get(env).engines[engine];
+  return listFor(env).document.engines[engine];
 }
 
 export function engineModel(engine: EngineId, canonical: string, env?: CatalogEnv) {
@@ -23,7 +48,7 @@ export function engineModel(engine: EngineId, canonical: string, env?: CatalogEn
 }
 
 export function engineRevision(env?: CatalogEnv) {
-  return snapshots.get(env).revision;
+  return listFor(env).document.revision;
 }
 
 // Only for playing back standalone turns frozen before GPT-5.5 retired.

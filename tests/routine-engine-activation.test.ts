@@ -336,11 +336,11 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
   const { SettingsStoreLogic } = await import('../src/config/settings-store.ts');
   const { promisify } = await import('../src/state/async-facade.ts');
   const { engineStore, MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
-  const { activateEngineModels } = await import('../src/model-catalog/engines.ts');
+  const { resetEngineModelsForTests } = await import('../src/model-catalog/engines.ts');
   const { resolveModelRoute } = await import('../src/config/model-routing.ts');
   const { loadModelCatalog } = await import('../src/model-catalog/index.ts');
   const f = await setup(t);
-  t.after(() => { activateEngineModels(undefined); });
+  t.after(resetEngineModelsForTests);
   t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   const settings = promisify(new SettingsStoreLogic(f.db), { close() {} });
   await enroll(f.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
@@ -357,7 +357,7 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
       },
     })), checkedAt: START, nextRefreshAt: START + HOUR,
   });
-  activateEngineModels(undefined);
+  resetEngineModelsForTests();
   const selected = async () => {
     await loadModelCatalog(settings, undefined);
     return resolveModelRoute('openai/gpt-6.1-terra', proxy);

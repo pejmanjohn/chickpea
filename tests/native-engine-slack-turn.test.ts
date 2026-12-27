@@ -3903,21 +3903,21 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         await t.test('the hosted-only pin that answers the creator also permits a cold schedule', async () => {
           const { settings, config } = lane.stores;
           const { ENGINE_MODEL_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
-          const { activateEngineModels } = await import('../src/model-catalog/engines.ts');
+          const { resetEngineModelsForTests } = await import('../src/model-catalog/engines.ts');
           await installHostedPin(settings);
           try {
             await enroll(config, AGENT, hostedPin);
-            activateEngineModels(undefined);
+            resetEngineModelsForTests();
             standIn.seen.script = { calls: [], reply: 'The total is 42.' };
             const turn = await say({ user: OWNER, text: 'What is six times seven?', mode: 'script' });
             assert.deepEqual(turn.finals, [[PUBLIC_CHANNEL, turn.root, 'The total is 42.']], JSON.stringify(turn.engineEvents));
             assert.equal(turn.turnRow.credential, null);
             assert.equal(turn.replyRows[0]?.model, 'claude-zeta-9');
-            activateEngineModels(undefined);
+            resetEngineModelsForTests();
             assert.equal((await state.config.getModelConnection('anthropic', laneEnv)).method, 'subscription');
           } finally {
             await settings.deleteSetting(ENGINE_MODEL_SETTING_KEYS.lkg);
-            activateEngineModels(undefined);
+            resetEngineModelsForTests();
             await enroll(config, AGENT, AGENT_MODEL);
           }
         });

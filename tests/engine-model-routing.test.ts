@@ -16,7 +16,7 @@ import { routeAssignment, type ModelConnection } from '../src/config/model-routi
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { ResolvedAssignment, WorkspaceInstallation } from '../src/config/types.ts';
-import { activateEngineModels, engineModel } from '../src/model-catalog/engines.ts';
+import { resetEngineModelsForTests, engineModel } from '../src/model-catalog/engines.ts';
 import { refreshEngineModels } from '../src/model-catalog/refresh.ts';
 import { unusedEngineBinding } from './fixtures/engine-binding.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
@@ -31,7 +31,7 @@ const workspaceId = 'T_TEST';
 for (const [engine, vendor, label] of [['claude-code', 'anthropic', 'Anthropic'], ['codex', 'openai', 'OpenAI']] as const) {
   test(engine + ' admits an unpublished-to-Pi id from the picker through the frozen launch, only on subscription', async t => {
     const settings = new SqliteSettingsStore(':memory:');
-    t.after(() => { settings.close(); activateEngineModels(undefined); });
+    t.after(() => { settings.close(); resetEngineModelsForTests(); });
     const id = engines[engine][0]!.id;
     const model = vendor + '/' + id;
     const legacy = vendor + '/' + engines[engine][1]!.id;
@@ -67,7 +67,7 @@ for (const [engine, vendor, label] of [['claude-code', 'anthropic', 'Anthropic']
       assert.equal((await choose(legacy))?.code, 'invalid_request');
       assert.deepEqual(await resolveModelEfforts(model, options), limits.efforts);
       assert.equal(await (await resolveModelReadiness(options))(model), undefined);
-      activateEngineModels(undefined, env);
+      resetEngineModelsForTests();
       const assignment = await routeAssignment(await policy(), reader, env);
       assert.equal(assignment.modelAttribution.catalogRevision, String(revision));
       assert.equal(assignment.modelRoute?.harness, engine);

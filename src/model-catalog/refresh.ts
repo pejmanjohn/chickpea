@@ -76,19 +76,19 @@ export async function loadModelCatalog(settings: SettingsStore, env?: PlatformEn
 function stored<D>(raw: string | undefined, parse: (raw: string) => ModelCatalogLkg<D>) {
   if (raw !== undefined) {
     try { return parse(raw); }
-    catch { /* Malformed persisted data leaves the bundled copy in effect. */ }
+    catch { /* Ignore malformed persisted data. A cold reader uses its bundled copy. */ }
   }
 }
 
 export function activateStoredModelCatalog([mode, raw, engines]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
-  activateEngineModels(mode === 'bundled' ? undefined : stored(engines, engineStore.parse)?.document, env);
+  activateEngineModels(mode === 'bundled' ? undefined : stored(engines, engineStore.parse)?.document, env, mode);
   return activatePersistedCatalog(mode === 'bundled' ? undefined : stored(raw, modelStore.parse), env);
 }
 
 /** A cold engine host may need only its own list, before Flue resolves the model. */
 export async function loadEngineModels(settings: SettingsStore, env?: PlatformEnv) {
   const [mode, raw] = await settings.getSettings([MODEL_CATALOG_SETTING_KEYS.mode, ENGINE_MODEL_SETTING_KEYS.lkg]);
-  return activateEngineModels(mode === 'bundled' ? undefined : stored(raw, engineStore.parse)?.document, env);
+  return activateEngineModels(mode === 'bundled' ? undefined : stored(raw, engineStore.parse)?.document, env, mode);
 }
 
 function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: PlatformEnv): ModelCatalogLoadResult {
@@ -112,7 +112,7 @@ export function refreshModelCatalog(options: RefreshModelCatalogOptions) {
 export function refreshEngineModels(options: RefreshModelCatalogOptions) {
   return refreshDocument(options, {
     store: engineStore, url: engineUrl(options.env),
-    activate: (lkg, env) => activateEngineModels(lkg?.document, env),
+    activate: (lkg, env, mode) => activateEngineModels(lkg?.document, env, mode),
     nextRefresh: now => now + 60 * 60 * 1000,
   });
 }
@@ -122,7 +122,7 @@ async function refreshDocument<D extends { revision: number }>(
   descriptor: {
     store: ReturnType<typeof catalogStore<D>>;
     url: string;
-    activate(lkg: ModelCatalogLkg<D> | undefined, env?: PlatformEnv): ModelCatalogLoadResult;
+    activate(lkg: ModelCatalogLkg<D> | undefined, env?: PlatformEnv, mode?: 'bundled'): ModelCatalogLoadResult;
     nextRefresh(now: number, random?: () => number): number;
   },
 ): Promise<ModelCatalogRefreshResult> {
@@ -131,7 +131,7 @@ async function refreshDocument<D extends { revision: number }>(
   const checkedAt = (options.now ?? Date.now)();
   const read = () => store.read(settings).catch(() => undefined);
   const [mode, initial] = await Promise.all([readModelCatalogMode(settings), read()]);
-  if (mode === 'bundled') return activate(undefined, env);
+  if (mode === 'bundled') return activate(undefined, env, mode);
   const loaded = activate(initial, env);
   if (loaded.status === 'restart_required') return loaded;
   if (!options.force && initial && initial.nextRefreshAt > checkedAt) return { status: 'fresh', revision: loaded.revision };

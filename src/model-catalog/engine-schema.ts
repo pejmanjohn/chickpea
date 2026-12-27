@@ -24,6 +24,7 @@ export interface EngineDocument {
 }
 
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+const tokens = (n: unknown): n is number => positive(n) && n <= 10_000_000;
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function exact(value: object, keys: string[]) {
   for (const key of Object.keys(value)) if (!keys.includes(key)) throw new Error('Unknown engine catalog field ' + key);
@@ -44,13 +45,13 @@ function row(engine: EngineId, value: unknown, strict: boolean): EngineModel | u
   const { pattern, provider } = engineShapes[engine];
   if (typeof id !== 'string' || id.length > 128 || !pattern.test(provider + id) ||
       typeof name !== 'string' || !name.trim() || name.length > 128 || /[\x00-\x1f\x7f]/.test(name) ||
-      !positive(contextWindow) || !positive(maxTokens) || maxTokens > contextWindow ||
+      !tokens(contextWindow) || !tokens(maxTokens) || maxTokens > contextWindow ||
       !Array.isArray(efforts) || !efforts.length || !efforts.every(isModelEffort) ||
       efforts.some((e, i) => i > 0 && MODEL_EFFORTS.indexOf(e) <= MODEL_EFFORTS.indexOf(efforts[i - 1]!)) ||
       (thinking !== undefined && (engine !== 'claude-code' || thinking !== 'budget')) ||
       (legacy !== undefined && legacy !== true) ||
       (minVersion !== undefined && (typeof minVersion !== 'string' || !/^\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(minVersion))) ||
-      (clientWindow !== undefined && (engine !== 'codex' || !positive(clientWindow) || clientWindow <= contextWindow))) return;
+      (clientWindow !== undefined && (engine !== 'codex' || !tokens(clientWindow) || clientWindow <= contextWindow))) return;
   return Object.freeze({ id, name, contextWindow, maxTokens, efforts: Object.freeze([...efforts]),
     ...(thinking && { thinking }), ...(legacy && { legacy }), ...(minVersion && { minVersion }), ...(clientWindow && { clientWindow }) });
 }
