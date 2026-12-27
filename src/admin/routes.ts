@@ -604,11 +604,11 @@ import type {
 import type { SlackStateStore } from '../slack/claim-store.ts';
 import {
   MODEL_CATALOG_SETTING_KEYS,
-  activateBundledModelCatalog,
   activeModelCatalogSnapshot,
   loadModelCatalog,
   readModelCatalogLkg,
   readModelCatalogMode,
+  refreshEngineModels,
   refreshModelCatalog,
   resolveActiveCatalogRoute,
   type ModelCatalogRefreshResult,
@@ -3444,7 +3444,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     force: boolean,
   ): Promise<ModelCatalogRefreshResult> => {
     try {
-      return await (options.modelCatalogRefresh ?? refreshModelCatalog)({
+      const request = {
         settings: settings(c),
         env: c.env as PlatformEnv | undefined,
         force,
@@ -3455,7 +3455,12 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
         ...(options.modelCatalogTimeoutMs !== undefined
           ? { timeoutMs: options.modelCatalogTimeoutMs }
           : {}),
-      });
+      };
+      const [result] = await Promise.all([
+        (options.modelCatalogRefresh ?? refreshModelCatalog)(request),
+        refreshEngineModels(request).catch(() => undefined),
+      ]);
+      return result;
     } catch {
       return {
         status: 'failed',
@@ -7586,7 +7591,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refresh = parsed.output.mode === 'bundled'
       ? ({
           status: 'bundled',
-          revision: activateBundledModelCatalog(c.env as PlatformEnv | undefined).revision,
+          revision: (await loadModelCatalog(settingsStore, c.env)).revision,
         } satisfies ModelCatalogRefreshResult)
       : await refreshCatalog(c, true);
     return c.json({

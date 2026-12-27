@@ -2,6 +2,7 @@
 // repository, and the fast checks that prove a commit is release-clean before
 // anything is installed or built. Shared by `verify:hygiene` (seconds, before
 // every merge) and `verify:oss-export` (the immutable archive gate).
+import { verifyEngineModels } from './engine-models.mjs';
 import { runtimeErrorLogFindings } from './runtime-error-logs.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -1166,6 +1167,7 @@ export function inspectSource({ root, revision = 'HEAD', workingTree = false, ke
       .map((name) => `${name}: package-lock entry has no integrity hash`));
     check('package metadata', () => packageMetadataFindings(state.treeRoot));
     check('sandbox base image', () => sandboxDockerfileFindings(state.contents));
+    check('engine model lists', () => { verifyEngineModels(root, state.treeRoot); });
     check('native engine image', () => engineDaemonFindings(state.treeRoot, root));
     check('authentication export contract', () => authExportContractFindings(state.treeRoot));
     check('npm pack manifest', () => packManifestFindings(state.treeRoot, state.entries));

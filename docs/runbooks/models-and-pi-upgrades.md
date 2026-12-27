@@ -7,13 +7,13 @@ the Pi version that Flue ships with.
 ## How a new model reaches an installation
 
 A model is usable only when Chickpea can route it with known request behavior.
-There are four sources. Only the hosted catalog works without an application
-update.
+The source depends on how the workspace pays for the model.
 
 | Source | Needs an app update | What it covers |
 | --- | --- | --- |
 | Pi's built-in tables (`@earendil-works/pi-ai`) | Yes | Anthropic and OpenAI API-key models. The tables are generated when Pi is released and do not refresh at run time. |
-| Hosted catalog (`catalog/current.json`) | No | Subscription models, and API-key models that the installed Pi does not know. Each entry maps to a compiled request profile. |
+| Hosted catalog (`catalog/current.json`) | No | API-key models that the installed Pi does not know. Each entry maps to a compiled request profile. Keep the subscription lane for older installations. |
+| Engine lists (`catalog/engines.json`) | No | Claude Code and Codex subscription models, their limits and their supported efforts. |
 | Live provider lists (`/v1/models`) | No | The picker only. A listed model runs only if one of the sources above can route it. |
 | Workers AI binding | No | Flue gives an unknown `@cf/...` ID zero metadata (no cost, no context window). Chickpea curates Workers AI models instead. |
 | Reviewed Gemini table (`src/config/gemini-models.ts`) | Yes | The only Google Gemini models Chickpea registers. Gemini stays out of the hosted catalog, which accepts only `anthropic/` and `openai/` entries. |
@@ -30,6 +30,25 @@ An installation rejects the whole hosted document, not only one entry, when
 any entry names a profile that the installation does not compile
 (`src/model-catalog/schema.ts`). The installation keeps its last accepted
 catalog and rejects every later revision that still carries that entry.
+
+### Publish a model for Claude Code or Codex
+
+1. Edit the appropriate list in `catalog/engines.json` in picker order. Use
+   the vendor id without its provider prefix. Set the context and output
+   limits and the supported efforts. Set `minVersion` when an older client
+   cannot run the model. For Claude budget thinking set `thinking` to
+   `budget`. For Codex set `clientWindow` when the app-server uses a larger
+   window. To retire a choice, mark it `legacy` so existing Agents keep working.
+2. Raise `revision`, update `generatedAt` and run `npm run verify:model-catalog`.
+3. Prove the model on a real subscription on staging. A deployment may point
+   `CHICKPEA_ENGINE_MODELS_URL` at an HTTPS copy of the candidate.
+4. Merge to publish. Installations check for updates when someone opens a
+   model list, about once an hour. Bundled mode disables both catalog fetches.
+
+Each installation stores its last accepted engine list and refresh lease
+separately from the API-key catalog. It uses the bundled list until it has a
+valid newer revision. An older engine skips rows it cannot run. A document
+that leaves either engine without a choice cannot replace the last good copy.
 
 ### Add a Gemini model
 

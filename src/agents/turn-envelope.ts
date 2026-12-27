@@ -10,7 +10,7 @@ import {
   type SettingsStore,
 } from '../config/settings-store.ts';
 import type { AgentKind, CustomAgentConfig, RepositoryGrant } from '../config/types.ts';
-import { MODEL_CATALOG_SETTING_KEYS } from '../model-catalog/store.ts';
+import { ENGINE_MODEL_SETTING_KEYS, MODEL_CATALOG_SETTING_KEYS } from '../model-catalog/store.ts';
 
 /**
  * The turn envelope: the per-turn configuration that tool code inside the
@@ -50,6 +50,7 @@ export const TURN_ENVELOPE_SETTING_KEYS: readonly string[] = Object.freeze([
   OPENAI_AUTH_METHOD_SETTING_KEY,
   MODEL_CATALOG_SETTING_KEYS.mode,
   MODEL_CATALOG_SETTING_KEYS.lkg,
+  ENGINE_MODEL_SETTING_KEYS.lkg,
 ]);
 
 /** The Agent as it stood at dispatch: liveness and repository grants only. */

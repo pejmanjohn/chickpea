@@ -1,6 +1,6 @@
 export { BUNDLED_MODEL_CATALOG, catalogModelForLane, isPiNativeModel, materializeCatalogModel, } from "./bundled.ts";
 export { activateBundledModelCatalog, activeModelCatalogSnapshot, listActiveCatalogModels, resolveActiveCatalogRoute, } from "./catalog.ts";
-export { loadModelCatalog, refreshModelCatalog, } from "./refresh.ts";
+export { loadModelCatalog, refreshModelCatalog, refreshEngineModels, } from "./refresh.ts";
 export { MODEL_CATALOG_SETTING_KEYS, readModelCatalogLkg, readModelCatalogMode, } from "./store.ts";
 export type { ModelCatalogEntry, } from "./types.ts";
 export type { ActiveModelCatalogRoute, } from "./catalog.ts";

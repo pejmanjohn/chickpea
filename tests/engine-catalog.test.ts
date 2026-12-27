@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import bundled from '../catalog/engines.json' with { type: 'json' };
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { SqliteSettingsStore } from '../src/config/settings-store.ts';
+import { checkEnginePublication, parseEngineDocument } from '../src/model-catalog/engine-schema.ts';
+import { activateEngineModels, engineModels, engineRevision } from '../src/model-catalog/engines.ts';
+import {
+  activateStoredModelCatalog, catalogSettings, ENGINE_MODELS_URL, loadModelCatalog, refreshEngineModels,
+} from '../src/model-catalog/refresh.ts';
+import { ENGINE_MODEL_SETTING_KEYS, MODEL_CATALOG_SETTING_KEYS, engineStore } from '../src/model-catalog/store.ts';
+import { specs } from '../src/sandbox/native/engine-spec.ts';
+
+const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const row = { id: 'gpt-900-beta', name: 'Beta', contextWindow: 100000, maxTokens: 10000, efforts: ['medium'] };
+function document(revision = bundled.revision + 2) {
+  return { schemaVersion: 1, revision, generatedAt: '2026-12-27T00:00:00Z', engines: {
+    codex: [row], 'claude-code': [{ ...row, id: 'claude-test-beta' }],
+  } };
+}
+
+test('readers skip unusable rows and tolerate additions, publishers check every field and id', () => {
+  const base = document();
+  const read = (codex: unknown[]) => parseEngineDocument({ ...base, engines: { ...base.engines, codex } }, specs);
+  const extra = { ...base, future: true, engines: { ...base.engines, future: [], codex: [{ ...row, future: true }] } };
+  assert.deepEqual(parseEngineDocument(extra, specs), base);
+  assert.throws(() => checkEnginePublication(bytes(extra)), /Unknown/);
+  for (const bad of [null, { id: 'gpt-no' }, { maxTokens: -1 }, { contextWindow: 'large' }, { name: '' },
+    { efforts: [] }, { efforts: ['high', 'low'] }, { efforts: ['ultra'] }, { minVersion: '1' },
+    { thinking: 'budget' }, { clientWindow: 10 }, { legacy: 'yes' }]) {
+    const candidate = bad && { ...row, id: 'gpt-901', ...bad };
+    assert.deepEqual(read([candidate, row]).engines.codex, [row]);
+    assert.throws(() => read([candidate]));
+    assert.throws(() => checkEnginePublication(bytes({
+      ...base, engines: { ...base.engines, codex: [candidate, row] },
+    })));
+  }
+  const newer = { ...row, id: 'gpt-901', minVersion: '0.1000.0' };
+  assert.deepEqual(read([newer, row]).engines.codex, [row]);
+  assert.throws(() => read([newer, { ...row, legacy: true }]), /No offered/);
+  for (const fields of [{ schemaVersion: 2 }, { revision: 0 }, { revision: 2.5 }]) {
+    assert.throws(() => parseEngineDocument({ ...base, ...fields }, specs));
+  }
+  const publish = (codex: unknown[], revision = base.revision + 1) =>
+    checkEnginePublication(bytes({ ...base, revision, engines: { ...base.engines, codex } }), bytes(base));
+  assert.throws(() => publish([row, row]), /duplicate/);
+  assert.throws(() => publish([newer]), /legacy/);
+  assert.throws(() => publish([newer, row], base.revision), /revision/);
+  publish([newer, { ...row, legacy: true }]);
+});
+
+test('engine refresh has its own hourly lease, validator, URL and last good copy', async t => {
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => { settings.close(); activateEngineModels(undefined); });
+  const now = () => 100;
+  const options = { settings, now, env: { CHICKPEA_ENGINE_MODELS_URL: 'https://example.org/engines' } };
+  const current = document();
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), options.env.CHICKPEA_ENGINE_MODELS_URL);
+    assert.equal(init?.redirect, 'manual');
+    return Response.json(current, { headers: { etag: '"models"' } });
+  };
+  assert.equal((await refreshEngineModels({ ...options, fetch })).status, 'activated');
+  assert.equal((await engineStore.read(settings))?.nextRefreshAt, 3600100);
+  assert.equal(await settings.getSetting(MODEL_CATALOG_SETTING_KEYS.lkg), undefined);
+  assert.equal((await refreshEngineModels({ ...options, fetch: async () => assert.fail() })).status, 'fresh');
+  const forced = { ...options, force: true };
+  const modified = await refreshEngineModels({ ...forced, env: { CHICKPEA_ENGINE_MODELS_URL: 'http://example.org/' },
+    fetch: async (url, init) => {
+      assert.equal(String(url), ENGINE_MODELS_URL);
+      assert.equal(new Headers(init?.headers).get('if-none-match'), '"models"');
+      return new Response(null, { status: 304 });
+    },
+  });
+  assert.equal(modified.status, 'not_modified');
+  for (const response of [new Response(null, { status: 302 }), new Response(null, { status: 503 }),
+    new Response(' '.repeat(128 * 1024 + 1)), Response.json({ ...current, schemaVersion: 2 })]) {
+    assert.equal((await refreshEngineModels({ ...forced, fetch: async () => response })).status, 'failed');
+    assert.deepEqual(engineModels('codex'), [row]);
+  }
+  assert.equal((await refreshEngineModels({ ...forced, fetch: async () => Response.json(document(current.revision - 1)) })).status, 'stale');
+  await engineStore.acquire(settings, 'other', now());
+  assert.equal((await refreshEngineModels({ ...forced, fetch: async () => assert.fail() })).status, 'lease_held');
+  await settings.setSetting(MODEL_CATALOG_SETTING_KEYS.mode, 'bundled');
+  assert.equal((await refreshEngineModels({ ...forced, fetch: async () => assert.fail() })).status, 'bundled');
+  assert.equal(engineRevision(), bundled.revision);
+});
+
+test('sync and async readers isolate installations, prefer bundled on ties and ignore corrupt state', async t => {
+  const env = (installationId: string) => scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
+  const a = env('inst_first'), b = env('inst_second');
+  const settings = new SqliteSettingsStore(':memory:');
+  t.after(() => settings.close());
+  const candidate = { checkedAt: 1, nextRefreshAt: 2 };
+  await engineStore.accept(settings, { ...candidate, bytes: bytes(document(bundled.revision)) });
+  await loadModelCatalog(settings, a);
+  assert.notDeepEqual(engineModels('codex', a), [row]);
+  await engineStore.accept(settings, { ...candidate, bytes: bytes(document()) });
+  activateStoredModelCatalog(await settings.getSettings(catalogSettings), b);
+  assert.deepEqual(engineModels('codex', b), [row]);
+  assert.equal(engineRevision(a), bundled.revision);
+  activateEngineModels({ ...parseEngineDocument(document(), specs), revision: bundled.revision - 1 }, a);
+  assert.equal(engineRevision(a), bundled.revision);
+  await settings.setSetting(ENGINE_MODEL_SETTING_KEYS.lkg, '{');
+  await loadModelCatalog(settings, b);
+  assert.equal(engineRevision(b), bundled.revision);
+});

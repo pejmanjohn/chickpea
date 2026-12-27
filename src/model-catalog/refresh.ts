@@ -8,16 +8,10 @@ import {
 import {
   MODEL_CATALOG_MAX_BYTES,
 } from './schema.ts';
+import { activateEngineModels } from './engines.ts';
 import {
-  MODEL_CATALOG_SETTING_KEYS,
-  parseStoredLkg,
-  acceptModelCatalogCandidate,
-  acquireModelCatalogRefreshLease,
-  readModelCatalogLkg,
-  readModelCatalogMode,
-  releaseModelCatalogRefreshLease,
-  touchModelCatalogLkg,
-  type ModelCatalogLkg,
+  ENGINE_MODEL_SETTING_KEYS, MODEL_CATALOG_SETTING_KEYS, type catalogStore, engineStore, modelStore,
+  readModelCatalogMode, type ModelCatalogLkg,
 } from './store.ts';
 
 export const MODEL_CATALOG_PRODUCTION_URL =
@@ -56,27 +50,45 @@ export type ModelCatalogLoadResult =
   | { status: 'bundled' | 'activated'; revision: number }
   | { status: 'restart_required'; revision: number };
 
-/** Activate only persisted, already-validated state. Runtime admission uses
- * this path so an LLM operation can never trigger catalog network traffic.
- * The catalog activated is the one `env`'s installation reads. */
-export async function loadModelCatalog(
-  settings: SettingsStore,
-  env?: PlatformEnv,
-): Promise<ModelCatalogLoadResult> {
-  const [mode, lkg] = await Promise.all([readModelCatalogMode(settings), safeReadLkg(settings)]);
-  return activatePersistedCatalog(mode === 'bundled' ? undefined : lkg, env);
+export const ENGINE_MODELS_URL =
+  'https://raw.githubusercontent.com/pejmanjohn/chickpea/main/catalog/engines.json';
+
+function engineUrl(env?: PlatformEnv) {
+  const raw = env?.CHICKPEA_ENGINE_MODELS_URL ?? process.env.CHICKPEA_ENGINE_MODELS_URL;
+  if (typeof raw === 'string') {
+    try {
+      const url = new URL(raw);
+      if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
+    } catch { /* An invalid deployment override leaves the published URL in effect. */ }
+  }
+  return ENGINE_MODELS_URL;
 }
 
-export const catalogSettings = [MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg] as const;
+export const catalogSettings = [
+  MODEL_CATALOG_SETTING_KEYS.mode, MODEL_CATALOG_SETTING_KEYS.lkg, ENGINE_MODEL_SETTING_KEYS.lkg,
+] as const;
 
-/** Standalone engine routes read the same pair in a Worker or a synchronous state transaction. */
-export function activateStoredModelCatalog([source, raw]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
-  let stored: ModelCatalogLkg | undefined;
-  if (source !== 'bundled' && raw !== undefined) {
-    try { stored = parseStoredLkg(raw); }
-    catch { /* Same bundled fallback as safeReadLkg. */ }
+/** Admission reads only persisted settings. Both lists travel in one batch. */
+export async function loadModelCatalog(settings: SettingsStore, env?: PlatformEnv): Promise<ModelCatalogLoadResult> {
+  return activateStoredModelCatalog(await settings.getSettings(catalogSettings), env);
+}
+
+function stored<D>(raw: string | undefined, parse: (raw: string) => ModelCatalogLkg<D>) {
+  if (raw !== undefined) {
+    try { return parse(raw); }
+    catch { /* Malformed persisted data leaves the bundled copy in effect. */ }
   }
-  return activatePersistedCatalog(stored, env);
+}
+
+export function activateStoredModelCatalog([mode, raw, engines]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
+  activateEngineModels(mode === 'bundled' ? undefined : stored(engines, engineStore.parse)?.document, env);
+  return activatePersistedCatalog(mode === 'bundled' ? undefined : stored(raw, modelStore.parse), env);
+}
+
+/** A cold engine host may need only its own list, before Flue resolves the model. */
+export async function loadEngineModels(settings: SettingsStore, env?: PlatformEnv) {
+  const [mode, raw] = await settings.getSettings([MODEL_CATALOG_SETTING_KEYS.mode, ENGINE_MODEL_SETTING_KEYS.lkg]);
+  return activateEngineModels(mode === 'bundled' ? undefined : stored(raw, engineStore.parse)?.document, env);
 }
 
 function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: PlatformEnv): ModelCatalogLoadResult {
@@ -90,99 +102,81 @@ function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: Platfo
     : { status: 'activated', revision: lkg.document.revision };
 }
 
-export async function refreshModelCatalog(
-  options: RefreshModelCatalogOptions,
-): Promise<ModelCatalogRefreshResult> {
-  const now = options.now ?? Date.now;
-  const checkedAt = now();
-  const loaded = await loadModelCatalog(options.settings, options.env);
-  if (loaded.status === 'bundled' && await readModelCatalogMode(options.settings) === 'bundled') {
-    return loaded;
-  }
-  if (loaded.status === 'restart_required') return loaded;
+export function refreshModelCatalog(options: RefreshModelCatalogOptions) {
+  return refreshDocument(options, {
+    store: modelStore, url: MODEL_CATALOG_PRODUCTION_URL, activate: activatePersistedCatalog,
+    nextRefresh: jitteredNextRefresh,
+  });
+}
 
-  let lkg = await safeReadLkg(options.settings);
-  if (!options.force && lkg && lkg.nextRefreshAt > checkedAt) {
-    return { status: 'fresh', revision: lkg.document.revision };
+export function refreshEngineModels(options: RefreshModelCatalogOptions) {
+  return refreshDocument(options, {
+    store: engineStore, url: engineUrl(options.env),
+    activate: (lkg, env) => activateEngineModels(lkg?.document, env),
+    nextRefresh: now => now + 60 * 60 * 1000,
+  });
+}
+
+async function refreshDocument<D extends { revision: number }>(
+  options: RefreshModelCatalogOptions,
+  descriptor: {
+    store: ReturnType<typeof catalogStore<D>>;
+    url: string;
+    activate(lkg: ModelCatalogLkg<D> | undefined, env?: PlatformEnv): ModelCatalogLoadResult;
+    nextRefresh(now: number, random?: () => number): number;
+  },
+): Promise<ModelCatalogRefreshResult> {
+  const { settings, env } = options;
+  const { store, activate } = descriptor;
+  const checkedAt = (options.now ?? Date.now)();
+  const read = () => store.read(settings).catch(() => undefined);
+  const [mode, initial] = await Promise.all([readModelCatalogMode(settings), read()]);
+  if (mode === 'bundled') return activate(undefined, env);
+  const loaded = activate(initial, env);
+  if (loaded.status === 'restart_required') return loaded;
+  if (!options.force && initial && initial.nextRefreshAt > checkedAt) return { status: 'fresh', revision: loaded.revision };
+
+  function result(status: 'fresh' | 'lease_held' | 'not_modified' | 'stale' | 'activated', lkg?: ModelCatalogLkg<D>): ModelCatalogRefreshResult {
+    const active = activate(lkg, env);
+    return active.status === 'restart_required' ? active : { status, revision: active.revision };
+  }
+  async function failure(code: string): Promise<ModelCatalogRefreshResult> {
+    const active = activate(await read(), env);
+    return active.status === 'restart_required' ? active : { status: 'failed', revision: active.revision, code };
   }
 
   const ownerId = options.ownerId ?? crypto.randomUUID();
-  const lease = await acquireModelCatalogRefreshLease(options.settings, ownerId, checkedAt);
-  if (!lease.acquired) {
-    lkg = await safeReadLkg(options.settings);
-    if (lkg) {
-      const activation = activateModelCatalog({ document: lkg.document, sha256: lkg.sha256 }, options.env);
-      if (activation.status === 'restart_required') {
-        return { status: 'restart_required', revision: lkg.document.revision };
-      }
-    }
-    return { status: 'lease_held', revision: lkg?.document.revision ?? 0 };
-  }
-
+  const lease = await store.acquire(settings, ownerId, checkedAt);
+  if (!lease.acquired) return result('lease_held', await read());
   try {
     // Re-check under the lease so a waiter does not refetch a winner's fresh LKG.
-    lkg = await safeReadLkg(options.settings);
-    if (!options.force && lkg && lkg.nextRefreshAt > checkedAt) {
-      const activation = activateModelCatalog({ document: lkg.document, sha256: lkg.sha256 }, options.env);
-      if (activation.status === 'restart_required') {
-        return { status: 'restart_required', revision: lkg.document.revision };
-      }
-      return { status: 'fresh', revision: lkg.document.revision };
-    }
+    const lkg = await read();
+    if (!options.force && lkg && lkg.nextRefreshAt > checkedAt) return result('fresh', lkg);
     const response = await boundedCatalogFetch(
-      MODEL_CATALOG_PRODUCTION_URL,
-      lkg,
-      options.fetch ?? globalThis.fetch,
-      options.timeoutMs ?? FETCH_TIMEOUT_MS,
+      descriptor.url, lkg, options.fetch ?? globalThis.fetch, options.timeoutMs ?? FETCH_TIMEOUT_MS,
     );
-    const nextRefreshAt = jitteredNextRefresh(checkedAt, options.random ?? Math.random);
+    const etag = response.headers.get('etag');
+    const lastModified = response.headers.get('last-modified');
+    const metadata = {
+      checkedAt, nextRefreshAt: descriptor.nextRefresh(checkedAt, options.random),
+      ...(etag && { etag }), ...(lastModified && { lastModified }),
+    };
     if (response.status === 304) {
-      if (!lkg) return failure(options.settings, 'not_modified_without_lkg', options.env);
-      const touched = await touchModelCatalogLkg(options.settings, lkg, {
-        checkedAt,
-        nextRefreshAt,
-        ...(response.headers.get('etag') ? { etag: response.headers.get('etag') as string } : {}),
-        ...(response.headers.get('last-modified')
-          ? { lastModified: response.headers.get('last-modified') as string }
-          : {}),
-      });
-      const activation = activateModelCatalog({ document: touched.document, sha256: touched.sha256 }, options.env);
-      return activation.status === 'restart_required'
-        ? { status: 'restart_required', revision: activation.snapshot.revision }
-        : { status: 'not_modified', revision: touched.document.revision };
+      if (!lkg) return failure('not_modified_without_lkg');
+      return result('not_modified', await store.touch(settings, lkg, metadata));
     }
-    if (response.status !== 200) {
-      return failure(options.settings, `http_${response.status}`, options.env);
-    }
+    if (response.status !== 200) return failure(`http_${response.status}`);
     if (!response.bytes) throw new Error('catalog_response_missing_body');
-    const acceptance = await acceptModelCatalogCandidate(options.settings, {
-      bytes: response.bytes,
-      ...(response.headers.get('etag') ? { etag: response.headers.get('etag') as string } : {}),
-      ...(response.headers.get('last-modified')
-        ? { lastModified: response.headers.get('last-modified') as string }
-        : {}),
-      checkedAt,
-      nextRefreshAt,
-    });
+    const acceptance = await store.accept(settings, { bytes: response.bytes, ...metadata });
     if (acceptance.status === 'equivocation') {
-      activateModelCatalog({ document: acceptance.lkg.document, sha256: acceptance.lkg.sha256 }, options.env);
-      return { status: 'failed', revision: acceptance.lkg.document.revision, code: 'equivocation' };
+      const { revision } = activate(acceptance.lkg, env);
+      return { status: 'failed', revision, code: 'equivocation' };
     }
-    if (acceptance.status === 'stale') {
-      activateModelCatalog({ document: acceptance.lkg.document, sha256: acceptance.lkg.sha256 }, options.env);
-      return { status: 'stale', revision: acceptance.lkg.document.revision };
-    }
-    const activation = activateModelCatalog({
-      document: acceptance.lkg.document,
-      sha256: acceptance.lkg.sha256,
-    }, options.env);
-    return activation.status === 'restart_required'
-      ? { status: 'restart_required', revision: activation.snapshot.revision }
-      : { status: 'activated', revision: acceptance.lkg.document.revision };
+    return result(acceptance.status === 'stale' ? 'stale' : 'activated', acceptance.lkg);
   } catch (error) {
-    return failure(options.settings, refreshFailureCode(error), options.env);
+    return failure(refreshFailureCode(error));
   } finally {
-    await releaseModelCatalogRefreshLease(options.settings, ownerId).catch(() => false);
+    await store.release(settings, ownerId).catch(() => false);
   }
 }
 
@@ -193,7 +187,7 @@ export function jitteredNextRefresh(now: number, random: () => number = Math.ran
 
 async function boundedCatalogFetch(
   url: string,
-  lkg: ModelCatalogLkg | undefined,
+  lkg: ModelCatalogLkg<unknown> | undefined,
   fetchImplementation: typeof globalThis.fetch,
   timeoutMs: number,
 ): Promise<BoundedCatalogResponse> {
@@ -275,30 +269,6 @@ function responseHeaderBytes(headers: Headers): number {
     bytes += new TextEncoder().encode(`${name}:${value}\r\n`).byteLength;
   }
   return bytes;
-}
-
-async function safeReadLkg(settings: SettingsStore): Promise<ModelCatalogLkg | undefined> {
-  try {
-    return await readModelCatalogLkg(settings);
-  } catch {
-    return undefined;
-  }
-}
-
-async function failure(
-  settings: SettingsStore,
-  code: string,
-  env: PlatformEnv | undefined,
-): Promise<ModelCatalogRefreshResult> {
-  const lkg = await safeReadLkg(settings);
-  if (lkg) {
-    const activation = activateModelCatalog({ document: lkg.document, sha256: lkg.sha256 }, env);
-    if (activation.status === 'restart_required') {
-      return { status: 'restart_required', revision: lkg.document.revision };
-    }
-  }
-  else activateBundledModelCatalog(env);
-  return { status: 'failed', revision: lkg?.document.revision ?? 0, code };
 }
 
 function refreshFailureCode(error: unknown): string {
