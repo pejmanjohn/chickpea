@@ -270,7 +270,7 @@ test('the Gemini catalog charges each introductory price until its end date, the
   assert.equal(charged('gemini-4-argon', december), 'google-gemini-4-argon_2026-12-01');
   assert.equal(charged('gemini-3.8-flash', january - 1), 'google-gemini-3.8-flash_2026-11-06');
   assert.equal(charged('gemini-3.8-flash', january), 'google-gemini-3.8-flash_2027-01-01');
-  assert.equal(charged('gemini-3.5-flash-lite', Date.UTC(2099, 0, 1)), 'google-gemini-3.5-flash-lite_2026-11-06');
+  assert.equal(charged('gemini-3.5-flash-lite', Date.UTC(2026, 11, 25)), 'google-gemini-3.5-flash-lite_2026-11-06');
   assert.equal(charged('gemini-2.5-flash', january), undefined, 'only the reviewed models have a price');
 });
 
@@ -433,7 +433,7 @@ test('installing binding price coverage backfills unknown estimates once without
     assert.equal(measurement?.priceVersionId, 'cloudflare-binding_2026-07-30');
     assert.equal(measurement?.priceUnknownReason, null);
     assert.equal(
-      after.listUsageAuditEvents().some((event) =>
+      after.listUsageAuditEvents(500).some((event) =>
         event.eventType === 'usage.estimates_backfilled' &&
         JSON.parse(event.metadataJson).measurementCount === 1),
       true,
@@ -442,7 +442,7 @@ test('installing binding price coverage backfills unknown estimates once without
     assert.doesNotThrow(() => after.recordTerminal(terminal));
     const reinitialized = new UsageStoreLogic(db, () => observedAt + 2);
     assert.equal(
-      reinitialized.listUsageAuditEvents().filter((event) =>
+      reinitialized.listUsageAuditEvents(500).filter((event) =>
         event.eventType === 'usage.estimates_backfilled').length,
       1,
     );

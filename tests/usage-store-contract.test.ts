@@ -427,7 +427,7 @@ test('a credential epoch takes a new label in place, audited, but refuses any ot
     now = START + 3;
     await store.putCredential(epoch);
     assert.deepEqual(
-      (await store.listUsageAuditEvents())
+      (await store.listUsageAuditEvents(500))
         .filter(({ eventType }) => eventType === 'usage.credential_relabeled')
         .map(({ subjectId, subjectVersion, createdAt }) => ({ subjectId, subjectVersion, createdAt }))
         .sort((left, right) => left.createdAt - right.createdAt),

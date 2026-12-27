@@ -690,7 +690,11 @@ for (const [kept, modelId] of [
 }
 
 test('setting up on Chickpea\'s models chooses no image model that Chickpea\'s models cannot serve, and still chooses the chat model', async (t) => {
-  const flarePricedFrom = imagePrice('openai', 'gpt-image-2.6-flare', Number.MAX_SAFE_INTEGER)!.version.effectiveFrom;
+  // The first version, not the newest: every price review adds one.
+  let flarePricedFrom = Number.MAX_SAFE_INTEGER;
+  for (let price = imagePrice('openai', 'gpt-image-2.6-flare', flarePricedFrom); price; price = imagePrice('openai', 'gpt-image-2.6-flare', flarePricedFrom - 1)) {
+    flarePricedFrom = price.version.effectiveFrom;
+  }
   const claimedAt = flarePricedFrom - 12 * 60 * 60 * 1000;
   assert.equal(imagePrice('openai', 'gpt-image-2.6-flare', claimedAt), null, 'the default image model has no price yet');
   t.mock.timers.enable({ apis: ['Date'], now: claimedAt });
