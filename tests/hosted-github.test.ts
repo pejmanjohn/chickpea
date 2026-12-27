@@ -10,6 +10,7 @@ import { resolveRepositoryAccess, runtimePlanWorkspaceFacts } from '../src/agent
 import {
   createInstallationToken,
   exchangeGithubAppManifest,
+  freshGithubConnection,
   getCachedInstallationToken,
   getGithubConnection,
   getRepositoryInstallation,
@@ -499,6 +500,30 @@ test('an account connected a moment ago serves an Agent save and Settings at onc
   assert.equal(created.status, 201, await created.clone().text());
   port.bindings.set(INSTALLATION_A, [binding(GITHUB_A, 'acme-a'), binding(GITHUB_B + 1, 'acme-second')]);
   assert.deepEqual(await status(), ['acme-a', 'acme-second']);
+});
+
+test('a list read before the account connected never answers for later reads, whichever read ends first', async (t) => {
+  for (const staleFirst of [true, false]) {
+    platform(t);
+    const { settings } = hostedAdmin(t);
+    const answer: ((bindings: unknown[]) => void)[] = [];
+    configureHostedGithub({ app: () => PLATFORM_APP, bindings: {
+      list: () => new Promise((resolve) => { answer.push(resolve); }), disconnect: async () => false, reportGone() {},
+    } });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const connected = [binding(GITHUB_A, 'acme-a')];
+    const stale = getGithubConnection(settings, ENV_A);
+    await settle();
+    const fresh = freshGithubConnection(settings, ENV_A);
+    if (staleFirst) answer[0]!([]);
+    await settle();
+    answer[1]!(connected);
+    assert.equal((await fresh).mode, 'app', `fresh read, stale ${staleFirst ? 'first' : 'last'}`);
+    if (!staleFirst) answer[0]!([]);
+    assert.equal((await stale).mode, 'none');
+    assert.equal((await getGithubConnection(settings, ENV_A)).mode, 'app', `cached afterwards, stale ${staleFirst ? 'first' : 'last'}`);
+    assert.equal(answer.length, 2, 'the fresh list serves the next read from the cache');
+  }
 });
 
 test('X1 standalone: a grant save stores the installation ID it was given, as before', async (t) => {
