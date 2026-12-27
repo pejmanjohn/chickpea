@@ -21,7 +21,8 @@ export function engineSettings(plan: Pick<RuntimePlanV2, 'model' | 'effort'>, en
   const model = requireEngineModel(engine, plan.model, env);
   const requested = plan.effort ?? 'medium';
   if (engine === 'codex') {
-    return { effort: nearest(requested, model.efforts), clientWindow: model.clientWindow ?? model.contextWindow };
+    const clientWindow = model.clientWindow ?? model.contextWindow;
+    return { effort: nearest(requested, model.efforts), ...(clientWindow !== 272_000 && { clientWindow }) };
   }
   const effort = model.efforts.includes(requested) ? requested :
     requested === 'xhigh' || requested === 'max' ? 'high' : nearest(requested, model.efforts);

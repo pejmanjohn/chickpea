@@ -578,7 +578,9 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
         // Count JSON framing too, including the Lite catalog and instructions.
         const size = Buffer.byteLength(JSON.stringify([input.instructions, dynamicTools, injected])) +
           16_384 + reads.length * 128;
-        if (size >= codexCompactionLimit(input.clientWindow ?? 272_000) * 4) {
+        // For one release, accept starts from Workers that predate clientWindow.
+        const legacyLarge = input.model === 'openai/gpt-6.1-sol' || input.model === 'openai/gpt-6.1-terra';
+        if (size >= codexCompactionLimit(input.clientWindow ?? (legacyLarge ? 500_000 : 272_000)) * 4) {
           record('window', 'codex_context');
           throw new Error('Codex context limit exceeded.');
         }

@@ -107,6 +107,11 @@ for (const [engine, vendor, label] of [['claude-code', 'anthropic', 'Anthropic']
   });
 }
 
+test('the default Codex start still fits a released companion projection', () => {
+  const settings = engineSettings({ model: 'openai/gpt-6-astra', effort: 'high' }, 'codex');
+  assert.deepEqual(settings, { effort: 'high' });
+});
+
 test('pre-list engines keep every routed effort, thinking budget and output limit', () => {
   const groups = [
     ['adaptive', 'fable-5 fable-5-1 fable-5-2 haiku-5-5 opus-4-7 opus-4-8 opus-5 opus-5-5 sonnet-5 sonnet-5-5'],
@@ -123,7 +128,7 @@ test('pre-list engines keep every routed effort, thinking budget and output limi
     assert.deepEqual(engineModel(engine, model)?.efforts, levels, model);
     for (const effort of MODEL_EFFORTS) {
       const expected = codex ? { effort: effort === 'max' ? 'xhigh' : effort,
-        clientWindow: ['6.1-sol', '6.1-terra', '6.2-sol'].includes(slug) ? 500000 : 272000 } : {
+        ...(['6.1-sol', '6.1-terra', '6.2-sol'].includes(slug) && { clientWindow: 500000 }) } : {
         effort: levels.includes(effort) ? effort : 'high', maxOutputTokens: mode === 'budget' ? 64000 : 128000,
         ...(mode === 'budget' && { maxThinkingTokens: effort === 'low' ? 2048 : effort === 'medium' ? 8192 : 16384 }),
       };
