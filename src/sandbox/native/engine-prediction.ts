@@ -2,6 +2,7 @@ import { submissionFields } from '../../observability/engine-log.ts';
 import { enginesConfigured, standaloneEngineDeployment } from '../../config/installation-admission.ts';
 import { returned } from '../../observability/handoff-timing.ts';
 import { randomUUID } from 'node:crypto';
+import { frozenEngineModel } from '../../model-catalog/engines.ts';
 import { engineRouteFor } from '../../agents/engine-route.ts';
 import { deriveSlackTurnInstanceId } from '../../agents/runtime-plan.ts';
 import { slackTurnSubmissionId } from '../../agents/turn-input.ts';
@@ -39,7 +40,7 @@ export interface EngineAdmissionFacts {
 type Skip = 'handoff' | 'web' | 'not_head' | 'dispatched' | 'inactive' | 'binding' | 'route' | 'model' | 'owner' | 'reference';
 
 /** A prediction only. The companion owns the deployment cutoff and the Agent still authorizes every step. */
-export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
+export function engineAdmission(f: EngineAdmissionFacts, env?: PlatformEnv): EngineTurnRef | Skip {
   if (f.firstHandoff !== true) return 'handoff';
   if (f.web !== false) return 'web';
   if (f.pending !== true || f.runnable !== true || f.queuedBehind !== false) return 'not_head';
@@ -48,8 +49,8 @@ export function engineAdmission(f: EngineAdmissionFacts): EngineTurnRef | Skip {
   if (f.binding !== true) return 'binding';
   const { route, model, agentId, instanceId, turnJobId, flueSubmissionId } = f;
   if (!agentId || !route || !Object.hasOwn(specs, route.engine)) return 'route';
-  const { provider, pattern } = specs[route.engine];
-  if (!model || !pattern.test(model)) return 'model';
+  const { provider } = specs[route.engine];
+  if (!model || !frozenEngineModel(route.engine, model, env)) return 'model';
   if (!f.actor) return 'owner';
   if (!turnJobId || isOccurrenceRef(turnJobId) || !instanceId || !flueSubmissionId) return 'reference';
   return { turnJobId, instanceId, flueSubmissionId, agentId,
@@ -83,7 +84,7 @@ export async function preparePrediction(
     turnJobId: job.id, flueSubmissionId: route && instanceId && facts.firstHandoff && !facts.web
       ? await slackTurnSubmissionId(instanceId, job.id) : undefined,
     agentId, actor: job.turn.actorMembershipId, model, route,
-  });
+  }, env);
   if (typeof predicted === 'string') return record(predicted);
   submissionId = predicted.flueSubmissionId;
   if (Date.now() >= cutoff) return record('expired');

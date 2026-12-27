@@ -85,7 +85,7 @@ function stored<D>(raw: string | undefined, parse: (raw: string) => ModelCatalog
 }
 
 export function activateStoredModelCatalog([mode, raw, engines]: readonly (string | undefined)[], env?: PlatformEnv): ModelCatalogLoadResult {
-  activateEngineModels(mode === 'bundled' ? undefined : stored(engines, engineStore.parse)?.document, env, mode);
+  activateStoredEngineModels([mode, engines], env);
   return activateStandardCatalog([mode, raw], env);
 }
 
@@ -93,10 +93,15 @@ function activateStandardCatalog([mode, raw]: readonly (string | undefined)[], e
   return activatePersistedCatalog(mode === 'bundled' ? undefined : stored(raw, modelStore.parse), env);
 }
 
+export const engineCatalogSettings = [MODEL_CATALOG_SETTING_KEYS.mode, ENGINE_MODEL_SETTING_KEYS.lkg] as const;
+
+export function activateStoredEngineModels([mode, raw]: readonly (string | undefined)[], env?: PlatformEnv) {
+  return activateEngineModels(mode === 'bundled' ? undefined : stored(raw, engineStore.parse)?.document, env, mode);
+}
+
 /** A cold engine host may need only its own list, before Flue resolves the model. */
 export async function loadEngineModels(settings: SettingsStore, env?: PlatformEnv) {
-  const [mode, raw] = await settings.getSettings([MODEL_CATALOG_SETTING_KEYS.mode, ENGINE_MODEL_SETTING_KEYS.lkg]);
-  return activateEngineModels(mode === 'bundled' ? undefined : stored(raw, engineStore.parse)?.document, env, mode);
+  return activateStoredEngineModels(await settings.getSettings(engineCatalogSettings), env);
 }
 
 function activatePersistedCatalog(lkg: ModelCatalogLkg | undefined, env?: PlatformEnv): ModelCatalogLoadResult {

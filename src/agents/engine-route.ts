@@ -3,7 +3,6 @@ import { standaloneEngineDeployment } from '../config/installation-admission.ts'
 import { installedEngines, validateFrozenRoute } from '../config/model-routing.ts';
 export { useOfflineEngineLaneForTests } from '../config/model-routing.ts';
 import { engineModel, frozenEngineModel } from '../model-catalog/engines.ts';
-import { pins } from '../sandbox/native/engine-routes.ts';
 import type { FrozenRuntimeModelRoute, ResolvedRuntimeModel } from '../config/runtime-model.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { parseEngineRoutes, type EngineRoute } from '../sandbox/native/engine-config.ts';
@@ -47,7 +46,7 @@ export function liveEngineModel(
   plan: Pick<RuntimePlanV2, 'modelRoute' | 'model'>,
 ): ResolvedRuntimeModel {
   if (!standaloneEngineDeployment(env)) return { model: plan.model };
-  const route = installedEngines(env).find(r => r.engine === plan.modelRoute?.harness && pins[r.engine].pattern.test(plan.model));
+  const route = installedEngines(env).find(r => r.engine === plan.modelRoute?.harness && frozenEngineModel(r.engine, plan.model, env));
   return { model: route ? engineRuntimeModel(route, plan.model).runtimeModel : plan.model };
 }
 
@@ -72,7 +71,7 @@ export class EngineReplyRefused extends CoreError {
 export function engineAccess(env: PlatformEnv | undefined, plan: RuntimePlanV2, runId: string) {
   if (!standaloneEngineDeployment(env)) throw new EngineReplyRefused();
   const frozen = plan.modelRoute;
-  const route = installedEngines(env).find(r => r.engine === frozen?.harness && pins[r.engine].pattern.test(plan.model));
+  const route = installedEngines(env).find(r => r.engine === frozen?.harness && frozenEngineModel(r.engine, plan.model, env));
   if (!route || engineRouteRefusal(route, plan) || !frozen?.connection || frozen.harness !== route.engine ||
       !validateFrozenRoute(frozen, env) || plan.modelCredential ||
       plan.runtimeModel !== engineRuntimeModel(route, plan.model).runtimeModel) throw new EngineReplyRefused();
