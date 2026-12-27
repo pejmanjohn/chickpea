@@ -688,6 +688,37 @@ test('a large read is shortened row by row to fit the tool limit, never silently
   assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength <= MAX_SLACK_READ_RESULT_BYTES);
 });
 
+test('a long message is read whole while the result fits, and only the longest rows are shortened when it does not', async () => {
+  const read = async (texts: string[]) => {
+    const client = slackClient({ history: () => ({ ok: true, messages: texts.map((text, index) => (
+      { user: REQUESTER, ts: `${1001 + index}.000100`, text })) }) });
+    const result = await service(client, gate(Infinity, false)).readChannel({ target: { channelId: 'C0OTHER' }, limit: 50 });
+    assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength <= MAX_SLACK_READ_RESULT_BYTES);
+    return result.messages as Array<{ text: string; truncated?: boolean }>;
+  };
+  const brief = `${'The rollout is on track. '.repeat(500)}The last step is the billing page.`;
+  assert.deepEqual((await read([brief, 'ok'])).map(({ text, truncated }) => [text, truncated]), [[brief, undefined], ['ok', undefined]]);
+
+  const [first, second, short] = await read(['a'.repeat(30_000), 'b'.repeat(30_000), 'ok']);
+  assert.ok(first!.truncated && second!.truncated);
+  assert.ok(first!.text.length > 10_000, `kept ${first!.text.length} chars of a row that could be over 15,000`);
+  assert.deepEqual([short!.text, short!.truncated], ['ok', undefined]);
+});
+
+test('a full page of 100 messages with files still fits the tool limit', async () => {
+  const { createSlackReadingTools } = await import('../src/slack/reading/tools.ts');
+  for (const chars of [230, 1_000, 5_000]) {
+    const client = slackClient({ history: () => ({ ok: true, messages: Array.from({ length: 100 }, (_, index) => ({
+      user: REQUESTER, ts: `${1001 + index}.000100`, text: 'x'.repeat(chars),
+      files: [{ id: `F${index}`, name: 'weekly-report.pdf', filetype: 'pdf', size: 4_096 }],
+    })) }) });
+    const [, readChannel] = createSlackReadingTools(async () => service(client, gate(Infinity, false)));
+    const result = JSON.parse(await readChannel!.run({ data: { channel: 'C0OTHER', limit: 100 } } as never) as string);
+    assert.equal(result.status, 'ok', `${chars} characters each: ${result.code}`);
+    assert.equal(result.messages.length, 100);
+  }
+});
+
 test('a thread page Slack returns newest first reads oldest first', async () => {
   const client = slackClient({ replies: () => ({ ok: true, messages: [
     { user: REQUESTER, ts: '1.000001', thread_ts: '1.000001', text: 'root' },
@@ -705,4 +736,11 @@ test('the reading instruction says Slack cannot be searched and asks for a link 
   assert.match(SLACK_READING_INSTRUCTION, /You cannot search Slack/);
   assert.match(SLACK_READING_INSTRUCTION, /do not browse channels page by page/);
   assert.match(SLACK_READING_INSTRUCTION, /ask the requester for a link/);
+});
+
+test('the reading instruction has the Agent look up what a message lacks before asking for it', async () => {
+  const { SLACK_READING_INSTRUCTION } = await import('../src/slack/reading/tools.ts');
+  assert.match(SLACK_READING_INSTRUCTION, /lacks a detail you need, look it up with your other tools first/);
+  assert.match(SLACK_READING_INSTRUCTION, /do not ask the requester to paste or repeat what you can look up/);
+  assert.match(SLACK_READING_INSTRUCTION, /marked truncated was shortened to fit the page; a smaller limit shows more/);
 });

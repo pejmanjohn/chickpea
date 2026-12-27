@@ -34,6 +34,7 @@ import { SlackTransportError } from '../src/slack/transport/types.ts';
 import { deliverPersistedSlackPayload, WebClientPresenter } from '../src/slack/web-client-presenter.ts';
 import type { CompletedSlackArtifactReceipt } from '../src/slack/artifact-receipts.ts';
 import type { SlackPublicDelivery } from '../src/slack/public-context.ts';
+import { renderCards } from '../src/slack/ui/render-display.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 
 const LIMIT = slackMarkdownBlockTextLimit;
@@ -585,6 +586,27 @@ test('a long streamed answer whose stream expired posts part 1 fresh and its con
     assert.equal(presentation.continuations?.state, 'delivered');
   } finally {
     h.close();
+  }
+});
+
+test('the message that closes a reply is recorded with the cards it carries, on a replay too', async () => {
+  const components = renderCards({ cards: [{ title: 'Billing page', actions: [{ label: 'Review' }] }] }, 'a'.repeat(32));
+  const cards = '\nBilling page\n[card buttons: Review]';
+  for (const text of ['One step is left.', longPlan()]) {
+    const h = harness();
+    try {
+      const recorded: Array<{ messageTs: string; text: string }> = [];
+      const presenter = planningPresenter(h, recorded);
+      await presenter.deliverFinal(text, 'markdown', 'complete', { components });
+      const parts = splitSlackMarkdownReply(text);
+      const expected = parts.map((part, index) => index === parts.length - 1 ? `${part}${cards}` : part);
+      assert.deepEqual(recorded.map((delivery) => delivery.text), expected);
+      recorded.length = 0;
+      await presenter.deliverFinal(text, 'markdown', 'complete', { components });
+      assert.deepEqual(recorded.map((delivery) => delivery.text), expected.slice(0, 1), 'a replay rewrites the final as it was');
+    } finally {
+      h.close();
+    }
   }
 });
 

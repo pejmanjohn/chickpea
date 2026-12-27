@@ -34,6 +34,7 @@ import {
   slackReplyClosingExtras,
   type RenderedSlackReplyExtras,
   type SlackClosingInput,
+  type SlackReplyClosing,
   slackReplyParts,
 } from './reply-continuations.ts';
 import type {
@@ -152,8 +153,11 @@ interface FrozenProgressiveEligibilityDecision extends ProgressiveEligibilityDec
 }
 
 type AgentViewFinalResult =
-  /** `text` is the part of the answer the final message itself carries. */
-  | { handled: true; messageTs?: string; text?: string }
+  /**
+   * `text` is the part of the answer the final message itself carries;
+   * `closes`, that the table, components and footer ride on it too.
+   */
+  | { handled: true; messageTs?: string; text?: string; closes?: boolean }
   | { handled: false; fallbackPresentation: boolean; operationId?: string };
 
 interface AgentViewPresentationOptions {
@@ -1538,7 +1542,7 @@ export class SlackAgentViewPresentation {
     const rendered = renderSlackReplyPart(
       part.text,
       'markdown',
-      index === plan.parts.length - 1 ? plan.closing : undefined,
+      closingOf(plan, index),
       this.options.liveAgentHandles,
     );
     // A re-split part is new content, so it gets its own client_msg_id.
@@ -1576,7 +1580,7 @@ export class SlackAgentViewPresentation {
     await this.transition(intended, {
       kind: 'record_continuation_receipt', index, operationId, certainty: 'acknowledged', messageTs,
     });
-    await notifyContinuation(onDelivered, messageTs, part.text, closingFiles(plan, index));
+    await notifyContinuation(onDelivered, messageTs, part.text, closingOf(plan, index));
     return true;
   }
 
@@ -1652,7 +1656,7 @@ export class SlackAgentViewPresentation {
     });
     if (found?.ts) {
       await notifyContinuation(
-        onDelivered, found.ts, part.text, closingFiles(presentation.continuations!, index),
+        onDelivered, found.ts, part.text, closingOf(presentation.continuations!, index),
       );
     }
     return true;
@@ -1664,10 +1668,12 @@ export class SlackAgentViewPresentation {
     format: SlackReplyFormat,
   ): AgentViewFinalResult {
     if (!presentation.stream.messageTs) return { handled: true };
+    const parts = this.replyParts(presentation, approved, format);
     return {
       handled: true,
       messageTs: presentation.stream.messageTs,
-      text: this.replyParts(presentation, approved, format)[0]!,
+      text: parts[0]!,
+      closes: parts.length === 1,
     };
   }
 
@@ -2370,7 +2376,7 @@ export class SlackAgentViewPresentation {
       outcome: 'delivered',
       deliveryRef: deliveryRef(presentation),
     });
-    return { handled: true, messageTs: presentation.stream.messageTs!, text };
+    return { handled: true, messageTs: presentation.stream.messageTs!, text, closes: blocks.length > 0 };
   }
 
   /** Reconcile a crash after stop intent using only the saved message coordinate.
@@ -2475,7 +2481,7 @@ export class SlackAgentViewPresentation {
       throw error;
     }
     await observer.after({ attemptId, outcome: 'delivered', deliveryRef: deliveryRef(presentation) });
-    return { handled: true, messageTs, text: first };
+    return { handled: true, messageTs, text: first, closes };
   }
 
   /**
@@ -2616,7 +2622,7 @@ export class SlackAgentViewPresentation {
       outcome: 'delivered',
       deliveryRef: deliveryRef(presentation),
     });
-    return { handled: true, messageTs, text: first };
+    return { handled: true, messageTs, text: first, closes };
   }
 
   private async invalidate(
@@ -3347,29 +3353,29 @@ function lastBoundaryAt(text: string, floor: number): number {
   return Math.max(floor, text.lastIndexOf('\n'));
 }
 
-/** A posted follow-up; the last one also passes the files the reply shares. */
+/** A posted follow-up; the last one also passes what closes the reply. */
 type ContinuationDelivered = (
   messageTs: string,
   text: string,
-  files?: readonly DeliverableArtifactReceipt[],
+  closing?: SlackReplyClosing,
 ) => Promise<void>;
 
-/** The files a follow-up carries: only the last part closes the reply. */
-function closingFiles(
-  plan: { parts: readonly unknown[]; closing: { files?: readonly DeliverableArtifactReceipt[] } },
+/** What a follow-up carries besides its text: only the last part closes the reply. */
+function closingOf(
+  plan: { parts: readonly unknown[]; closing: SlackReplyClosing },
   index: number,
-): readonly DeliverableArtifactReceipt[] | undefined {
-  return index === plan.parts.length - 1 ? plan.closing.files : undefined;
+): SlackReplyClosing | undefined {
+  return index === plan.parts.length - 1 ? plan.closing : undefined;
 }
 
 async function notifyContinuation(
   onDelivered: ContinuationDelivered | undefined,
   messageTs: string,
   text: string,
-  files: readonly DeliverableArtifactReceipt[] | undefined,
+  closing: SlackReplyClosing | undefined,
 ): Promise<void> {
   try {
-    await onDelivered?.(messageTs, text, files);
+    await onDelivered?.(messageTs, text, closing);
   } catch {
     // The Slack post is the commit point; thread context is best effort.
     console.warn('[chickpea] Slack reply continuation context was not recorded');
