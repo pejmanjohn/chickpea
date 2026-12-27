@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canEditAgent } from '../auth/permissions.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
-import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
+import { assignmentModelReader, resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { type ConfigStore } from '../config/store.ts';
 import type {
   AgentChannelGrant,
@@ -454,16 +454,7 @@ export async function resolveReferenceAuthority(
   if (frozen?.runtimePlan?.modelRoute || frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
   } else {
-    // Policy and dispatch must agree on which connection chose this model.
-    let selected: Awaited<ReturnType<ConfigStore['getModelConnection']>> | undefined;
-    const reader = {
-      getWorkspaceInstallation: config.getWorkspaceInstallation.bind(config),
-      getWorkspaceModelDefault: config.getWorkspaceModelDefault.bind(config),
-      getModelConnection: async (vendor: import('../config/model-routing.ts').Vendor, scope?: PlatformEnv) => {
-        if (selected?.vendor !== vendor) selected = await config.getModelConnection(vendor, scope);
-        return selected;
-      },
-    };
+    const reader = assignmentModelReader(config);
     const policy = await resolveModelPolicyForAssignment(base, reader, settings, process.env, undefined, env);
     // A notice needs the live destination and speaker, never a model credential.
     if (purpose === 'notice') return { reference, agent, agentGrants, assignment: policy,

@@ -71,6 +71,20 @@ interface WorkspaceModelPolicyReader {
   getWorkspaceModelDefault(workspaceId: string): Promise<WorkspaceModelDefault | undefined>;
 }
 
+/** Share a single selection between policy and routing for one assignment. */
+export function assignmentModelReader(config: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault' | 'getModelConnection'>) {
+  let selected: Awaited<ReturnType<ConfigStore['getModelConnection']>> | undefined;
+  const getModelConnection: ConfigStore['getModelConnection'] = async (vendor, env) => {
+    if (selected?.vendor !== vendor) selected = await config.getModelConnection(vendor, env);
+    return selected;
+  };
+  return {
+    getWorkspaceInstallation: (id: string) => config.getWorkspaceInstallation(id),
+    getWorkspaceModelDefault: (id: string) => config.getWorkspaceModelDefault(id),
+    getModelConnection,
+  };
+}
+
 /**
  * The installation's stored catalog judges the model, as it does for Admin
  * readiness and the runtime. This isolate may still hold an older revision it
