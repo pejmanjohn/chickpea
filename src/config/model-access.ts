@@ -906,7 +906,9 @@ export function modelAccessRequest<TModel extends Model<Api>, TOptions extends S
   const observedFetch = probe && firstText
     ? firstTextFetch(reader?.fetch ?? options?.fetch, firstText, probe.upstreamFirstText)
     : reader?.fetch;
-  const sentFetch = cell.purpose === 'reply' ? timeReplyFetch(observedFetch ?? options?.fetch) : observedFetch;
+  // pi-ai's Gemini adapter refuses any request that brings its own fetch, so a Gemini reply goes untimed.
+  const timed = cell.purpose === 'reply' && model.api !== 'google-generative-ai';
+  const sentFetch = timed ? timeReplyFetch(observedFetch ?? options?.fetch) : observedFetch;
   const onProviderStreamEvent = probe && providerId === 'anthropic'
     ? inputTransformationsObserver(options?.onProviderStreamEvent, probe.inputTransformations)
     : undefined;
