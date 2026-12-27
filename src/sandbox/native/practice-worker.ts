@@ -31,6 +31,7 @@ const identity = v.strictObject({
 const reads = v.array(v.strictObject({ name, description: v.string(), inputSchema: v.record(v.string(), v.unknown()) }));
 const projection = v.strictObject({
   instructions: v.string(), message: v.string(), effort: v.exactOptional(v.picklist(MODEL_EFFORTS)),
+  clientWindow: v.exactOptional(positive),
   maxOutputTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
   maxThinkingTokens: v.exactOptional(v.pipe(positive, v.maxValue(ENGINE_MAX_OUTPUT_TOKENS))),
   exactReadHistory: v.exactOptional(v.literal(true)), history: v.exactOptional(threadHistory), reads,

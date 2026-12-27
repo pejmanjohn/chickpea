@@ -435,6 +435,8 @@ test("a hosted turn reads its model credentials in the batch, once, BYOK or plat
       { id: 'turn_keys', turn: lane.turn(fixture), assignment: await lane.assignment(READY_AGENT, fixture.place) } as unknown as PendingTurnJob,
       plannedEnv,
     )[0]!.args[0] as string[];
+    assert.ok((await planned(env)).includes('model.engines.lkg'));
+    assert.ok((await planned({} as PlatformEnv)).includes('model.engines.lkg'));
     const browserKeys = (keys: readonly string[]) => keys.filter((key) => key.startsWith('browser.browserbase.'));
     assert.deepEqual(browserKeys(await planned(env)), [], 'hosted, the batch names no stored browser key');
     assert.equal(browserKeys(await planned({} as PlatformEnv)).length, 2, 'standalone, it reads the browser key and project');

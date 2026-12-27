@@ -1,3 +1,4 @@
+import bundledEngines from '../catalog/engines.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { CfRoutineStore } from '../src/config/cf-state-proxies.ts';
@@ -334,12 +335,12 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
   const { CfConfigStore } = await import('../src/config/cf-state-proxies.ts');
   const { SettingsStoreLogic } = await import('../src/config/settings-store.ts');
   const { promisify } = await import('../src/state/async-facade.ts');
-  const { acceptModelCatalogCandidate, MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
-  const { activateBundledModelCatalog, resetModelCatalogActivationForTests } = await import('../src/model-catalog/catalog.ts');
+  const { engineStore, MODEL_CATALOG_SETTING_KEYS } = await import('../src/model-catalog/store.ts');
+  const { resetEngineModelsForTests } = await import('../src/model-catalog/engines.ts');
   const { resolveModelRoute } = await import('../src/config/model-routing.ts');
   const { loadModelCatalog } = await import('../src/model-catalog/index.ts');
   const f = await setup(t);
-  t.after(resetModelCatalogActivationForTests);
+  t.after(resetEngineModelsForTests);
   t.after(routeForEnrollment(AGENT, CREATOR, 'codex'));
   const settings = promisify(new SettingsStoreLogic(f.db), { close() {} });
   await enroll(f.config, AGENT, 'openai/gpt-6.1-terra', 'codex');
@@ -347,13 +348,16 @@ test('cold state and Worker preflight see a hosted withdrawal and a switch back 
     configModelConnection: async () => ({ ok: true, value: await f.config.getModelConnection('openai', (await import('./fixtures/engine-binding.ts')).workspaceEnv) }),
     settingGetMany: async (keys: string[]) => ({ ok: true, value: (await settings.getSettings(keys)).map(v => v ?? null) }),
   } as unknown as TagStateRpc);
-  await acceptModelCatalogCandidate(settings, {
+  await engineStore.accept(settings, {
     bytes: new TextEncoder().encode(JSON.stringify({
-      schemaVersion: 1, revision: 30, generatedAt: '2026-11-06T00:00:00Z',
-      entries: [{ canonical: 'openai/gpt-test', lanes: { subscription: 'openai-codex-responses-standard@1' } }],
+      schemaVersion: 1, revision: bundledEngines.revision + 1, generatedAt: '2026-11-06T00:00:00Z',
+      engines: {
+        'claude-code': [{ id: 'claude-test', name: 'Test', contextWindow: 200000, maxTokens: 32000, efforts: ['medium'] }],
+        codex: [{ id: 'gpt-909', name: 'Test', contextWindow: 200000, maxTokens: 32000, efforts: ['medium'] }],
+      },
     })), checkedAt: START, nextRefreshAt: START + HOUR,
   });
-  activateBundledModelCatalog();
+  resetEngineModelsForTests();
   const selected = async () => {
     await loadModelCatalog(settings, undefined);
     return resolveModelRoute('openai/gpt-6.1-terra', proxy);

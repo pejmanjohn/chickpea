@@ -5,7 +5,8 @@ import { mayDmUnplacedAgent } from '../slack/agent-access.ts';
 import { conversationThreadTs, slackTurnSurface } from '../slack/thread-key.ts';
 import type { HostedReason } from './hosted-refusal.ts';
 import { hostedSlackTurn, routeRefusal, warmRefusal } from './hosted-engine.ts';
-import { activateStoredModelCatalog, catalogSettings } from '../model-catalog/refresh.ts';
+import { frozenEngineModel } from '../model-catalog/engines.ts';
+import { activateStoredEngineModels, activateStoredModelCatalog, catalogSettings, engineCatalogSettings } from '../model-catalog/refresh.ts';
 import { parseRoutineExecutionInitialData } from '../agents/routine-execution-data.ts';
 import { executionReply, resolveOccurrence } from '../routines/engine-execution.ts';
 import { isOccurrenceRef, occurrenceRef } from '../sandbox/native/engine-config.ts';
@@ -189,6 +190,10 @@ function checkLiveEngineAuthority(stores: TagStateStores, { request, plan, incar
   if (deploymentServesManyInstallations(env)) return 'route_changed';
   const decision = checkPrincipal(stores, request, isOccurrenceRef(request.turnJobId) ? route.incarnation : incarnation);
   if (decision !== 'allowed') return decision;
+  // The state owner can be cold even when the runner already checked a published model.
+  if (!frozenEngineModel(route.harness, plan.model, env)) {
+    activateStoredEngineModels(stores.settings.getSettings(engineCatalogSettings), env);
+  }
   try { engineAccess(env, plan, request.submissionId); }
   catch (error) {
     if (error instanceof EngineReplyRefused) return 'route_changed';

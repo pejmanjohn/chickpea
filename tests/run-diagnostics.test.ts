@@ -383,7 +383,7 @@ test('engine writers retain refusal, summary, renewal, shadow, protocol and clea
   hostedRefusal('permit', 'assignment_route', turnJobId, undefined, submissionId);
   recordSubmission(turnJobId, null, {} as never, {} as never, submissionId);
   renew({} as never, {} as never, {}, () => false, { by: 0, turnJobId, submissionId });
-  const plan = { model: 'openai/fixture', actorMembershipId: 'fixture-member', conversation: { channelId: 'C_TEST' },
+  const plan = { model: 'openai/gpt-6-astra', actorMembershipId: 'fixture-member', conversation: { channelId: 'C_TEST' },
     runtimeModelRoute: { source: 'native_engine', engine: 'codex' } } as RuntimePlanV2;
   await stageAndStart({ state: {} } as Parameters<typeof stageAndStart>[0],
     { turnJobId, instanceId: context.instanceId, submissionId, shadow: { reason: 'static' } } as Parameters<typeof stageAndStart>[1],

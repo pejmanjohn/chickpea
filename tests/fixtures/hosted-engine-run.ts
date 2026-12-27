@@ -169,6 +169,9 @@ export function linkedRunner(t: TestContext, f: {
   };
   let renewals = 0;
   const rpc = {
+    async settingGetMany(keys: readonly string[]) {
+      return { ok: true, value: f.stores.settings.getSettings(keys).map(value => value ?? null) };
+    },
     async engineRenew(digest: string) {
       return { ok: true, value: requestEngineRenewal(f.stores, f.env, digest, {
         waitUntil, fetch: async () => { renewals++; return new Response(null, { status: 503 }); },

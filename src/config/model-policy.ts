@@ -1,3 +1,7 @@
+import { engineModel, engineRevision } from '../model-catalog/engines.ts';
+import { subscriptionEngines } from './installation-admission.ts';
+import { workspaceVendor } from './model-route-record.ts';
+import type { ConfigStore } from './store.ts';
 import { ModelResolutionError } from './errors.ts';
 import type { ModelEffort } from './model-effort.ts';
 import { registeredPiProvider } from './pi-provider-registry.ts';
@@ -62,8 +66,23 @@ interface ResolvedAgentModelPolicy {
 }
 
 interface WorkspaceModelPolicyReader {
+  getModelConnection?: ConfigStore['getModelConnection'];
   getWorkspaceInstallation(workspaceId: string): Promise<WorkspaceInstallation | undefined>;
   getWorkspaceModelDefault(workspaceId: string): Promise<WorkspaceModelDefault | undefined>;
+}
+
+/** Share a single selection between policy and routing for one assignment. */
+export function assignmentModelReader(config: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault' | 'getModelConnection'>) {
+  let selected: Awaited<ReturnType<ConfigStore['getModelConnection']>> | undefined;
+  const getModelConnection: ConfigStore['getModelConnection'] = async (vendor, env) => {
+    if (selected?.vendor !== vendor) selected = await config.getModelConnection(vendor, env);
+    return selected;
+  };
+  return {
+    getWorkspaceInstallation: (id: string) => config.getWorkspaceInstallation(id),
+    getWorkspaceModelDefault: (id: string) => config.getWorkspaceModelDefault(id),
+    getModelConnection,
+  };
 }
 
 /**
@@ -78,6 +97,7 @@ export async function resolveModelPolicyForAssignment(
   env: NodeJS.ProcessEnv = process.env,
   knownInstallation?: WorkspaceInstallation,
   platformEnv?: PlatformEnv,
+  selections?: ReturnType<ConfigStore['getModelConnections']>,
 ): Promise<ResolvedAssignment & { model: string; modelAttribution: AgentModelAttribution }> {
   const installation = knownInstallation ??
     await reader.getWorkspaceInstallation(assignment.workspaceId);
@@ -89,7 +109,18 @@ export async function resolveModelPolicyForAssignment(
     chickpeaContract ? reader.getWorkspaceModelDefault(assignment.workspaceId) : undefined,
     chickpeaContract && settings ? loadModelCatalog(settings, platformEnv) : undefined,
   ]);
+  const vendor = providerPrefix(assignment.agent.model ?? workspaceDefault?.modelId ?? '');
+  let subscription = false;
+  if (chickpeaContract && workspaceVendor(vendor)) {
+    const { readSelection, selectionFailure, workerSelection } = await import('./model-routing.ts');
+    const selection = selections ? (await selections)[vendor]
+      : reader.getModelConnection ? await readSelection({ getModelConnection: reader.getModelConnection.bind(reader) }, vendor, platformEnv)
+      : settings ? await workerSelection(vendor, platformEnv, settings) : undefined;
+    if (selections && !selection) throw await selectionFailure(vendor);
+    subscription = selection?.method === 'subscription';
+  }
   const resolved = resolveAgentModelPolicy({
+    subscription,
     agent: assignment.agent,
     runtimeContract: installation.runtimeContract,
     ...(workspaceDefault ? { workspaceDefault } : {}),
@@ -109,6 +140,7 @@ export async function resolveModelPolicyForAssignment(
 export function resolveAgentModelPolicy(input: {
   agent: ModelResolvableAgent & Pick<CustomAgentConfig, 'kind'>;
   runtimeContract: WorkspaceRuntimeContract;
+  subscription?: boolean;
   workspaceDefault?: WorkspaceModelDefault;
   env?: NodeJS.ProcessEnv;
   /** The trusted env of the installation, whose active catalog checks the model. */
@@ -134,7 +166,11 @@ export function resolveAgentModelPolicy(input: {
     return {
       model,
       ...pinnedEffort(input.agent),
-      attribution: activatedAttribution(model, 'pinned', input.platformEnv),
+      attribution: {
+        source: 'pinned',
+        providerId: providerPrefix(model),
+        ...catalogRevisionForModel(model, input.platformEnv, input.subscription),
+      },
     };
   }
 
@@ -157,7 +193,7 @@ export function resolveAgentModelPolicy(input: {
       source: 'workspace_default',
       workspaceDefaultRevision: workspaceDefault.revision,
       providerId: providerPrefix(model),
-      ...catalogRevisionForModel(model, input.platformEnv),
+      ...catalogRevisionForModel(model, input.platformEnv, input.subscription),
     },
   };
 }
@@ -183,37 +219,23 @@ function noteResolvedModel(model: string): string {
   return model;
 }
 
-function activatedAttribution(
-  model: string,
-  source: Extract<AgentModelAttribution['source'], 'pinned'>,
-  platformEnv: PlatformEnv | undefined,
-): AgentModelAttribution {
-  return {
-    source,
-    providerId: providerPrefix(model),
-    ...catalogRevisionForModel(model, platformEnv),
-  };
-}
-
 function catalogRevisionForModel(
   model: string,
   platformEnv: PlatformEnv | undefined,
+  subscription = false,
 ): Pick<AgentModelAttribution, 'catalogRevision'> | {} {
   const providerId = providerPrefix(model);
-  const lane = providerId === 'openai'
-    ? 'openai_api_key'
-    : providerId === 'anthropic'
-      ? 'anthropic_api_key'
-      : undefined;
-  if (!lane) return {};
-  const route = resolveActiveCatalogRoute(model, lane, platformEnv);
-  if (!route) {
+  if (!workspaceVendor(providerId)) return {};
+  const revision = subscription
+    ? engineModel(subscriptionEngines[providerId], model, platformEnv) && engineRevision(platformEnv)
+    : resolveActiveCatalogRoute(model, providerId === 'openai' ? 'openai_api_key' : 'anthropic_api_key', platformEnv)?.snapshot.revision;
+  if (revision === undefined) {
     throw new ModelResolutionError(
       `Model ${model} is not supported by the active catalog. Choose another Workspace default.`,
       { status: 'unsupported', providerId, path: '/admin/settings/providers' },
     );
   }
-  return { catalogRevision: String(route.snapshot.revision) };
+  return { catalogRevision: String(revision) };
 }
 
 /* -------------------------------------------------------------------------

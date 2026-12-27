@@ -11,7 +11,9 @@ import { checkEngineAuthority } from '../src/config/engine-authority.ts';
 import type { TagStateRpc } from '../src/config/state-rpc.ts';
 import type { RoutineRpcRequest } from '../src/routines/types.ts';
 import { seedHostedClaude } from './fixtures/hosted-claude.ts';
-import { enroll } from './fixtures/engine-binding.ts';
+import { enroll, hostedPin, installHostedPin } from './fixtures/engine-binding.ts';
+import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { resetEngineModelsForTests } from '../src/model-catalog/engines.ts';
 import { START } from './helpers/agent-recipe-setup.ts';
 import { fixture } from './helpers/engine-occurrence.ts';
 
@@ -40,6 +42,22 @@ for (const [change, decision] of [
     check(decision);
   });
 }
+
+test('a cold standalone state owner checks the staged model against its stored engine list', async t => {
+  const { stores, slack, env } = await fixture(t);
+  t.after(resetEngineModelsForTests);
+  const view = stores.turnJobs.runnerView(slack.turnJobId);
+  const plan = view.job!.runtimePlan!;
+  t.mock.method(stores.turnJobs, 'runnerView', () => view);
+  const check = (model: string) => {
+    view.job!.runtimePlan = { ...plan, model, runtimeModel: 'claude-code/' + model.split('/')[1] };
+    return checkEngineAuthority(stores, slack, env);
+  };
+  await installHostedPin(localGatewayAppStores(stores).settings);
+  resetEngineModelsForTests();
+  assert.equal(check(hostedPin), 'allowed');
+  assert.equal(check(hostedPin + '-missing'), 'route_changed');
+});
 
 test('only the winning attempt and persisted submission have authority until first settlement', async t => {
   const { db, stores, env, subject, slack, attach, settle, control } = await fixture(t, false);

@@ -83,6 +83,7 @@ import {
   type AttemptModelAccess,
 } from '../config/model-access.ts';
 import {
+  getSettingsStore,
   getRoutineStore,
   getSlackStateStore,
   isCloudflareTarget,
@@ -182,6 +183,8 @@ export async function lookupAttemptModelAccess(
       }
       throw error;
     }
+    const { loadEngineModels } = await import('../model-catalog/refresh.ts');
+    await loadEngineModels(getSettingsStore(env), env);
     if (env && deploymentServesManyInstallations(env) && submissionId) {
       return (await import('./hosted-attempt.ts')).hostedAccess(env, plan, instanceId, submissionId);
     }

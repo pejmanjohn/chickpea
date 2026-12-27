@@ -80,7 +80,7 @@ export type AgentRecipeForbidden = typeof AGENT_RECIPE_FORBIDDEN;
  * The context call and Create both ask this, and Create asks it last.
  */
 export async function recipeAgentReady(input: {
-  config: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault'>;
+  config: Pick<ConfigStore, 'getWorkspaceInstallation' | 'getWorkspaceModelDefault'> & Partial<Pick<ConfigStore, 'getModelConnections'>>;
   workspaceId: string;
   /** `resolveModelReadiness` for the installation. It loads the active catalog, as a turn does before it resolves. */
   modelReadiness: () => Promise<ModelReadiness>;
@@ -95,7 +95,11 @@ export async function recipeAgentReady(input: {
   const readiness = await input.modelReadiness();
   let model: string;
   try {
+    const vendor = workspaceDefault?.modelId?.split('/')[0];
+    const subscription = (vendor === 'anthropic' || vendor === 'openai') &&
+      (await input.config.getModelConnections?.(input.platformEnv))?.[vendor]?.method === 'subscription';
     ({ model } = resolveAgentModelPolicy({
+      subscription,
       agent: { id: 'agent_from_recipe', kind: 'user' },
       runtimeContract: installation.runtimeContract,
       ...(workspaceDefault ? { workspaceDefault } : {}),

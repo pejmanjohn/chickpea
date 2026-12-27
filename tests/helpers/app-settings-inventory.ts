@@ -58,7 +58,7 @@ export const SETTINGS_WRITERS: Readonly<Record<string, readonly string[]>> = {
   'src/connections/scope-step-up.ts': ['mcp.'],
   'src/images/output-store.ts': ['generated_images:v1:'],
   'src/management/setup-routes.ts': ['connection-account.', 'github.', 'management.'],
-  'src/model-catalog/store.ts': ['model.catalog.'],
+  'src/model-catalog/store.ts': ['model.catalog.', 'model.engines.'],
   'src/review/capture.ts': ['review.pseudonym.v1'],
   'src/routines/execution.ts': ['slack_run_speaker.v1:'],
   'src/sandbox/container-lease.ts': ['sandbox.containerLeases', 'sandbox.monthlyContainerSeconds.'],
@@ -114,7 +114,7 @@ const SETTINGS_EXEMPT: ReadonlyArray<{ reason: string; families: readonly string
     reason: 'Installation, Slack app, deployment, onboarding and Agent appearance settings, keyed by installation ' +
       'or Agent, not by a conversation; no conversation text.',
     families: [
-      'agent.avatar.', 'deployment.recovery.v1', 'environment-seed.connection.', 'model.catalog.',
+      'agent.avatar.', 'deployment.recovery.v1', 'environment-seed.connection.', 'model.catalog.', 'model.engines.',
       'onboarding.journey.v2', 'onboarding.setup.v1', 'review.pseudonym.v1', 'sandbox.allowedHosts', 'sandbox.enabled',
       'sandbox.installRequested', 'sandbox.monthlySessionCap', 'slack.agent_apps.v1', 'slack.behavior.',
       'slack.gateway.', 'slack.pendingEnvelope', 'slack.publicUrl', 'slack.teamName', 'telemetry.active_day.v1',

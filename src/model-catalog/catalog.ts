@@ -1,12 +1,7 @@
 import type { Model } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from './pi-builtin-models.ts';
 
-import {
-  deploymentServesManyInstallations,
-  InstallationContextError,
-  installationScopeOf,
-} from '../config/installation-scope.ts';
-
+import { installationSnapshots, type CatalogEnv } from './snapshots.ts';
 import {
   ANTHROPIC_COMPAT_PROVIDER_ID,
   OPENAI_PLATFORM_COMPAT_PROVIDER_ID,
@@ -55,69 +50,15 @@ interface InternalSnapshot extends ActiveModelCatalogSnapshot {
   aliases: Partial<Record<'anthropic' | 'openai', string>>;
 }
 
-/** The env whose installation's catalog a call selects or reads. */
-type CatalogEnv = Record<string, unknown> | undefined;
-
 const MAX_HOSTED_ACTIVATIONS = 16;
-const MAX_INSTALLATION_SNAPSHOTS = 64;
 const BUNDLED_HASH = 'bundled-v1';
 // Hosted documents registered as revisioned aliases in this isolate. The
 // aliases are credential-free and named after their document, so every
 // installation that activates the same document shares them.
 const activatedHostedIdentities = new Set<string>();
 const bundledSnapshot = buildSnapshot('bundled', 0, BUNDLED_HASH, BUNDLED_MODEL_CATALOG);
-// The active snapshot per installation. Standalone has one, under ''. Each
-// installation of a deployment serving many selects its own from its own
-// settings (bundled mode, or the hosted revision it accepted), so one
-// installation's activation never changes the catalog another one routes,
-// freezes or lists with.
-const activeSnapshots = new Map<string, InternalSnapshot>();
-
-/**
- * Standalone: ''. An installation of a deployment serving many: its id, or
- * none without one, whose reads get the bundled catalog, never another
- * installation's.
- */
-function snapshotKey(env: CatalogEnv): string | undefined {
-  if (!deploymentServesManyInstallations(env)) return '';
-  return installationScopeOf(env)?.installationId;
-}
-
-/** Activating needs an installation on a deployment serving many. */
-function requireSnapshotKey(env: CatalogEnv): string {
-  const key = snapshotKey(env);
-  if (key === undefined) {
-    throw new InstallationContextError(
-      'installation_context_missing',
-      'This deployment serves many installations and the catalog activation has none.',
-    );
-  }
-  return key;
-}
-
-function activeSnapshotFor(env: CatalogEnv): InternalSnapshot {
-  const key = snapshotKey(env);
-  return (key === undefined ? undefined : touchSnapshot(key)) ?? bundledSnapshot;
-}
-
-/** An installation's snapshot, marked most recently used, so an active installation is never the one evicted. */
-function touchSnapshot(key: string): InternalSnapshot | undefined {
-  const snapshot = activeSnapshots.get(key);
-  if (snapshot) {
-    activeSnapshots.delete(key);
-    activeSnapshots.set(key, snapshot);
-  }
-  return snapshot;
-}
-
-function setActiveSnapshot(key: string, snapshot: InternalSnapshot): void {
-  activeSnapshots.delete(key);
-  if (activeSnapshots.size >= MAX_INSTALLATION_SNAPSHOTS) {
-    // The least recently used installation reloads its own on its next request.
-    activeSnapshots.delete(activeSnapshots.keys().next().value as string);
-  }
-  activeSnapshots.set(key, snapshot);
-}
+const activeSnapshots = installationSnapshots(bundledSnapshot);
+const { get: activeSnapshotFor, set: setActiveSnapshot, requireSnapshotKey } = activeSnapshots;
 
 export function activateBundledModelCatalog(env?: CatalogEnv): ActiveModelCatalogSnapshot {
   setActiveSnapshot(requireSnapshotKey(env), bundledSnapshot);
@@ -138,7 +79,7 @@ export function activateModelCatalog(
     throw new Error('Hosted model catalog hash is invalid.');
   }
   const key = requireSnapshotKey(env);
-  const activeSnapshot = touchSnapshot(key) ?? bundledSnapshot;
+  const activeSnapshot = activeSnapshotFor(env);
   if (activeSnapshot.source === 'hosted') {
     if (candidate.document.revision < activeSnapshot.revision) {
       return { status: 'activated', snapshot: publicSnapshot(activeSnapshot) };

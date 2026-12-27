@@ -22,6 +22,7 @@ export interface PrivateTurn {
   model: string;
   effort: RuntimePlanV2['effort'];
   maxThinkingTokens?: number;
+  clientWindow?: number;
   instructions: string;
   message: string;
   exactReadHistory?: true;

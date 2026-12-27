@@ -37,7 +37,7 @@ export interface EngineAuthority {
 export function liveEngineAuthority(env: PlatformEnv | undefined): EngineAuthority {
   return {
     staged: (turnJobId) => readStagedSlackTurnInput(turnJobId),
-    route: (agentId, canonicalModel) => engineRouteFor(env, agentId, canonicalModel),
+    route: (agentId, canonicalModel) => engineRouteFor(env, agentId, canonicalModel, true),
     check: request => engineAuthorityVia(tagStateStub(env), request),
   };
 }

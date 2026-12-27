@@ -66,16 +66,17 @@ test('each native and bundled Claude route binds and enforces its catalog thinki
   const unknown = 'claude-catalog-unknown';
   assert.ok(!ids.has(unknown));
   const modes = new Set<boolean>();
-  for (const id of [...ids, unknown]) {
+  assert.throws(() => launch(unknown), /unavailable/);
+  for (const id of ids) {
     const model = resolveActiveCatalogRoute('anthropic/' + id, lane)?.model as Model<'anthropic-messages'> | undefined;
-    assert.equal(!!model, id !== unknown, id);
+    assert.ok(model, id);
     const adaptive = model?.compat?.forceAdaptiveThinking === true;
     if (model) modes.add(adaptive);
     for (const saved of [undefined, ...MODEL_EFFORTS]) {
       const { settings, grant } = launch(id, saved);
       const budget = thinkingBudgetForLevel(saved ?? 'medium');
       const requested = saved ?? 'medium';
-      const effort = (requested === 'xhigh' || requested === 'max') && !model?.thinkingLevelMap?.[requested] ? 'high' : requested;
+      const effort: ModelEffort = (requested === 'xhigh' || requested === 'max') && !model?.thinkingLevelMap?.[requested] ? 'high' : requested;
       assert.deepEqual(settings, {
         effort, maxOutputTokens: Math.min(model?.maxTokens ?? 128_000, 128_000),
         ...(adaptive ? {} : { maxThinkingTokens: budget }),
@@ -96,7 +97,7 @@ test('each native and bundled Claude route binds and enforces its catalog thinki
 
 test('only a budgeted grant tolerates absent effort and it rejects excess or unbounded thinking before spend', async t => {
   t.mock.method(console, 'log', () => {});
-  const { grant } = launch('claude-catalog-unknown', 'low');
+  const { grant } = launch('claude-haiku-4-5', 'low');
   const cap = thinkingBudgetForLevel('low');
   const old = structuredClone(grant);
   delete old.claude!.maxThinkingTokens;

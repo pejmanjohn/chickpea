@@ -461,9 +461,10 @@ export async function resolveAdmissionAssignment(input: {
       const { routeAssignment, workspaceVendor, selectionFailure } = await import('../config/model-routing.ts');
       // Both possible selections travel in the one read formerly used for funding.
       // A missing answer defers only a turn that needs that provider.
+      const choices: ReturnType<typeof store.getModelConnections> = store.getModelConnections?.(platformEnv).catch(() => ({})) ?? Promise.resolve({});
       const [policyAssignment, selections] = await Promise.all([
-        resolveModelPolicyForAssignment(routedAssignment, store, stores.settings, process.env, installation, platformEnv),
-        store.getModelConnections?.(platformEnv).catch(() => undefined),
+        resolveModelPolicyForAssignment(routedAssignment, store, stores.settings, process.env, installation, platformEnv, choices),
+        choices,
       ]);
       const selection = (vendor: import('../config/model-routing.ts').Vendor) => selections?.[vendor];
       const reader = { getModelConnection: async (vendor: import('../config/model-routing.ts').Vendor) => {

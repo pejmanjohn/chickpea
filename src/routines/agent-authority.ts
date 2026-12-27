@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canEditAgent } from '../auth/permissions.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
-import { resolveModelPolicyForAssignment } from '../config/model-policy.ts';
+import { assignmentModelReader, resolveModelPolicyForAssignment } from '../config/model-policy.ts';
 import { type ConfigStore } from '../config/store.ts';
 import type {
   AgentChannelGrant,
@@ -454,12 +454,13 @@ export async function resolveReferenceAuthority(
   if (frozen?.runtimePlan?.modelRoute || frozen?.runtimePlan?.runtimeModelRoute?.source === 'native_engine') {
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
   } else {
-    const policy = await resolveModelPolicyForAssignment(base, config, settings, process.env, undefined, env);
+    const reader = assignmentModelReader(config);
+    const policy = await resolveModelPolicyForAssignment(base, reader, settings, process.env, undefined, env);
     // A notice needs the live destination and speaker, never a model credential.
     if (purpose === 'notice') return { reference, agent, agentGrants, assignment: policy,
       actorSlackUserId, actorRole, actorUserId, effectiveConnections: [] };
     const { routeAssignment } = await import('../config/model-routing.ts');
-    const assignment = await routeAssignment(policy, config, env, purpose);
+    const assignment = await routeAssignment(policy, reader, env, purpose);
     const route = assignment.modelRoute;
     if (assignment.modelUnavailable || !route) {
       throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);

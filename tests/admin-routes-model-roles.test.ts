@@ -3,6 +3,10 @@ import { test } from 'node:test';
 
 import { Hono } from 'hono';
 
+import bundledEngines from '../catalog/engines.json' with { type: 'json' };
+import { resetEngineModelsForTests } from '../src/model-catalog/engines.ts';
+import { ENGINE_MODELS_URL } from '../src/model-catalog/refresh.ts';
+import { engineStore } from '../src/model-catalog/store.ts';
 import { createAdminRoutes } from '../src/admin/routes.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import { PROVIDER_KEY_SETTING_KEYS, invalidateProviderKeyCache } from '../src/config/provider-keys.ts';
@@ -29,7 +33,7 @@ function auth(): HeadersInit {
   return testAdminHeaders(ADMIN_TOKEN, { 'content-type': 'application/json' });
 }
 
-function harness(principal?: AuthPrincipal) {
+function harness(principal?: AuthPrincipal, modelCatalogFetch: typeof fetch = async () => new Response(null, { status: 503 })) {
   invalidateProviderKeyCache();
   const app = new Hono();
   const config = new SqliteConfigStore(':memory:', agentRoutineDeletion, { agents: [] });
@@ -41,7 +45,7 @@ function harness(principal?: AuthPrincipal) {
     usage,
     ...testAdminAuthority(ADMIN_TOKEN, undefined, undefined, principal),
     knownProviders: new Set(['openai', 'local-stub']),
-    modelCatalogFetch: async () => new Response(null, { status: 503 }),
+    modelCatalogFetch,
   }));
   return {
     app,
@@ -55,6 +59,16 @@ function harness(principal?: AuthPrincipal) {
     },
   };
 }
+
+test('opening the Admin picker refreshes the engine list even when the API-key catalog fails', async t => {
+  const revision = bundledEngines.revision + 1;
+  const fixture = harness(undefined, async url => String(url) === ENGINE_MODELS_URL
+    ? Response.json({ ...bundledEngines, revision }) : new Response(null, { status: 503 }));
+  t.after(() => { fixture.close(); resetEngineModelsForTests(); });
+  const response = await fixture.app.request('/admin/api/models', { headers: auth() });
+  assert.equal(response.status, 200);
+  assert.equal((await engineStore.read(fixture.settings))?.document.revision, revision);
+});
 
 async function installWorkspace(fixture: ReturnType<typeof harness>) {
   const base = await fixture.config.createAgent({

@@ -17,7 +17,7 @@ import { standaloneEnginesConfigured, InstallationNotAdmittedError } from '../co
 import { requireEngineAdmission } from '../config/engine-authority.ts';
 import type { HostedReason } from '../config/hosted-refusal.ts';
 import { ModelAccessError, currentHostedAttempt, engineCatalogAttempt, currentModelRequestPurpose, markUnspentEngineRequest, scheduledEngineTurn } from '../config/model-access.ts';
-import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { frozenEngineModel } from '../model-catalog/engines.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { registerPiProvider } from '../config/pi-provider-registry.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -55,7 +55,7 @@ interface Operation {
   closed?: boolean;
 }
 const turns = new AsyncLocalStorage<Operation>();
-const registered = new Map<NativeEngineId, Map<string, Model<Api>>>();
+const registered = new Map<NativeEngineId, Set<string>>();
 
 /** Runs `operation` as the agent operation of `turn`. */
 export async function withEngineTurn<T>(turn: EngineTurn, operation: () => Promise<T>): Promise<T> {
@@ -82,31 +82,34 @@ export function currentPictureReceiver() {
 
 /** Registers the engine's provider with this model. Its limits come from the catalog, and it has no price. */
 export function registerNativeEngineModel(engine: NativeEngineId, modelId: string): void {
-  const models = registered.get(engine) ?? new Map<string, Model<Api>>();
-  if (models.has(modelId)) return;
-  const materialize = (modelId: string, env?: PlatformEnv): Model<Api> => {
-    const spec = specs[engine];
-    const source = resolveActiveCatalogRoute(spec.provider + modelId, spec.lane, env)?.model;
-    return {
-      id: modelId, name: source?.name ?? modelId, provider: engine, api: source?.api ?? spec.api, baseUrl: ENGINE_BASE_URL,
-      reasoning: source?.reasoning ?? false, input: ['text'],
-      contextWindow: source?.contextWindow ?? 200_000, maxTokens: source?.maxTokens ?? 32_000,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    };
-  };
-  models.set(modelId, materialize(modelId));
-  registered.set(engine, models);
+  const registeredIds = registered.get(engine);
+  if (registeredIds) {
+    registeredIds.add(modelId);
+    return;
+  }
+  const ids = new Set([modelId]);
+  registered.set(engine, ids);
   const name = NATIVE_ENGINE_NAMES[engine];
   const provider = createProvider({
     id: engine, name, auth: { apiKey: { name, resolve: async () => ({ auth: {} }) } },
-    models: [...models.values()], api: { stream: engineStep, streamSimple: engineStep },
+    models: [], api: { stream: engineStep, streamSimple: engineStep },
   });
-  // Flue shares one provider per engine. Resolve hosted limits in the calling attempt.
-  const current = () => {
+  // Flue shares one provider per engine. Never cache an installation's limits
+  // in it, even for an id already registered by another installation.
+  const current = (): Model<Api>[] => {
     const attempt = engineCatalogAttempt();
-    if (!attempt) return provider.getModels();
-    const id = attempt.model?.split('/')[1];
-    return id && attempt.model === engine + '/' + id && models.has(id) ? [materialize(id, attempt.env)] : [];
+    const id = attempt?.model?.split('/')[1];
+    const selected = !attempt ? [...ids] : id && attempt.model === engine + '/' + id && ids.has(id) ? [id] : [];
+    const spec = specs[engine];
+    return selected.flatMap(id => {
+      const source = frozenEngineModel(engine, spec.provider + id, attempt?.env);
+      if (!source) return [];
+      return [{
+        id, name: source.name, provider: engine, api: spec.api, baseUrl: ENGINE_BASE_URL,
+        reasoning: true, input: ['text'], contextWindow: source.contextWindow, maxTokens: source.maxTokens,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      }];
+    });
   };
   registerPiProvider({ ...provider, getModels: current, getAllModels: current });
 }

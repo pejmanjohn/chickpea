@@ -8,7 +8,7 @@ import { slackTenantInstructions } from '../../agents/shared-prefix-layout.ts';
 import { CHICKPEA_AGENT_ID } from '../../config/agent-id.ts';
 import { ModelResolutionError } from '../../config/errors.ts';
 import { resolveModelCredentialAttribution } from '../../config/model-credential-refs.ts';
-import { resolveModelPolicyForAssignment } from '../../config/model-policy.ts';
+import { assignmentModelReader, resolveModelPolicyForAssignment } from '../../config/model-policy.ts';
 import type { ModelUnavailable } from '../../config/model-readiness.ts';
 import { isProviderKeyId, PROVIDER_DISPLAY_NAMES } from '../../config/provider-key-ids.ts';
 import {
@@ -269,7 +269,10 @@ export interface AgentRun {
  * workspace's model policy, then Admin's readiness rule for whether it can
  * run now. Never binds a route or registers a credential use.
  */
-export async function resolveAgentModel(reading: AgentAdmissionReading): Promise<Omit<AgentRun, 'parts' | 'plan'>> {
+export async function resolveAgentModel(
+  reading: AgentAdmissionReading,
+  reader = assignmentModelReader(reading.stores.config),
+): Promise<Omit<AgentRun, 'parts' | 'plan'>> {
   const { stores, agent, snapshotAgent, workspaceId, installation } = reading;
   const pinned = snapshotAgent.effectiveModels;
   const model: AgentRunModel = {
@@ -294,10 +297,7 @@ export async function resolveAgentModel(reading: AgentAdmissionReading): Promise
       agent,
       ...(channel?.label ? { channelLabel: channel.label } : {}),
       ...(channel?.revision ? { channelRevision: channel.revision } : {}),
-    }, {
-      getWorkspaceInstallation: (id) => stores.config.getWorkspaceInstallation(id),
-      getWorkspaceModelDefault: (id) => stores.config.getWorkspaceModelDefault(id),
-    }, stores.settings, process.env, installation, stores.env);
+    }, reader, stores.settings, process.env, installation, stores.env);
   } catch (error) {
     if (error instanceof ModelResolutionError) {
       return { model: { ...model, canRun: false, unavailable: 'unresolved', why: error.message } };
@@ -321,10 +321,11 @@ export async function resolveAgentModel(reading: AgentAdmissionReading): Promise
  */
 export async function resolveAgentRun(reading: AgentRunReading): Promise<AgentRun> {
   const { stores, workspaceId } = reading;
-  const { model, assignment } = await resolveAgentModel(reading);
+  const reader = assignmentModelReader(stores.config);
+  const { model, assignment } = await resolveAgentModel(reading, reader);
   if (!assignment || !stores.settings) return { model };
   const { routeAssignment } = await import('../../config/model-routing.ts');
-  const routed = await routeAssignment(assignment, stores.config, stores.env);
+  const routed = await routeAssignment(assignment, reader, stores.env);
   const credential = routed.modelRoute?.harness === 'standard' && await resolveModelCredentialAttribution(
     assignment.model, stores.env, stores.settings, undefined, { registerUsage: false, modelRoute: routed.modelRoute },
   ).catch(() => null);

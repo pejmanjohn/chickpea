@@ -45,6 +45,8 @@ export function createHarness() {
   copyFileSync(path.join(PROJECT_ROOT, 'src/secret-egress/contract.ts'), path.join(root, 'src/secret-egress/contract.ts'));
   mkdirSync(path.join(root, 'src', 'state'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/state/residency-hold.ts'), path.join(root, 'src/state/residency-hold.ts'));
+  mkdirSync(path.join(root, 'src/model-catalog'), { recursive: true });
+  copyFileSync(path.join(PROJECT_ROOT, 'src/model-catalog/engine-shapes.ts'), path.join(root, 'src/model-catalog/engine-shapes.ts'));
   mkdirSync(path.join(root, 'src/sandbox/native'), { recursive: true });
   copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-config.ts'), path.join(root, 'src/sandbox/native/engine-config.ts'));
   copyFileSync(path.join(PROJECT_ROOT, 'src/sandbox/native/engine-routes.ts'), path.join(root, 'src/sandbox/native/engine-routes.ts'));

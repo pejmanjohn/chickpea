@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate, setTimeout as wait } from 'node:timers/promises';
 
+import { engineSettings } from '../src/agents/engine-settings.ts';
 import { CODEX_BINARY, codexDriver, type CodexTurn } from '../src/sandbox/native/codex-driver.ts';
 import { EngineTiming, emitDriverFailure, emitDaemonTiming, emitProcessExit } from '../src/sandbox/native/engine-timing.ts';
 import { DROP, SETPRIV } from '../src/sandbox/native/engine-bootstrap.ts';
@@ -337,12 +338,15 @@ test('request ceiling prevents releasing a further model request', async () => {
 });
 
 test('a relaunch cannot inject an active turn larger than the pinned pre-turn compaction limit', async () => {
-  for (const [model, fits] of [['openai/gpt-6-astra', false], ['openai/gpt-6.1-sol', true]] as const) {
+  for (const [model, fits, released] of [
+    ['openai/gpt-6-astra', false, false], ['openai/gpt-6.2-sol', true, false],
+    ['openai/gpt-6.1-sol', true, true], ['openai/gpt-6.1-terra', true, true], ['openai/gpt-6-astra', false, true],
+  ] as const) {
     using f = fixture();
     const timing = new EngineTiming();
     f.turn.restore = [{ ...restore[0]!, output: '文'.repeat(320_000) }];
     const run = (await codexDriver.prepare({ ...f.launch, timing })).claim({
-      ...f.turn, model, instructions: 'a'.repeat(20_000),
+      ...f.turn, model, ...(!released && engineSettings({ model }, 'codex')), instructions: 'a'.repeat(20_000),
     });
     if (fits) assert.equal(await run.result, 'OK');
     else {

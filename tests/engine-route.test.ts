@@ -150,7 +150,7 @@ test('Codex freezes the selected subscription model and keeps the catalog and de
   assert.equal(runtime.runtimeModel, 'codex/gpt-6.1-terra');
   const frozen = plan(choice.modelPin, runtime);
   assert.equal(JSON.stringify(parseRuntimePlanV2(JSON.parse(JSON.stringify(frozen)))), JSON.stringify(frozen));
-  for (const other of ['openai/gpt-5.4', MODEL]) {
+  for (const other of ['openai/gpt-malformed', MODEL]) {
     assert.throws(() => plan(other, engineRuntimeModel(route, other)), /Engine model route does not match/);
   }
   await withCloudflareUserAgent(async () => {
@@ -162,19 +162,21 @@ test('Codex freezes the selected subscription model and keeps the catalog and de
   });
 });
 
-test('Codex accepts newer CLI models only where the installation catalog offers them', async t => {
+test('Codex model membership is independent of the v1 subscription lane', async t => {
   t.after(resetModelCatalogActivationForTests);
   const route = { ...ROUTE, engine: 'codex' as const };
   const env = laneEnv({ CHICKPEA_NATIVE_ENGINES: JSON.stringify([route]) });
-  const models = ['openai/gpt-6.3-astra', 'openai/gpt-6.2-sol', 'openai/gpt-6.2-astra'] as const;
+  const models = ['openai/gpt-938-api-only'] as const;
   activateModelCatalog({ sha256: 'a'.repeat(64), document: {
     schemaVersion: 1, revision: 1, generatedAt: '2026-11-06T00:00:00Z',
     entries: models.map(canonical => ({ canonical, lanes: { subscription: 'openai-codex-responses-standard@1' } })),
   } });
   await withCloudflareUserAgent(async () => {
     const accepts = (model: string) => engineRouteFor(env, AGENT, model);
-    for (const model of models) assert.deepEqual(accepts(model), route);
-    assert.equal(accepts('openai/gpt-6.1-terra'), undefined);
+    for (const model of models) assert.equal(accepts(model), undefined);
+    assert.deepEqual(accepts('openai/gpt-6.1-terra'), route);
+    assert.equal(accepts('openai/gpt-5.5'), undefined);
+    assert.equal(plan('openai/gpt-5.5', engineRuntimeModel(route, 'openai/gpt-5.5')).runtimeModel, 'codex/gpt-5.5');
   });
 });
 

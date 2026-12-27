@@ -25,7 +25,7 @@ function pair(name: string, output: string, args = {}) {
 }
 
 async function launch(prior: Message[], harness = 'codex', reads = false, hostedChat = false) {
-  const model = harness === 'codex' ? 'openai/gpt-6-astra' : 'fixture';
+  const model = harness === 'codex' ? 'openai/gpt-6-astra' : 'anthropic/claude-haiku-4-5';
   const sent: LinkRequest['command'][] = [];
   const turn = new SlackHarnessTurn({
     turnJobId: 'now', tools: 'mounted', history: true, hostedChat,
@@ -123,7 +123,7 @@ test('a real memory block removed between turns invalidates earlier copies but k
   assert.equal(history.omitted, 1);
 });
 
-test('Codex preserves the previous tail for English chat and tool results on both window defaults', () => {
+test('Codex preserves the previous tail for English chat and tool results on published models with the same limits', () => {
   const line = 'The quarterly report shows that revenue grew by twelve percent while costs stayed flat across the region. ';
   const fill = (size: number) => line.repeat(Math.ceil(size / line.length));
   const turn = {
@@ -140,7 +140,7 @@ test('Codex preserves the previous tail for English chat and tool results on bot
   ]).flat();
   // Counts from the original fit, including a 22-exchange transcript of about 300 KB.
   for (const [model, chatKept, docsKept, shortKept] of [
-    ['openai/gpt-6-astra', 105, 21, 21], ['openai/gpt-6.3-astra', 136, 28, 22],
+    ['openai/gpt-6-astra', 105, 21, 21], ['openai/gpt-6.3-astra', 105, 21, 21],
   ] as const) {
     const kept = (prior: Message[]) => activeHistory([...prior, current], prior.length)
       .fit({ harness: 'codex', model }, turn)!.items.filter(item => item.role === 'user').length;
