@@ -134,7 +134,7 @@ test('pre-list engines keep every routed effort, thinking budget and output limi
     assert.deepEqual(engineModel(engine, model)?.efforts, levels, model);
     for (const effort of MODEL_EFFORTS) {
       const expected = codex ? { effort: effort === 'max' ? 'xhigh' : effort,
-        ...(['6.1-sol', '6.1-terra', '6.2-sol'].includes(slug) && { clientWindow: 500000 }) } : {
+        ...(slug === '6.2-sol' && { clientWindow: 500000 }) } : {
         effort: levels.includes(effort) ? effort : 'high', maxOutputTokens: mode === 'budget' ? 64000 : 128000,
         ...(mode === 'budget' && { maxThinkingTokens: effort === 'low' ? 2048 : effort === 'medium' ? 8192 : 16384 }),
       };

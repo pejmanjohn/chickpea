@@ -22,7 +22,9 @@ export function engineSettings(plan: Pick<RuntimePlanV2, 'model' | 'effort'>, en
   const requested = plan.effort ?? 'medium';
   if (engine === 'codex') {
     const clientWindow = model.clientWindow ?? model.contextWindow;
-    return { effort: nearest(requested, model.efforts), ...(clientWindow !== 272_000 && { clientWindow }) };
+    // A released companion refuses this field, and already uses these windows. Its driver's fallback goes with this line.
+    const known = plan.model === 'openai/gpt-6.1-sol' || plan.model === 'openai/gpt-6.1-terra' ? 500_000 : 272_000;
+    return { effort: nearest(requested, model.efforts), ...(clientWindow !== known && { clientWindow }) };
   }
   const effort = model.efforts.includes(requested) ? requested :
     requested === 'xhigh' || requested === 'max' ? 'high' : nearest(requested, model.efforts);

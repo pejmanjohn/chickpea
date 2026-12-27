@@ -203,7 +203,7 @@ test('first native submission against independent Flue messages and the harness 
           }
           const before = records.length;
           const harness = new SlackHarnessTurn({
-            settings: engine === 'codex' ? { effort: 'medium', clientWindow: 500_000 } : { effort: 'medium', maxOutputTokens: 128_000 },
+            settings: engine === 'codex' ? { effort: 'medium' } : { effort: 'medium', maxOutputTokens: 128_000 },
             shadow, turnJobId: name, tools: 'mounted', reserved: specs[engine].reserved, authorize: async () => true,
             open: () => ({
               firstPermit: true,
