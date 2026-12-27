@@ -3,6 +3,8 @@ import { type RateInput, version } from './version.ts';
 
 export const ANTHROPIC_PRICING_URL = 'https://platform.claude.com/docs/en/about-claude/pricing.md';
 export const GOOGLE_PRICING_URL = 'https://aistudio.google.com/docs/pricing';
+/** OpenRouter's list of every model's price, for a price that no maker's page confirms. */
+export const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
 export const openRouterEndpointsUrl = (modelId: string) => `https://openrouter.ai/api/v1/models/${modelId}/endpoints`;
 export const openAiModelUrl = (modelId: string) => `https://developers.openai.com/api/docs/models/${modelId}.md`;
 export const cloudflareModelUrl = (modelId: string) =>
