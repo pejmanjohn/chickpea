@@ -290,6 +290,8 @@ test('safe configuration canonicalizes equivalent policy and rejects unknown or 
       assert.equal(JSON.parse(nested.canonicalJson).configuredModel, configuredModel);
     }
 
+    assert.throws(() => store.putConfigRevision(safeConfig({ configuredModel: null })), /maxModelAttempts/);
+
     for (const configuredModel of [
       'https://models.example.invalid/private',
       'cloudflare//glm-5.2',

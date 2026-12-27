@@ -140,7 +140,7 @@ export function formatRun(report) {
   for (const row of report.timeline) {
     if (routine(row)) continue;
     const details = ['engineRefusal', 'skipReason', 'stopReason', 'blocks', 'modelSteps', 'toolCalls',
-      'providerErrorCode', 'slackErrorCode', 'swallowedAt', 'platformReset', 'releaseMs', 'method']
+      'providerErrorCode', 'slackErrorCode', 'swallowedAt', 'platformReset', 'releaseMs', 'method', 'omitted', 'retainedItems']
       .filter(key => row[key] !== undefined).map(key => `${key}=${row[key]}`);
     if (row.event === 'chickpea.native_engine.summary') details.push(row.kind);
     if (row.mismatch && row.reason) details.push(`mismatch=${row.mismatch}`);

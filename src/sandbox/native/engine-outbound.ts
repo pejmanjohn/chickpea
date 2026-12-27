@@ -216,7 +216,7 @@ async function answer(
     const passable = status >= 300 && status <= 599 && status !== 304 ? status : 502;
     const retryAfter = policy.retryAfter?.(upstream.headers);
     return {
-      response: json(passable, UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
+      response: json(passable, policy.refusalBody?.(status, fields) ?? UPSTREAM_ERROR_BODY, retryAfter && retryAfter.length <= 64 ? retryAfter : undefined),
       decision: 'upstream_refused', ...sent, ...fields,
     };
   }

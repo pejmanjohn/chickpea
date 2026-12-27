@@ -104,7 +104,7 @@ export function runFailure(
     const model = modelProblem(error);
     if (model) return { ...evidence, cause: model };
     if (engine && (engine !== 'engine_step_failed' || !step)) return { ...evidence, cause: engine, ...reply };
-    if (step) return { ...evidence, ...step };
+    if (step) return { ...evidence, ...step, cause: step.cause === 'codex_context' ? 'context_too_long' : step.cause };
     if (kind === 'tool_input_validation' || kind === 'tool_output_validation') return { ...evidence, cause: kind, stage: 'tool' };
     const provider = facts.findLast(f => f.providerFailureKind || f.providerErrorCode);
     if (provider && stage === 'model') {

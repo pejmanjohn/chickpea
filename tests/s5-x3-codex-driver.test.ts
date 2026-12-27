@@ -336,6 +336,26 @@ test('request ceiling prevents releasing a further model request', async () => {
   await run.erase();
 });
 
+test('a relaunch cannot inject an active turn larger than the pinned pre-turn compaction limit', async () => {
+  for (const [model, fits] of [['openai/gpt-6-astra', false], ['openai/gpt-6.1-sol', true]] as const) {
+    using f = fixture();
+    const timing = new EngineTiming();
+    f.turn.restore = [{ ...restore[0]!, output: '文'.repeat(320_000) }];
+    const run = (await codexDriver.prepare({ ...f.launch, timing })).claim({
+      ...f.turn, model, instructions: 'a'.repeat(20_000),
+    });
+    if (fits) assert.equal(await run.result, 'OK');
+    else {
+      await assert.rejects(run.result);
+      const refs = { turnRef: 'turn_' + 'a'.repeat(24), launchRef: '11111111-1111-4111-b111-111111111111' };
+      assert.equal(emitDriverFailure(refs, timing.snapshot()), 'codex_context');
+    }
+    assert.equal(f.methods().includes('thread/inject_items'), fits);
+    assert.equal(f.methods().includes('turn/start'), fits);
+    await run.erase();
+  }
+});
+
 test('a changed dynamic catalog requires a new launch', async () => {
   using f = fixture('hold-completion');
   const run = (await codexDriver.prepare(f.launch)).claim(f.turn);

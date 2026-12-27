@@ -1085,6 +1085,18 @@ test('a standalone subscription refusal posts one generic failure in the schedul
   assert.doesNotMatch(JSON.stringify(messages), /subscription funding/);
 });
 
+test('a scheduled run whose request outgrew the model says so', async t => {
+  const { run, messages } = await scheduledRunSettlement(t, 'context_too_long', {
+    port: false, env: {}, handle: () => fakeHandle({ readError: new AgentRunError({
+      outcome: 'failed', submissionId: 'submission_test',
+      cause: { type: 'operation_failed', message: 'dispatch(submission_test) failed: The model request failed. (request_too_large)' },
+    }) }),
+  });
+  assert.deepEqual([run?.status, run?.failureClass], ['failed', 'tool_failed']);
+  assert.match(String(run?.publicError), /^This run turned up more than the selected model can read at once\./);
+  assert.match(JSON.stringify(messages), /Ask for less in each run, or choose another model\./);
+});
+
 test('a scheduled run gets the out-of-usage notice only for a hosted installation\'s credits refusal', async (t) => {
   const ordinary = ['failed', 'tool_failed', 'The routine could not complete safely.'];
   const cases = [

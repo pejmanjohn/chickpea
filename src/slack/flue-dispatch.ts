@@ -249,6 +249,11 @@ export function agentFailureText(error: unknown, generic = AGENT_FAILURE_TEXT): 
   if (error.subscriptionLimit) {
     return `This workspace's ${error.subscriptionLimit} subscription has reached its usage limit, so I can't answer right now. It works again when the limit resets.`;
   }
+  if (error.diagnostic?.cause === 'context_too_long') {
+    return error.toolCallCount
+      ? 'This request turned up more than the selected model can read at once. Ask for a smaller part of it, or start a new conversation. If I was changing something, check it before you ask again.'
+      : 'This conversation is too long for the selected model. Start a new conversation, or ask for less at once.';
+  }
   if (error.kind === 'provider') return PROVIDER_FAILURE_TEXT;
   if (error.kind === 'invalid-output') return 'The model returned an unusable response. I have not retried the request. Check the connected service before retrying any write, because its outcome is not confirmed by this response.';
   if (error.kind === 'openai-subscription-reconnect') return OPENAI_SUBSCRIPTION_RECONNECT_TEXT;

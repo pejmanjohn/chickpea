@@ -3,10 +3,10 @@ import { test } from 'node:test';
 
 import { getIdentityStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { createLiveWorkspaceManagementService } from '../src/management/live-service.ts';
-import { PINNED_MODEL_REPAIR_TEXT } from '../src/slack/run-turn.ts';
+import { PINNED_MODEL_REPAIR_TEXT, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT } from '../src/slack/run-turn.ts';
 import { WEB_CHAT_AGENT_FAILURE_TEXT, WEB_CHAT_RECOVERY_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { withEnv } from './helpers/env.ts';
-import { AGENT, ModelRunFailed, opened, PUBLIC_CHANNEL, said, TEAM, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
+import { AGENT, ModelRunFailed, opened, OWNER, OWNER_DM, PUBLIC_CHANNEL, read, said, TEAM, texts, withLane, type Json } from './helpers/web-chat-lane.ts';
 
 // Defect caught: Stop reaching no running turn, or a stopped turn leaving the thread's next turn stopped too.
 test('Stop ends the running turn as stopped, and the next message in the conversation runs', async () => {
@@ -41,21 +41,62 @@ test('Stop ends the running turn as stopped, and the next message in the convers
   });
 });
 
-for (const [reason, model] of [
-  ['its key is missing', 'openai/gpt-5.6-luna'],
-  ['the catalog no longer offers it', 'openai/unknown-model'],
+for (const [reason, model, reply, cause] of [
+  ['the Workspace has no default', null, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT, 'model_connection_missing'],
+  ['the pinned key is missing', 'openai/gpt-5.6-luna', PINNED_MODEL_REPAIR_TEXT, 'model_connection_missing'],
+  ['the catalog rejects the pin', 'openai/unknown-model', PINNED_MODEL_REPAIR_TEXT, 'model_unsupported'],
 ] as const) {
-  test('web chat gives one repair reply per message for a pinned model when ' + reason, async () => {
-    await withEnv({ OPENAI_API_KEY: undefined }, () => withLane(async lane => {
+  test('web chat gives one repair reply per message when ' + reason, async t => {
+    const errors = t.mock.method(console, 'error', () => {});
+    await withEnv({ OPENAI_API_KEY: undefined, SLACK_TAG_MODEL: 'local-stub/fallback' }, () => withLane(async lane => {
       const agent = await lane.stores.config.getAgent(AGENT);
       await lane.stores.config.updateAgent(AGENT, { model }, agent.revision);
       const conversation = await opened(lane);
-      const first = await said(lane, conversation, 'What is on today?');
-      assert.deepEqual(texts(first), ['What is on today?', PINNED_MODEL_REPAIR_TEXT]);
+      const first = await said(lane, conversation, 'What is on today?', 'first');
+      assert.deepEqual(texts(first), ['What is on today?', reply]);
+      assert.deepEqual([first.messages[1].from, first.messages[1].sender.name], ['agent', agent.name]);
+      await said(lane, conversation, 'What is on today?', 'first');
+      assert.deepEqual(texts(await read(lane, conversation)), texts(first));
+      const failures = () => errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed').map(r => r.cause);
+      assert.deepEqual(failures(), [cause]);
       const followUp = await said(lane, conversation, 'And tomorrow?');
-      assert.deepEqual(texts(followUp).slice(2), ['And tomorrow?', PINNED_MODEL_REPAIR_TEXT]);
+      assert.deepEqual(texts(followUp), [...texts(first), 'And tomorrow?', reply]);
+      assert.deepEqual(failures(), [cause, cause]);
       assert.deepEqual(lane.ran, []);
+      assert.deepEqual(lane.slack.providerCalls(), []);
+      if (!model) {
+        assert.deepEqual(lane.db.all('SELECT * FROM agent_snapshots'), []);
+        const config = JSON.parse(String(lane.db.get('SELECT canonical_json FROM effective_config_revisions')!.canonical_json));
+        assert.equal(config.configuredModel, null);
+        assert.equal(config.ceilings.maxModelAttempts, 0);
+      }
     }));
+  });
+}
+
+for (const [reason, model, reply, cause] of [
+  ['the Workspace has no default', null, WORKSPACE_DEFAULT_MODEL_REPAIR_TEXT, 'model_connection_missing'],
+  ['the catalog rejects the pin', 'openai/unknown-model', PINNED_MODEL_REPAIR_TEXT, 'model_unsupported'],
+] as const) {
+  test('Slack gives one repair reply when ' + reason, async t => {
+    const errors = t.mock.method(console, 'error', () => {});
+    await withLane(async lane => {
+      if (model) {
+        const agent = await lane.stores.config.getAgent(AGENT);
+        await lane.stores.config.updateAgent(AGENT, { model, slackPresence: {
+          requestedHandle: 'sprout', normalizedHandle: 'sprout', avatar: agent.slackPresence!.avatar,
+          desiredState: 'active', health: 'healthy', userGroupId: 'SSPROUT',
+        } }, agent.revision);
+      }
+      await lane.slackEvent({
+        type: 'message', channel: OWNER_DM, channel_type: 'im', user: OWNER, ts: '1797000000.000100',
+        text: (model ? '<!subteam^SSPROUT|@sprout> ' : '') + 'What is on today?',
+      });
+      assert.deepEqual(lane.slack.finals().map(final => final.text), [reply]);
+      assert.deepEqual(lane.ran, []);
+      const lines = errors.mock.calls.map(c => c.arguments[0]).filter(r => r?.event === 'run.failed');
+      assert.deepEqual(lines.map(r => r.cause), [cause]);
+    });
   });
 }
 

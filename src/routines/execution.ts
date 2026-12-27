@@ -559,7 +559,7 @@ async function executeObservedOccurrence(
       : isCredentialKeyringUnavailable(error) ? KEYRING_UNAVAILABLE_SKIP
       : undefined;
     // Only a write that may or may not have happened makes the outcome unknown.
-    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0, refusal, provider);
+    const failure = withoutResult ?? runtimeFailure(error, effects.uncertainWrites > 0, refusal, provider, diagnostic.cause);
     settlement = {
       schemaVersion: 1,
       outcome: error instanceof AgentRunError && error.outcome === 'aborted' ? 'aborted' : 'failed',
@@ -1476,6 +1476,7 @@ function runtimeFailure(
   externalOutcomeMayBeUnknown: boolean,
   refusal?: import('./engine-report.ts').OccurrenceRefusal,
   provider?: 'Claude' | 'ChatGPT',
+  cause?: RunFailure['cause'],
 ): { failureClass: RoutineFailureClass; publicError: string } {
   if (error instanceof RoutineSupersededError) {
     return { failureClass: 'internal_error', publicError: 'The routine occurrence was superseded.' };
@@ -1527,6 +1528,10 @@ function runtimeFailure(
   if (exhausted) {
     const task = TASK_LIMITS.find(limit => limit.kind === exhausted.cause?.kind);
     return { failureClass: 'spend_limited', publicError: task?.publicError ?? CREDITS_EXHAUSTED_TEXT };
+  }
+  if (cause === 'context_too_long') {
+    return { failureClass: 'tool_failed',
+      publicError: 'This run turned up more than the selected model can read at once. Ask for less in each run, or choose another model.' };
   }
   if (error instanceof RoutineRuntimeError) {
     return { failureClass: error.failureClass, publicError: error.publicError };

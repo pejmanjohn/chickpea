@@ -569,19 +569,17 @@ export async function resolveAdmissionAssignment(input: {
     // disabled DM default) is fail-closed and stays silent.
     if (err instanceof ModelResolutionError) {
       if (!routedBaseAssignment) return;
-      assignment = routedBaseAssignment;
+      const { modelProblem } = await import('../routines/execution-failure.ts');
+      const cause = modelProblem(err);
+      assignment = { ...routedBaseAssignment, ...(cause && { modelProblem: cause, modelUnavailable: true }) };
+      const webSend = isWebConversationId(turn.channelId) && input.admission.web?.send;
       const { agent } = assignment;
       if (err.repair?.status === 'unsupported' && agent.kind === 'user' && agent.model) {
         // The catalog rejected this pin before it could freeze its attribution.
-        assignment = { ...assignment, modelAttribution: { source: 'pinned', providerId: err.repair.providerId } };
-        if (isWebConversationId(turn.channelId) && input.admission.web?.send) {
-          // Web messages require a concrete model for canonical admission. Keep
-          // the rejected pin unavailable and out of the thread snapshot.
-          assignment.model = agent.model;
-          assignment.modelUnavailable = true;
-          agentSourceVisibility = 'private';
-        }
+        assignment.modelAttribution = { source: 'pinned', providerId: err.repair.providerId };
+        if (webSend) assignment.model = agent.model;
       }
+      if (cause && webSend) agentSourceVisibility = 'private';
     } else if (isRetryableDependencyFailure(err)) {
       // A rate-limited or unreachable Slack/gateway lookup (users.info,
       // conversations.info, ...) or a transient store disconnect is not a

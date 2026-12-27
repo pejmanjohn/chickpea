@@ -2,6 +2,7 @@ import type { Message, ToolCall, ToolResultMessage, UserMessage } from '@earendi
 import { agentMemoryPromptBlock } from '../memory/runtime.ts';
 import { isCurrentRequestContinuationMarker, parseModelVisibleCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import { resolveActiveCatalogRoute } from '../model-catalog/catalog.ts';
+import { codexCompactionLimit } from '../sandbox/native/engine-spec.ts';
 import { pins } from '../sandbox/native/engine-routes.ts';
 import { claudeHistory } from '../sandbox/native/claude-history.ts';
 import { codexHistory } from '../sandbox/native/codex-history.ts';
@@ -142,13 +143,53 @@ export function engineRoom(job: HistoryRoute, turn: Start, restored?: Replay, hi
     : MAX_ENGINE_MESSAGES_BYTES - MAX_MESSAGES_PICTURE_HISTORY_BYTES;
   const room = Math.min(wire, MAX_ENGINE_LINK_BYTES) - fixed;
   const tokens = Math.floor(window * (codex ? 0.9 : 1)) - output - Math.ceil(fixed / 3);
-  return { room, tokens };
+  // The CLI uses reported usage after sampling. Leave room for another tool
+  // result even when dense text costs more than the catalog estimate above.
+  const denseTokens = codex ? codexCompactionLimit(job.model) - Math.ceil(fixed / 3) - 12_288 : Infinity;
+  return { room, tokens, denseTokens };
+}
+
+// Estimate visible text in thirds of a token. Discount runs of letters and
+// spaces, but charge for case changes and digit-to-letter boundaries (base64).
+// Numeric tokens span at most three digits and never include a leading space.
+// Punctuation and non-ASCII cost one per UTF-16 unit, including two for emoji.
+function textTokens(text: string) {
+  let thirds = 0, digits = 0;
+  let previous = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    const group = c >= 65 && c <= 90 ? 'upper' :
+      c >= 97 && c <= 122 ? 'lower' : c >= 48 && c <= 57 ? 'digit' : '';
+    if (group === 'digit') {
+      if (digits++ % 3 === 0) thirds += 3;
+      if (i && text.charCodeAt(i - 1) === 32) thirds += 2;
+    } else {
+      digits = 0;
+      const prose = c === 32 || (group && (!previous || previous === group));
+      thirds += prose ? 1 : 3;
+    }
+    previous = group;
+  }
+  return Math.ceil(thirds / 3);
+}
+
+function codexTokens(items: HistoryItem[]) {
+  // Count unescaped output and allow 16 tokens of framing per message.
+  // Each call restores two items, the invocation and its result.
+  let tokens = 0;
+  for (const item of items) {
+    if (item.role !== 'tools') tokens += 16 + textTokens(item.text);
+    else for (const call of item.calls) {
+      tokens += 32 + textTokens(call.name) + textTokens(JSON.stringify(call.args)) + textTokens(call.output);
+    }
+  }
+  return tokens;
 }
 
 function fitHistory(exchanges: Exchange[], job: HistoryRoute, turn: Start,
   restored?: Replay): ThreadHistory | undefined {
   if (!exchanges.length) return;
-  let { room, tokens } = engineRoom(job, turn, restored);
+  let { room, tokens, denseTokens } = engineRoom(job, turn, restored);
   const codex = job.harness === 'codex';
   let omitted = exchanges.length;
   for (; omitted > 0; omitted--) {
@@ -159,6 +200,10 @@ function fitHistory(exchanges: Exchange[], job: HistoryRoute, turn: Start,
     room -= size;
     tokens -= Math.max(exchange.outputTokens, Math.ceil(size / 3));
     if (room < 0 || tokens < 0) break;
+    if (codex) {
+      denseTokens -= codexTokens(items);
+      if (denseTokens < 0) break;
+    }
   }
   return { omitted, items: exchanges.slice(omitted).flatMap(exchange => exchange.items) };
 }

@@ -22,8 +22,10 @@ import {
   type SlackReplyFooter,
 } from './message-format.ts';
 import {
+  recordedSlackReplyText,
   renderSlackReplyPart,
   renderSlackReplyTable,
+  slackClosingPresentation,
   slackReplyClosingExtras,
   type SlackClosingInput,
   slackReplyParts,
@@ -60,7 +62,6 @@ import { MAX_GATEWAY_ARTIFACT_BYTES } from './gateway/protocol.ts';
 import {
   isDeliverableArtifactReceipt,
   selectDeliverableArtifacts,
-  type DeliverableArtifactReceipt,
   type SlackArtifactReceipt,
 } from './artifact-receipts.ts';
 import { recordedArtifactFiles, type SlackPublicDelivery } from './public-context.ts';
@@ -875,10 +876,16 @@ export class WebClientPresenter {
         ending?.stopped ? { stopped: true } : undefined,
       );
       if (result.handled) {
-        // With files, only a replay is handled here: the first delivery
-        // recorded their images, and a row without images keeps them.
+        // With files, only a replay is handled here: it records what the
+        // first delivery did.
         if (result.messageTs) {
-          await this.notifyPublicDelivery(result.messageTs, result.text ?? displayText);
+          const { components } = slackClosingPresentation(tablePresentation);
+          await this.notifyPublicDelivery(
+            result.messageTs, result.text ?? displayText,
+            result.closes
+              ? { ...(components ? { components } : {}), files: files.filter(isDeliverableArtifactReceipt) }
+              : undefined,
+          );
         }
         await this.deliverDurableContinuations(agentView);
         return;
@@ -975,7 +982,9 @@ export class WebClientPresenter {
           outcome: 'delivered',
           deliveryRef: slackDeliveryRef(this.target.channelId, started.ts),
         });
-        await this.notifyPublicDelivery(String(started.ts), first);
+        await this.notifyPublicDelivery(
+          String(started.ts), first, continuations.length > 0 ? undefined : closing,
+        );
         await this.postContinuationsDirectly(continuations, format, closing);
         return;
       }
@@ -1018,9 +1027,9 @@ export class WebClientPresenter {
         deliveryRef: slackDeliveryRef(this.target.channelId, posted.ts),
       });
       if (typeof posted.ts === 'string' && posted.ts) {
-        // The files travel with the message that closes the reply.
+        // The files and cards travel with the message that closes the reply.
         await this.notifyPublicDelivery(
-          posted.ts, first, continuations.length > 0 ? undefined : completedFiles,
+          posted.ts, first, continuations.length > 0 ? undefined : closing,
         );
       }
     } catch (error) {
@@ -1045,7 +1054,7 @@ export class WebClientPresenter {
   ): Promise<void> {
     try {
       await agentView.deliverContinuations({
-        onDelivered: (messageTs, text, files) => this.notifyPublicDelivery(messageTs, text, files),
+        onDelivered: (messageTs, text, closing) => this.notifyPublicDelivery(messageTs, text, closing),
       });
     } catch {
       console.warn('[chickpea] Slack reply continuations deferred to presentation repair');
@@ -1068,7 +1077,7 @@ export class WebClientPresenter {
           ...this.persona(),
         } as unknown as Parameters<WebClient['chat']['postMessage']>[0]);
         if (typeof posted.ts === 'string' && posted.ts) {
-          await this.notifyPublicDelivery(posted.ts, text, last ? closing.files : undefined);
+          await this.notifyPublicDelivery(posted.ts, text, last ? closing : undefined);
         }
       } catch {
         // The final is already delivered; never retry it for a follow-up.
@@ -1148,7 +1157,6 @@ export class WebClientPresenter {
     }
   }
 
-  /** `files`: the Agent's files this message shares; they are recorded with it. */
   private observeAnswerVisible(): void {
     try {
       this.options.onAnswerVisible?.();
@@ -1157,15 +1165,16 @@ export class WebClientPresenter {
     }
   }
 
+  /** `closing`: the cards and files this message carries; they are recorded with it. */
   private async notifyPublicDelivery(
     messageTs: string,
     text: string,
-    files?: readonly DeliverableArtifactReceipt[],
+    closing?: Pick<SlackReplyClosing, 'components' | 'files'>,
   ): Promise<void> {
     try {
-      const { images, fileRefs } = recordedArtifactFiles(files);
+      const { images, fileRefs } = recordedArtifactFiles(closing?.files);
       await this.options.onPublicDelivery?.({
-        messageTs, text, ...(images.length ? { images } : {}), ...(fileRefs.length ? { fileRefs } : {}),
+        messageTs, text: recordedSlackReplyText(text, closing), ...(images.length ? { images } : {}), ...(fileRefs.length ? { fileRefs } : {}),
       });
     } catch {
       // Slack delivery is the commit point. Ledger repair must never turn a

@@ -1763,7 +1763,8 @@ function parseSlackRuntimePlan(value: unknown): RuntimePlanV2 {
 }
 
 const HOSTED_UNAVAILABLE =
-  'Coding workspaces and tasks, image generation, and a second launch to repair files are unavailable on this turn.';
+  'Coding workspaces and tasks, image generation, and a second launch to repair files are unavailable on this turn. ' +
+  'Running a command or reading, writing and sending files with your own tools is not one of these: do it as usual.';
 const HOSTED_ROUTINE_LIMITS = HOSTED_UNAVAILABLE + ' Say so if requested.';
 export const HOSTED_CLAUDE_LIMITS = HOSTED_UNAVAILABLE +
   ' If asked for these or practice runs, say you need an API key for that and do the rest. Read text files with read_slack_file.';

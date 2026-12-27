@@ -307,6 +307,11 @@ result), `incomplete` (blank continuation exhausted), `duplicate_result`
 That fallback uses `claude_connection` or `codex_connection` on the
 companion and does not establish a network fault.
 
+`chickpea.native_engine.history_trimmed` means a hosted ChatGPT turn started
+without its oldest exchanges, because the whole conversation would not fit the
+model: `omitted` counts the exchanges left out and `retainedItems` the history
+items kept. It is not a failure.
+
 Read `chickpea.native_engine.cli_exit` for the child process. Its `exitClass`
 is `zero` (0), `one` (1), `sigterm` (SIGTERM), `sigkill` (SIGKILL), or
 `other` (any other exit or signal). Its `stage` is `before_output` (no

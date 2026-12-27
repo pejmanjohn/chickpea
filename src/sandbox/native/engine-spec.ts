@@ -6,6 +6,12 @@ import type { codecs } from './engine-telemetry.ts';
 const ROOT = '/opt/chickpea/engine';
 export const CLAUDE_VERSION = '2.1.345';
 export const CODEX_VERSION = '0.179.0';
+// The app-server uses its bundled model table even when the installation
+// catalog has an older window or no entry. Recheck both limits on a pin bump.
+export function codexCompactionLimit(model: string) {
+  const large = model === 'openai/gpt-6.1-sol' || model === 'openai/gpt-6.1-terra' || model === 'openai/gpt-6.2-sol';
+  return (large ? 500_000 : 272_000) * 0.9;
+}
 // The pinned app-server's offline default model and the engine's turn/start effort.
 export const CODEX_DEFAULT_TURN = { model: 'gpt-6.3-astra', reasoning_effort: 'medium' } as const;
 export const CODEX_BINARY = ROOT + '/codex/bin/codex';
