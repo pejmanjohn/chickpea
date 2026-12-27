@@ -52,10 +52,13 @@ const RESULT_MARKER = 'node-schedule-process-proof';
 const TERMINAL_STATUSES = new Set(['succeeded', 'no_op', 'failed', 'skipped']);
 const POLL_INTERVAL_MS = 100;
 // Flue reclaims a crashed process's submission only after its 30 s lease
-// expires. --expire-lease ends that lease in the database after the crash, so
-// the replacement's startup reconciliation reclaims it at once. The release
-// checkpoint runs without it and still proves Flue's own expiry.
+// expires, and Chickpea reads the run again only after the crashed process's
+// 90 s hold on it expires. --expire-lease ends both in the databases after the
+// crash, so the replacement's startup reconciliation reclaims the run at once.
+// The release checkpoint runs without it and still proves both expiries.
 const EXPIRE_LEASE = process.argv.includes('--expire-lease');
+/** The crashed process's 90-second hold on its run, then the next of the once-a-minute heartbeats. */
+const RECOVERY_TIMEOUT_MS = 180_000;
 
 assertNodeVersion();
 const directory = mkdtempSync(join(tmpdir(), 'chickpea-node-scheduler-offline-'));
@@ -405,6 +408,15 @@ try {
     } finally {
       transcripts.close();
     }
+    const state = new DatabaseSync(statePath);
+    try {
+      const { changes } = state.prepare(
+        "UPDATE routine_runs SET observation_lease_until = 1 WHERE status = 'running' AND observation_lease_until > 0",
+      ).run();
+      assert.equal(changes, 1, 'the crashed process should leave exactly one observed run');
+    } finally {
+      state.close();
+    }
   }
 
   holdProvider = false;
@@ -413,7 +425,7 @@ try {
   const recovered = await poll('recovered scheduled occurrence', run, async () => {
     const occurrence = await store.getRun(inFlight.id);
     return occurrence && TERMINAL_STATUSES.has(occurrence.status) ? occurrence : undefined;
-  }, 45_000);
+  }, EXPIRE_LEASE ? 45_000 : RECOVERY_TIMEOUT_MS);
   const admissionsAfter = await store.listAdmissions(inFlight.id);
   assert.equal(recovered.status, 'succeeded', JSON.stringify(recovered));
   assert.equal((await store.listRuns({ routineId: crashRoutine.id })).length, 1);
