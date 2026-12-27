@@ -274,7 +274,7 @@ async function seedSchedule(routineId) {
       reservations: [{ windowStart: now, count: 1 }],
     },
     idempotencyKey: `offline:create:${routineId}`,
-  }, 'system');
+  });
   const identity = new SqliteIdentityStore(statePath);
   const config = new SqliteConfigStore(statePath, agentRoutineDeletion);
   try {
