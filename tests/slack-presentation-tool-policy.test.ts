@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
+import { activityStatusForObservation, registerActivityContext } from '../src/activity/status.ts';
 import { modelAccessRequest, withDeploymentLane } from '../src/config/model-access.ts';
 
 import type {
@@ -14,7 +15,7 @@ import type {
 import { CHICKPEA_SLACK_AGENT_NAME, CHICKPEA_TEST_TURN_AGENT_NAME } from '../src/agents/names.ts';
 import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import {
-  bindFileDeliveryCheck, canBatchAnswer,
+  bindFileDeliveryCheck, canBatchAnswer, FILE_REPAIR_TOOLS,
   observePresentationToolPolicy,
   presentationToolPolicyInterceptor,
   SlackAnswerOnlyToolDeniedError,
@@ -73,6 +74,34 @@ function withSubmission<T>(run: () => Promise<T>): Promise<T> {
   };
   return presentationToolPolicyInterceptor(operation, EXECUTION_CONTEXT, run);
 }
+
+test('a replayed file check denies every non-export call before activity or tool work', async () => {
+  assert.deepEqual(FILE_REPAIR_TOOLS, new Set([
+    'read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', 'submit_routine_result', 'present_table', 'stream_answer',
+  ]));
+  const instanceId = EXECUTION_CONTEXT.instanceId;
+  registerActivityContext(instanceId, { skills: [], mcpConnections: [], apiConnections: [], toolDescriptors: [] });
+  await withSubmission(async () => {
+    bindFileDeliveryCheck(() => false, () => false, () => true);
+    const ran: string[] = [];
+    for (const toolName of [
+      'mcp__sample__lookup', 'connection_request', 'attach_file_to_connection', 'authorize_personal_connection',
+      'read_web_page', 'web_search', 'browser_sign_in', 'browser_act', 'workspace_exec', 'workspace_task',
+      'generate_image', 'recover_image', 'task', 'activate_skill', 'inspect_workspace', 'apply_workspace_changes',
+      'inspect_memory', 'update_agent_memory', 'read_slack_thread', 'read_slack_file', 'create_slack_channel',
+      'reply_in_thread', 'manage_scheduled_work', 'bash', 'write', 'edit', 'future_tool',
+    ]) {
+      const event = { instanceId, submissionId: 'file-check', toolName, toolCallId: toolName };
+      assert.equal(activityStatusForObservation({ ...event, type: 'tool_start' }), undefined, toolName);
+      await assert.rejects(executeTool(toolName, toolName, async () => ran.push(toolName)), /File delivery/, toolName);
+      assert.equal(activityStatusForObservation({ ...event, type: 'tool', isError: true }), undefined, toolName);
+    }
+    assert.deepEqual(ran, []);
+    for (const tool of ['read', 'glob', 'grep', 'post_artifact', 'complete_file_delivery', 'submit_routine_result', 'present_table']) {
+      assert.equal(await executeTool(tool, tool, async () => 'allowed'), 'allowed');
+    }
+  });
+});
 
 test("a test run's ask offers no progressive delivery, even when it carries an envelope", async () => {
   const context = { ...EXECUTION_CONTEXT, agentName: CHICKPEA_TEST_TURN_AGENT_NAME };

@@ -311,7 +311,7 @@ import {
   slackRunListToolNames, useSlackRunCapabilities, useSlackRunComponents, type SlackRunComponentWriters,
 } from './slack-run-capabilities.ts';
 import {
-  parseSlackManagementSignal,
+  useSlackToolSignal,
   useWorkspaceManagementSlackTools,
   type DeferredSlackManagementTools,
 } from '../management/slack-tools.ts';
@@ -966,7 +966,7 @@ export function ChickpeaSlack({ id }: AgentProps) {
     schema: SlackDisplayComponentsSchema,
   });
   const writeKeySetupTool = useDataWriter(KEY_SETUP_TOOL_DATA_NAME, { schema: v.object({ ran: v.literal(true) }) });
-  const managementEnabled = !!parseSlackManagementSignal(delivery, plan);
+  const managementEnabled = !!useSlackToolSignal(plan);
   const turn = runtimePlanTurnContext(plan, delivery, turnEnvelope);
   // The returned shared block opens the system prompt; this Agent's own
   // instructions and identity open the tenant block after it.
@@ -1083,7 +1083,7 @@ export function useChickpeaSlackRuntimeCapabilities(
   /** Marks the turn as one whose tools could ask for a key with the Add key card. */
   noteKeySetupTool?: () => void,
 ): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
+  const signal = useSlackToolSignal(plan);
   const principal = signal && messagePrincipal(signal);
   const webTurn = useWebTurn(signal?.turnJobId);
   let management: DeferredSlackManagementTools | undefined;
@@ -1483,8 +1483,7 @@ export function useRuntimePlanAgent(
   // A connected browser mounts with the artifact tools, whose staging carries
   // its proof: the session, skill, tools, and activity all follow this one
   // predicate.
-  const browserMounted = plan.browserCapability !== undefined &&
-    !options.artifactToolsDisabled && !fileCompletion.repairing;
+  const browserMounted = plan.browserCapability !== undefined && !options.artifactToolsDisabled;
   // The delivery gate compares a re-stamped attachment-context envelope against
   // the host-owned conversation. Only the frozen plan can supply it.
   bindCurrentRequestConversation({
@@ -1495,8 +1494,8 @@ export function useRuntimePlanAgent(
   const workspaceGuidance = options.scheduledWorkspace ? { scheduledWorkspace: options.scheduledWorkspace } : {};
   const skills = runtimePlanSkills(plan, { browser: browserMounted, ...workspaceGuidance });
   // Not artifact tools: an old routine occurrence without a file destination
-  // still reads the web. A file-delivery repair may not.
-  const webTools = options.web?.request && !fileCompletion.repairing
+  // still reads the web.
+  const webTools = options.web?.request
     ? createWebTools({
         turn: options.web.turn,
         request: options.web.request,
@@ -1529,7 +1528,7 @@ export function useRuntimePlanAgent(
     useInstruction(runtimePlanSlackCapabilitiesInstruction(options.slackCapabilities));
   }
   if (runtimeInstructions) useInstruction(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory);
-  if (plan.codingWorkspace && isCloudflareTarget() && !fileCompletion.repairing) {
+  if (plan.codingWorkspace && isCloudflareTarget()) {
     useInstruction(codingWorkspaceInstruction(options.scheduledWorkspace?.lifetime));
   }
   if (runtimeInstructions) {
@@ -1544,9 +1543,8 @@ export function useRuntimePlanAgent(
     [AGENT_AUTHORING_SKILL_NAME],
   ));
   // Not an artifact tool: an old routine occurrence without a file
-  // destination still calls its connections. Only a file-delivery repair,
-  // which may not use connections, goes without.
-  if (runtimePlanAllowsConnectionRequests(plan) && !fileCompletion.repairing) {
+  // destination still calls its connections.
+  if (runtimePlanAllowsConnectionRequests(plan)) {
     tenantTools.push(createRuntimePlanConnectionRequestTool(plan));
     useInstruction(apiConnectionInstruction(plan));
   }
@@ -1607,7 +1605,7 @@ export function useRuntimePlanAgent(
   const writeWorkspaceMilestone = useDataWriter(WORKSPACE_MILESTONE_DATA_NAME, {
     schema: WorkspaceMilestoneSchema,
   });
-  const workspaceToolsMounted = runtimePlanWorkspaceToolsMounted(plan, fileCompletion.repairing);
+  const workspaceToolsMounted = runtimePlanWorkspaceToolsMounted(plan);
   const slackTurnId = slackDeliveryTurnJobId(useDelivery());
   const codingTaskInput = {
     plan,
@@ -1627,11 +1625,11 @@ export function useRuntimePlanAgent(
       roster: workspaceRoster,
       taskRunning: workspaceTaskRunning,
     }));
-    if (codingTasks) useInstruction(WORKSPACE_TASK_INSTRUCTION);
-  }
-  // Also in a repair, which mounts no coding tools: a task left running there is stopped, not waited for.
-  if (runtimePlanWorkspaceToolsMounted(plan, false) && codingTasks) {
-    useWorkspaceTaskFinishGuard(createRuntimePlanWorkspaceTaskFinishCheck(codingTaskInput), () => fileCompletion.repairing);
+    if (codingTasks) {
+      useInstruction(WORKSPACE_TASK_INSTRUCTION);
+      // Stop a task left running during a check instead of waiting for it.
+      useWorkspaceTaskFinishGuard(createRuntimePlanWorkspaceTaskFinishCheck(codingTaskInput), () => fileCompletion.repairing);
+    }
   }
   if (!options.artifactToolsDisabled) {
     // Built once per render: the tools resolve `img:N` handles against the
@@ -1657,29 +1655,24 @@ export function useRuntimePlanAgent(
         options.web ? recordingPageRead(tool, options.web.turn) : tool,
       );
     }
-    if (!fileCompletion.repairing) {
-      if (options.useSavedImage && plan.imageCapability?.filled) {
-        options.useSavedImage(async handle => createImageOutputStore(
-          getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
-        ).read(handle));
-      }
-      useInstruction(buildArtifactToolsInstruction({
-        imageTool: !hostedNative(plan) && plan.imageCapability?.filled === true,
-        picturesDisabled: hostedNative(plan),
-        canEdit: plan.imageCapability?.acceptsImageInput === true,
-        webChat,
-      }));
-      // Without an image model the upload tool still takes a conversation image by its handle.
-      if (plan.imageCapability?.filled !== true && runtimePlanAllowsConnectionFileUpload(plan)) {
-        useInstruction(`To send an image from this conversation to a connection, pass its \`img:N\` handle to \`${ATTACH_FILE_TO_CONNECTION_TOOL_NAME}\`. ${THREAD_IMAGE_LISTING_LOCATION}`);
-      }
+    if (options.useSavedImage && plan.imageCapability?.filled) {
+      options.useSavedImage(async handle => createImageOutputStore(
+        getSettingsStore(await resolveAgentPlatformEnv()), artifactDestination(plan),
+      ).read(handle));
+    }
+    useInstruction(buildArtifactToolsInstruction({
+      imageTool: !hostedNative(plan) && plan.imageCapability?.filled === true,
+      picturesDisabled: hostedNative(plan),
+      canEdit: plan.imageCapability?.acceptsImageInput === true,
+      webChat,
+    }));
+    // Without an image model the upload tool still takes a conversation image by its handle.
+    if (plan.imageCapability?.filled !== true && runtimePlanAllowsConnectionFileUpload(plan)) {
+      useInstruction(`To send an image from this conversation to a connection, pass its \`img:N\` handle to \`${ATTACH_FILE_TO_CONNECTION_TOOL_NAME}\`. ${THREAD_IMAGE_LISTING_LOCATION}`);
     }
     if (webChat) useInstruction(WEB_CHAT_FILES_INSTRUCTION);
     if (runtimeInstructions) useInstruction(FILE_COMPLETION_INSTRUCTION);
-    if (runtimePlanWorkspaceToolsMounted(plan, false)) useInstruction(POST_ARTIFACT_WORKSPACE_INSTRUCTION);
-    if (fileCompletion.repairing) {
-      useInstruction('This is an export-only file delivery repair. Only read, glob, grep, post_artifact, complete_file_delivery and final presentation tools can execute. Do not run shell commands, change files, use connections, or generate anything again.');
-    }
+    if (workspaceToolsMounted) useInstruction(POST_ARTIFACT_WORKSPACE_INSTRUCTION);
   }
   for (const tool of universalTools) useTool(tool);
   // The same on every turn of a deployment, so they belong to the shared prompt prefix.
@@ -1771,14 +1764,12 @@ export const HOSTED_CLAUDE_LIMITS = HOSTED_UNAVAILABLE +
 
 /**
  * The coding-workspace tools mount when the plan has the coding-workspace
- * capability. Only the Cloudflare target has one, and an export-only file
- * repair may not change or run anything in it.
+ * capability. Only the Cloudflare target has one.
  */
 export function runtimePlanWorkspaceToolsMounted(
   plan: Pick<RuntimePlanV2, 'codingWorkspace' | 'installation' | 'runtimeModelRoute'>,
-  repairing: boolean,
 ): boolean {
-  return !hostedNative(plan) && plan.codingWorkspace !== undefined && isCloudflareTarget() && !repairing;
+  return !hostedNative(plan) && plan.codingWorkspace !== undefined && isCloudflareTarget();
 }
 
 /** Persistent coordinator state: the thread's workspace names, open set, and retirements. */
@@ -2313,9 +2304,7 @@ export function createRuntimePlanArtifactTools(
   } : undefined;
   // The render owns the response's browser session and supplies it only when
   // the browser is mounted, like the image quota above.
-  const browserSession = plan.browserCapability && !options.fileCompletion?.repairing
-    ? options.browserSession
-    : undefined;
+  const browserSession = plan.browserCapability ? options.browserSession : undefined;
   const websiteLogins = plan.websiteLogins ?? [];
   const requester = options.browserRequester;
   const browserTools = browserSession
@@ -2361,7 +2350,7 @@ export function createRuntimePlanArtifactTools(
         log: { warn: (message) => console.warn(`[chickpea] ${message}`) },
       })
     : [];
-  const uploadTool = !options.fileCompletion?.repairing && runtimePlanAllowsConnectionFileUpload(plan)
+  const uploadTool = runtimePlanAllowsConnectionFileUpload(plan)
     ? createAttachFileToConnectionTool({
         resolveFetch: options.resolveUploadFetch ?? (() => resolveRuntimePlanUploadFetch(plan)),
         resolveFile: (handle) => resolveUploadFile(handle, {
@@ -2378,7 +2367,7 @@ export function createRuntimePlanArtifactTools(
     : undefined;
   // Reading a workspace file for delivery is export-only, so it stays
   // available during a file-delivery repair.
-  const workspaceSource: WorkspaceArtifactSource | undefined = runtimePlanWorkspaceToolsMounted(plan, false)
+  const workspaceSource: WorkspaceArtifactSource | undefined = runtimePlanWorkspaceToolsMounted(plan)
     ? {
         sandbox: async (name) => {
           let normalized: string;
@@ -2404,14 +2393,14 @@ export function createRuntimePlanArtifactTools(
     ...(options.fileCompletion
       ? [options.fileCompletion.tool({ ...binding, sandboxKind: plan.sandbox.mode }, workspaceSource)]
       : []),
-    ...(!options.fileCompletion?.repairing && imageOptions ? [createImageArtifactTool(imageOptions)] : []),
-    ...(!options.fileCompletion?.repairing && (imageOptions || engineSchedule) ? [createRecoverImageTool(recovery)] : []),
+    ...(imageOptions ? [createImageArtifactTool(imageOptions)] : []),
+    ...(imageOptions || engineSchedule ? [createRecoverImageTool(recovery)] : []),
     ...browserTools,
     ...(uploadTool ? [uploadTool] : []),
   ];
 }
 
-type RuntimePlanSlackSignal = NonNullable<ReturnType<typeof parseSlackManagementSignal>>;
+type RuntimePlanSlackSignal = NonNullable<ReturnType<typeof useSlackToolSignal>>;
 
 /**
  * The current delivery's host-authored Slack signal for this plan's
@@ -2420,7 +2409,7 @@ type RuntimePlanSlackSignal = NonNullable<ReturnType<typeof parseSlackManagement
  */
 function runtimePlanSlackSignal(plan: RuntimePlanV2): RuntimePlanSlackSignal | undefined {
   try {
-    return parseSlackManagementSignal(useDelivery(), plan) ?? undefined;
+    return useSlackToolSignal(plan) ?? undefined;
   } catch {
     return undefined;
   }

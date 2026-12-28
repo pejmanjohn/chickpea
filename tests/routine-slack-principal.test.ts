@@ -24,10 +24,14 @@ import {
 } from '../src/agents/slack-run-capabilities.ts';
 import { ChickpeaSlack } from '../src/agents/slack-thread.ts';
 import { closeNodeStateStores, getConfigStore } from '../src/config/state-backend.ts';
+import { createChickpeaAgent } from '../src/config/seed.ts';
 import type { CustomAgentConfig } from '../src/config/types.ts';
 import { startedWithoutPerson, slackManagementOrigin } from '../src/management/service.ts';
 import { invokeSlackWorkspaceManagementTool, slackManagementRoutingInstruction } from '../src/management/slack-tools.ts';
-import { serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
+import { promptSlackThreadAgent } from '../src/slack/flue-dispatch.ts';
+import { noteAgentAuthoringActivation } from '../src/management/workspace-change-tools.ts';
+import { fileCheckRequests } from './helpers/file-check-requests.ts';
+import { memoryToolPolicyInterceptor, observeMemoryToolPolicy, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import { scheduleSignalMessageTs } from '../src/routines/schedule-signal.ts';
 import { placeRoutineResultComponents, routineResultComponents } from '../src/routines/post-components.ts';
 import { SLACK_CANVASES_INSTRUCTION } from '../src/slack/canvases/tools.ts';
@@ -85,9 +89,9 @@ const AGENT: CustomAgentConfig = {
 };
 
 /** One plan, with every capability a plan can carry that renders on Node. */
-function plan(input: { channelId?: string; threadTs?: string; dm?: boolean; actor?: boolean; without?: string[] } = {}): RuntimePlanV2 {
+function plan(input: { chickpea?: boolean; channelId?: string; threadTs?: string; dm?: boolean; actor?: boolean; without?: string[] } = {}): RuntimePlanV2 {
   const channelId = input.channelId ?? CHANNEL;
-  const agent = { ...AGENT, ...(input.without && !input.without.includes('repositories')
+  const agent = { ...(input.chickpea ? createChickpeaAgent() : AGENT), ...(input.without && !input.without.includes('repositories')
     ? { repositories: [{ id: 'repo_1', fullName: 'acme/app', installationId: 1, accountLogin: 'acme', enabled: true }] } : {}), skills: [{ name: 'weekly-report', description: 'Write the weekly report.', instructions: 'Write it.', enabled: true }] };
   const parts = {
     turn: {
@@ -127,14 +131,14 @@ function scheduleSignal(attributes: Record<string, string | undefined> = {}, cha
   };
   const merged = { ...base, ...attributes };
   return {
-    kind: 'signal' as const, type: 'schedule', body: 'Report on the work.',
+    kind: 'signal' as const, type: 'schedule' as const, body: 'Report on the work.',
     attributes: Object.fromEntries(Object.entries(merged).filter(([, value]) => value !== undefined)) as Record<string, string>,
   };
 }
 
 function liveSignal(p: RuntimePlanV2, kind: 'channel' | 'im') {
   return {
-    kind: 'signal' as const, type: 'slack.message', tagName: 'slack_message',
+    kind: 'signal' as const, type: 'slack.message' as const, tagName: 'slack_message' as const,
     body: serializeCurrentRequestEnvelope('Report on the work.', false, MEMBER, '1795000100.000200', {
       schemaVersion: 2, progressiveStreamingOffered: true,
     }),
@@ -382,6 +386,84 @@ async function scheduledRun(responses: Parameters<ReturnType<typeof fauxProvider
     await flue.stop();
     await dispose();
   }
+}
+
+for (const kind of ['Chickpea DM', 'Agent in a Channel', 'attachment context', 'web chat', 'schedule'] as const) {
+  test(`unchecked shell work keeps the model request stable for ${kind}`, async () => withAgentStores(async () => {
+    if (kind === 'Chickpea DM') await getConfigStore().ensureWorkspaceInstallation({
+      workspaceId: WORKSPACE, transportMode: 'direct', teamId: WORKSPACE, appId: 'APARITY', botUserId: 'UBOT',
+    });
+    const scheduled = kind === 'schedule';
+    const dm = kind === 'Chickpea DM' || kind === 'web chat';
+    const channelId = kind === 'web chat' ? 'Dweb_abcdefghijklmnop' : dm ? 'DPARITY' : CHANNEL;
+    const p = plan({ dm, chickpea: kind === 'Chickpea DM', channelId });
+    const live = liveSignal(p, dm ? 'im' : 'channel');
+    if (kind === 'attachment context') Object.assign(live.attributes, {
+      attachmentIntakeStatus: 'invalid_metadata', attachmentCount: '1',
+    });
+    const message = scheduled ? {
+      ...scheduleSignal(),
+      body: serializeCurrentRequestEnvelope('Report on the work.', false, MEMBER, scheduleSignalMessageTs(DUE_AT)),
+    } : live;
+    const agent = scheduled ? ChickpeaRoutineExecution : ChickpeaSlack;
+    const requests = fileCheckRequests();
+    const denied: string[] = [];
+    const dispose = instrument({
+      interceptor: (operation, context, next) => memoryToolPolicyInterceptor(operation, context,
+        () => presentationToolPolicyInterceptor(operation, context, next)),
+      observe(event, context) {
+        observeMemoryToolPolicy(event, context);
+        observePresentationToolPolicy(event, context);
+        requests.observe(event);
+        noteAgentAuthoringActivation(event);
+        if (event.type === 'tool' && event.isError) denied.push(event.toolName);
+      },
+      dispose() {},
+    });
+    const faux = fauxProvider({ models: [{ id: 'schedule-parity' }] });
+    const answer = 'The command printed finished.';
+    const reply = (message: string) => scheduled
+      ? toolCalls(['submit_routine_result', { outcome: 'succeeded', message }]) : fauxAssistantMessage(message);
+    faux.setResponses([
+      toolCalls(['bash', { command: 'printf finished' }]), reply('Draft.'),
+      toolCalls(['complete_file_delivery', { files: [] }]),
+      ...(kind === 'Chickpea DM' ? [toolCalls(
+        ['inspect_workspace', {}], ['manage_scheduled_work', { action: 'run' }],
+        ['activate_skill', { name: 'agent-authoring' }], ['task', { agent: 'other', prompt: 'Continue.' }],
+      )] : []),
+      reply(answer),
+    ]);
+    const flue = await start({ agents: [{ agent, name: agent.agentName! }], providers: [faux.provider] });
+    try {
+      const id = `file-check-${probes += 1}`;
+      const handle = init(agent, { id });
+      if (message.type === 'schedule') {
+        const result = await handle.read(await handle.dispatch({
+          message, initialData: { runtimePlan: p, requestedModel: MODEL },
+        }));
+        assert.deepEqual(result.data[ROUTINE_RESULT_DATA_NAME], [{ outcome: 'succeeded', message: answer }]);
+      } else {
+        const result = await promptSlackThreadAgent({
+          handle, message: message.body, turnId: message.attributes.turnJobId, conversationKey: id, requestedModel: MODEL,
+          state: {
+            prepare: () => ({ schemaVersion: 2, agentName: 'chickpea-slack-v2', instanceId: id, uid: null,
+              initialData: p, idempotencyKey: id, message }),
+            recordReceipt: receipt => receipt,
+            recordSettlement: settlement => settlement,
+            reconcileExistingInstance: () => assert.fail('Unexpected existing instance'),
+            markRecoveryRequired: () => assert.fail('Unexpected recovery'),
+          },
+        });
+        assert.equal(result.text, answer);
+      }
+      requests.assertStable();
+      assert.deepEqual(denied, kind === 'Chickpea DM'
+        ? ['inspect_workspace', 'manage_scheduled_work', 'activate_skill', 'task'] : []);
+    } finally {
+      await flue.stop();
+      await dispose();
+    }
+  }));
 }
 
 test('a scheduled run that asks with buttons still submits its result, and is told to', async () => {

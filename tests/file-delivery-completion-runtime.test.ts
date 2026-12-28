@@ -46,6 +46,7 @@ import {
 import type { SlackFileStageInput, SlackFileTransport } from '../src/slack/file-transport.ts';
 import { promptSlackThreadAgent, type SlackFlueDispatchState } from '../src/slack/flue-dispatch.ts';
 import type { FlueDispatchEnvelopeV1 } from '../src/slack/turn-job-types.ts';
+import { presentationToolPolicyInterceptor } from '../src/slack/presentation-tool-policy.ts';
 import { withEnv } from './helpers/env.ts';
 
 const MODEL = 'faux/file-delivery';
@@ -187,7 +188,7 @@ function artifactSandbox(bytes: Uint8Array): Sandbox {
   };
 }
 
-test('artifact declarations expose only export tools during file-delivery repair', () => {
+test('artifact declarations stay unchanged during file-delivery repair', () => {
   let receipts: SlackArtifactReceipts = { schemaVersion: 1, receipts: [] };
   const accumulator = createArtifactReceiptAccumulator((update) => { receipts = update(receipts); });
   for (const repairing of [false, true]) {
@@ -202,9 +203,7 @@ test('artifact declarations expose only export tools during file-delivery repair
       fileCompletion: completion,
       reserveImageCall: () => { throw new Error('Declaring tools must not generate images.'); },
     });
-    assert.deepEqual(tools.map((tool) => tool.name), repairing
-      ? ['post_artifact', COMPLETE_FILE_DELIVERY_TOOL]
-      : ['post_artifact', COMPLETE_FILE_DELIVERY_TOOL, 'generate_image', 'recover_image']);
+    assert.deepEqual(tools.map((tool) => tool.name), ['post_artifact', COMPLETE_FILE_DELIVERY_TOOL, 'generate_image', 'recover_image']);
   }
 });
 
@@ -323,7 +322,8 @@ test('default runtime-plan artifact binding uses the durable Node Slack installa
 test('native file-delivery completion preserves authority, response state, and bounded recovery', { timeout: 30_000 }, async (t) => {
   const faux = fauxProvider({ models: [{ id: 'file-delivery' }], tokensPerSecond: 100_000 });
   const stopInstrumentation = instrument({
-    interceptor: memoryToolPolicyInterceptor,
+    interceptor: (operation, context, next) => memoryToolPolicyInterceptor(operation, context,
+      () => presentationToolPolicyInterceptor(operation, context, next)),
     observe(event, context) {
       observeMemoryToolPolicy(event, context);
       if (probe && event.type === 'tool') {

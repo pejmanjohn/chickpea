@@ -1,3 +1,4 @@
+import { fileCheckDeniesTool } from '../slack/presentation-tool-policy.ts';
 import { matchesEgressPrefix } from '../config/egress.ts';
 import { mcpToolNamePart } from '../config/mcp-tool-name.ts';
 import {
@@ -197,6 +198,7 @@ export function registerActivityContext(instanceId: string, context: ActivityCon
 export function activityStatusForObservation(
   event: ActivityObservation,
 ): ActivityStatus | undefined {
+  if ((event.type === 'tool_start' || event.type === 'tool') && event.toolName && fileCheckDeniesTool(event.toolName)) return;
   const context =
     typeof event.instanceId === 'string' ? activityContexts.get(event.instanceId) : undefined;
   if (!context) {

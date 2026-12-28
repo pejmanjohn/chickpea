@@ -1,6 +1,7 @@
 'use agent';
 
 import '../observability/flue-console.ts';
+import { deliveryForToolDeclarations } from '../slack/presentation-tool-policy.ts';
 import {
   useDataWriter,
   useDelivery,
@@ -60,8 +61,8 @@ export function ChickpeaRoutineExecution({ id }: { id: string }) {
   const artifactPlan = event ? undefined : savedDestination;
   // Acts as the runs-as member in the saved destination, never as a live
   // message. A legacy routine, an occurrence admitted before the host sent
-  // its principal, and a file delivery check get none and mount no Slack tools.
-  const resolved = resolveSlackRunPrincipal(delivery, data.runtimePlan);
+  // its principal, and a check without its original request mount no Slack tools.
+  const resolved = resolveSlackRunPrincipal(deliveryForToolDeclarations(delivery), data.runtimePlan);
   const principal = resolved?.origin === 'schedule' ? resolved : undefined;
   // One instance runs one occurrence, so its ID keys the occurrence's web reads and searches.
   const webTurn = useWebTurn(id);

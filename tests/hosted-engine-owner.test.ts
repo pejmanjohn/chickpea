@@ -1749,7 +1749,7 @@ test('a hosted native plan can view pictures but cannot code or make images', t 
     imageCapability: { role: 'image' as const, filled: true, acceptsImageInput: true },
     browserCapability: { provider: 'browserbase' as const } };
   assert.equal(canViewSlackPictures(f.plan), true);
-  assert.equal(runtimePlanWorkspaceToolsMounted(forged, false), false);
+  assert.equal(runtimePlanWorkspaceToolsMounted(forged), false);
   const tools = createRuntimePlanArtifactTools(forged, createArtifactReceiptAccumulator(() => {}), () => {});
   assert.ok(tools.every(tool => !['generate_image', 'recover_image', 'browser_look'].includes(tool.name)));
   const r = linkedRunner(t, f);

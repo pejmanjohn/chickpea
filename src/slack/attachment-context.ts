@@ -1,3 +1,4 @@
+import { deliveryForToolDeclarations } from './presentation-tool-policy.ts';
 import {
   type DeliveredMessage,
   useAgentStart,
@@ -395,7 +396,7 @@ export function useSlackAttachmentContext(
 ): void {
   const delivery = useDelivery();
   const intake = parseSlackAttachmentIntake(delivery, plan);
-  if (intake.kind === 'none' && !isSlackAttachmentContextDelivery(delivery, plan)) return;
+  if (intake.kind === 'none' && !isSlackAttachmentContextDelivery(deliveryForToolDeclarations(delivery), plan)) return;
 
   if (canViewSlackPictures(plan)) {
     if (intake.kind === 'ready') {

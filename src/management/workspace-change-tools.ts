@@ -1,5 +1,6 @@
 import { useAgentFinish, usePersistentState, useResponseFinish } from '@flue/runtime';
 
+import { fileCheckDeniesTool } from '../slack/presentation-tool-policy.ts';
 import { AGENT_AUTHORING_SKILL_NAME } from './agent-authoring/index.ts';
 import type { WorkspaceManagementToolName } from './tool-adapter.ts';
 
@@ -40,6 +41,7 @@ export function noteAgentAuthoringActivation(event: {
   args?: unknown;
 }): void {
   if (event.type !== 'tool_start' || event.toolName !== 'activate_skill' || typeof event.instanceId !== 'string') return;
+  if (fileCheckDeniesTool(event.toolName)) return;
   const { args } = event;
   if (typeof args !== 'object' || args === null || !('name' in args) || args.name !== AGENT_AUTHORING_SKILL_NAME) return;
   activatedInstances.add(event.instanceId);

@@ -136,7 +136,7 @@ test('native workspaces mount direct tools and export without inheriting the ord
         assert.equal(runtimePlanCodingTasks(current), !engine);
         assert.deepEqual(buildRuntimePlanActivityContext(current).toolDescriptors!
           .map(t => t.toolName).filter(name => name.startsWith('workspace_')), expected);
-        assert.equal(runtimePlanWorkspaceToolsMounted(current, true), false);
+        assert.equal(runtimePlanWorkspaceToolsMounted(current), true);
         const reads: unknown[] = [];
         const [post] = createRuntimePlanArtifactTools(current, createArtifactReceiptAccumulator(() => {}), () => {}, {
           resolveWorkspace: (name, access) => { reads.push([name, access]); return undefined; },

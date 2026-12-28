@@ -107,7 +107,7 @@ export function createRuntimePlanWorkspaceTaskFinishCheck(input: RuntimePlanWork
  */
 export function useWorkspaceTaskFinishGuard(
   check: ReturnType<typeof createWorkspaceTaskFinishCheck>,
-  /** True while the coding tools are not mounted (a file-delivery repair): nothing can wait then. */
+  /** True during a file-delivery repair, which refuses the coding tools: nothing can wait then. */
   unmounted: () => boolean = () => false,
 ): void {
   const delivery = useDelivery();
