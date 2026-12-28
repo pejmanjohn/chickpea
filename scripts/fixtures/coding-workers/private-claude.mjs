@@ -12,6 +12,7 @@ import { PracticeWorker } from '../../../src/sandbox/native/practice-worker.ts';
 import { assertNoPracticeKey } from '../../../tests/helpers/practice-account.ts';
 import { NATIVE_READ } from '../../../tests/helpers/private-practice.ts';
 import { MCP_SECRET_REF, MCP_URL } from '../../../tests/helpers/test-run-lane.ts';
+import { reply } from '../claude-reply.mjs';
 import { raw } from './private-orders.mjs';
 
 const model = 'claude-sonnet-4-6';
@@ -54,33 +55,6 @@ function historyFile(home, message, completed, previousAnswer) {
   });
   writeFileSync(file, lines.join('\n') + '\n', { mode: 0o600, flag: 'wx' });
   return { file, messages };
-}
-
-async function reply(res, call, answer, stream) {
-  const id = 'msg_' + randomUUID();
-  const usage = { input_tokens: 40, output_tokens: 6 };
-  res.writeHead(200, { 'content-type': 'text/event-stream' });
-  const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
-  send('message_start', { message: {
-    id, type: 'message', role: 'assistant', model, content: [],
-    stop_reason: null, stop_sequence: null, usage: { input_tokens: usage.input_tokens, output_tokens: 1 },
-  } });
-  send('content_block_start', { index: 0, content_block: answer
-    ? { type: 'text', text: '' } : { type: 'tool_use', id: call.id, name: toolName(call.name), input: {} } });
-  send('content_block_delta', { index: 0, delta: answer
-    ? { type: 'text_delta', text: stream?.prefix ?? answer } : { type: 'input_json_delta', partial_json: JSON.stringify(call.args) } });
-  if (stream) {
-    assert.ok(answer.startsWith(stream.prefix));
-    if (!await stream.hold()) return;
-    send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: answer.slice(stream.prefix.length) } });
-  }
-  send('content_block_stop', { index: 0 });
-  send('message_delta', {
-    delta: { stop_reason: answer ? 'end_turn' : 'tool_use', stop_sequence: null }, usage: { output_tokens: usage.output_tokens },
-  });
-  send('message_stop', {});
-  res.end();
-  return { id, usage };
 }
 
 async function serveTools(reads, call, body, res) {
@@ -208,10 +182,10 @@ export async function withClaudeWorker(binary, hostId, options, run) {
       const call = { name: step.name, args: typeof step.args === 'function' ? step.args(body) : step.args, id: 'toolu_' + randomUUID() };
       assert.ok(turn.reads.some(({ name }) => name === call.name));
       calls.push(call);
-      reports.set(seq, await reply(res, call));
+      reports.set(seq, await reply(res, call, undefined, undefined, model, toolName));
     } else {
       const answer = typeof options.answer === 'function' ? options.answer(body) : options.answer;
-      const report = await reply(res, undefined, answer, options.stream);
+      const report = await reply(res, undefined, answer, options.stream, model, toolName);
       if (report) reports.set(seq, report);
     }
   }

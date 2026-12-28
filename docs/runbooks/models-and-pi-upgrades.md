@@ -142,3 +142,27 @@ effective price; see [price review](price-review.md).
    the hosted service updates to this core.
 6. Run `npm run verify:regression`, then the live checks for the changed
    provider paths.
+
+## Update Claude Code or Codex
+
+Run `npm run engines:update` for a read-only JSON report. Claude Code follows
+npm's stable tag. Codex takes the highest stable version published at least
+24 hours ago. A registry error stops the check. Neither engine downgrades.
+
+Run `npm run engines:update -- --write` to apply both updates, optionally
+adding `--engine claude-code` or `--engine codex`. The Linux x64 versions and
+SHA-256 hashes live in `src/sandbox/native/cli-pins.json`. The updater
+regenerates the Dockerfile downloads, recipe digest and version literals
+in the registry and driver, keeping the daemon self-contained. Claude Code
+also requires a matching Agent SDK in the package manifest and lockfile.
+
+Run `npm run verify:host -- --shared -- npm run verify:engines` with Docker
+and OpenSSL. Cache the Node base image named in the engine Dockerfile
+locally first. The real binaries run against loopback providers in a Linux
+container with external networking disabled. On ARM64 the check uses the
+native Claude binary verified against the SDK manifest and requires x64
+emulation for Codex. A refusal or unknown event
+means the new wire format needs review. Inspect the named path, header,
+field or event before changing the policy or driver. Keep recordings tied
+to their original versions. Open a PR for review. A real subscription
+check on staging is still required before production.

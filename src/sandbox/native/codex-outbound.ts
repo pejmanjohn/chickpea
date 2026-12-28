@@ -490,3 +490,6 @@ export function codexUsageScanner(
   };
   return new TransformStream(scanner);
 }
+
+// The offline CLI check uses the same schemas to locate a refusal without logging values.
+export { bodyShape, liteShape, turnMetadata };

@@ -39,9 +39,9 @@ async function unpack(dir, name, release, dist, file, member) {
   return { archive, binary };
 }
 
-export async function download(dir, engine, version) {
+export async function download(dir, engine, version, claudeArch = 'x64') {
   const claude = engine === 'claude-code';
-  const name = packages[engine] + (claude ? '-linux-x64' : '');
+  const name = packages[engine] + (claude ? '-linux-' + claudeArch : '');
   const release = version + (claude ? '' : '-linux-x64');
   const { dist } = await metadata(name + '/' + release);
   const member = claude ? 'package/claude' : 'package/vendor/x86_64-unknown-linux-musl/bin/codex';
@@ -55,7 +55,11 @@ export async function sdkEntry(root, dir) {
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   const { version, resolved, integrity } = lock.packages['node_modules/' + sdk];
   const installed = join(root, 'node_modules', sdk);
-  if (JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version === version) return join(installed, 'sdk.mjs');
+  if (JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version === version) {
+    return { entry: join(installed, 'sdk.mjs'), manifest: JSON.parse(readFileSync(join(installed, 'manifest.json'), 'utf8')) };
+  }
   const dist = { tarball: resolved, integrity };
-  return (await unpack(dir, sdk, version, dist, 'sdk.mjs', 'package/sdk.mjs')).binary;
+  const { archive, binary } = await unpack(dir, sdk, version, dist, 'sdk.mjs', 'package/sdk.mjs');
+  const manifest = JSON.parse(execFileSync('tar', ['-xOzf', archive, 'package/manifest.json'], { env: { PATH: process.env.PATH } }));
+  return { entry: binary, manifest };
 }
