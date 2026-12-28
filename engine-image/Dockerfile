@@ -36,10 +36,10 @@ RUN mkdir -p /opt/chickpea/engine/claude \
     && echo "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6  /opt/chickpea/engine/claude/claude" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/claude/claude && rm /tmp/cc.tgz
 RUN mkdir -p /opt/chickpea/engine/codex/bin \
-    && curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-x64.tgz -o /tmp/codex.tgz \
-    && echo "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810  /tmp/codex.tgz" | sha256sum -c - \
+    && curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz -o /tmp/codex.tgz \
+    && echo "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571  /tmp/codex.tgz" | sha256sum -c - \
     && tar -xOzf /tmp/codex.tgz package/vendor/x86_64-unknown-linux-musl/bin/codex > /opt/chickpea/engine/codex/bin/codex \
-    && echo "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
+    && echo "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/codex/bin/codex && rm /tmp/codex.tgz
 COPY --from=page-build --chown=0:0 --chmod=0500 /pdf-page /opt/chickpea/engine/pdf-page
 WORKDIR /opt/chickpea/engine
