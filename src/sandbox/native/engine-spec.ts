@@ -5,6 +5,7 @@ import type { codecs } from './engine-telemetry.ts';
 // Data only. This table is also used during synchronous admission and by the
 // image verifier. Executable projections are isolated by runtime.
 const ROOT = '/opt/chickpea/engine';
+// Generated version literals from cli-pins.json by npm run engines:update.
 export const CLAUDE_VERSION = '2.1.345';
 export const CODEX_VERSION = '0.179.0';
 export function codexCompactionLimit(clientWindow: number) {

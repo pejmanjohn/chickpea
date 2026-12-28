@@ -440,3 +440,6 @@ export const messagesPolicy: OutboundPolicy = {
   },
   scan: usageScanner,
 };
+
+// The offline CLI check replays this check on synthetic subtrees to locate a refusal.
+export { policyRefusal };

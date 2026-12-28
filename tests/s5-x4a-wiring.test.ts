@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { sealSource, scopeOf, claudeSource, transport, accessToken, codexSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
@@ -133,7 +134,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       sent++;
       return Response.json({ error: { type: 'authentication_error' } }, { status: 401 });
     } });
-    const reply = await handler(new Request(base + 'codex/models?client_version=0.179.0', {
+    const reply = await handler(new Request(base + 'codex/models?client_version=' + CODEX_VERSION, {
       headers: { ...headers, authorization: 'Bearer ' + placeholder },
     }), env, { containerId: owner, engine });
     assert.equal(reply.status, 401);
@@ -256,7 +257,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
       assert.equal(response.status, 404);
       assert.deepEqual(reads, []);
     }
-    const models = 'codex/models?client_version=0.179.0';
+    const models = 'codex/models?client_version=' + CODEX_VERSION;
     const server = createServer(async (req, res) => {
       let raw = '';
       for await (const chunk of req) raw += chunk;
@@ -616,7 +617,7 @@ test('Codex startup during activation stays local until the grant sync completes
   const props = { containerId: owner, engine: 'codex' };
   const sync = f.storage.sync.bind(f.storage);
   const statuses: number[] = [];
-  const paths = ['codex/models?client_version=0.179.0', 'wham/accounts/check', 'wham/settings/user'];
+  const paths = ['codex/models?client_version=' + CODEX_VERSION, 'wham/accounts/check', 'wham/settings/user'];
   f.storage.sync = async () => {
     const grant = f.grant();
     if (!statuses.length && grant?.permittedSeq === 1) {
@@ -665,7 +666,7 @@ test('Codex catalog refresh during a tool stays local across eviction without re
     return Response.json({ models: [{ slug: binding.model }] });
   } });
   const send = (request: Request) => handler(request, env, { containerId: owner, engine: 'codex' });
-  const refresh = (token = placeholder) => send(new Request(base + 'codex/models?client_version=0.179.0', {
+  const refresh = (token = placeholder) => send(new Request(base + 'codex/models?client_version=' + CODEX_VERSION, {
     headers: { ...headers, accept: '*/*', authorization: 'Bearer ' + token },
   }));
   const warm = await refresh();
@@ -702,7 +703,7 @@ for (const [reason, mode] of Object.entries({
   if (reason === 'missing') Reflect.deleteProperty(env, 'NATIVE_ENGINE_CODEX_AUTH');
   const handler = engineOutbound({ now: Date.now, async fetch() { sends++; return Response.json({ models: [] }); } });
   const send = (request: Request) => handler(request, env, { containerId: owner, engine: 'codex' });
-  const list = await send(new Request(base + 'codex/models?client_version=0.179.0', {
+  const list = await send(new Request(base + 'codex/models?client_version=' + CODEX_VERSION, {
     headers: { ...headers, authorization: 'Bearer ' + placeholder },
   }));
   assert.deepEqual([f.grant()?.spent, f.grant()?.report], [0, undefined]);
@@ -756,7 +757,7 @@ for (const op of ['models', 'spend']) test('credit ages out during storage sync 
     await sync();
     if (f.grant()?.modelsRead || f.grant()?.spent) now = source.authorizedAt + 15000;
   };
-  const request = op === 'models' ? new Request(base + 'codex/models?client_version=0.179.0', {
+  const request = op === 'models' ? new Request(base + 'codex/models?client_version=' + CODEX_VERSION, {
     headers: { ...headers, authorization: 'Bearer ' + scope.placeholder },
   }) : responses(scope.placeholder);
   const send = engineOutbound({ now: Date.now, async fetch() { sends++; return new Response(); } });

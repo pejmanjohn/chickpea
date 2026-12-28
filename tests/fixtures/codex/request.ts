@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../../../src/sandbox/native/engine-spec.ts';
 const base = 'https://chatgpt.com/backend-api/';
 const endpoint = base + 'codex/responses';
 const session = '11111111-1111-7111-b111-111111111111';
@@ -11,7 +12,7 @@ const binding = { model, effort, placeholder, tools: [{ name: 'echo', descriptio
 const headers = {
   'content-type': 'application/json', accept: 'text/event-stream', originator: 'chickpea',
   authorization: 'Bearer ' + placeholder, 'chatgpt-account-id': 'synthetic-account',
-  'user-agent': 'chickpea/0.179.0 (Debian 13.0.0; x86_64) unknown (chickpea; 1)',
+  'user-agent': 'chickpea/' + CODEX_VERSION + ' (Debian 13.0.0; x86_64) unknown (chickpea; 1)',
   'x-ignored': 'sensitive', 'x-codex-beta-features': 'untrusted',
 };
 const meta = {

@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import { fileCheckRequests } from './helpers/file-check-requests.ts';
 import { clearFunding } from './helpers/funded-schedule.ts';
 import { savedSubscription } from './fixtures/engine-binding.ts';
@@ -1883,7 +1884,7 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           } });
           standIn.seen.refuseCatalog = async (engine, placeholder) => {
             for (let i = 0; i < 2; i++) {
-              const result = await send(new Request(base + 'codex/models?client_version=0.179.0', {
+              const result = await send(new Request(base + 'codex/models?client_version=' + CODEX_VERSION, {
                 headers: { ...headers, authorization: 'Bearer ' + placeholder },
               }), { ...companion, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
                 ENGINE: { idFromString: String, get: () => ({ engineEgress: engine.egress.bind(engine) }) },

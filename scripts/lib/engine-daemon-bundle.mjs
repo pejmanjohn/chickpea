@@ -1,3 +1,4 @@
+import { checkedPins } from './engine-pins.mjs';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -15,18 +16,10 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
   const read = path => JSON.parse(readFileSync(path, 'utf8'));
   const pkg = read(join(directory, 'package.json'));
   const manifest = read(join(directory, 'manifest.json'));
-  const recipe = readFileSync(join(sourceRoot, 'engine-image/Dockerfile'), 'utf8');
-  const version = recipe.match(/claude-code-linux-x64-([\d.]+)\.tgz /)?.[1];
-  const spec = readFileSync(join(sourceRoot, 'src/sandbox/native/engine-spec.ts'), 'utf8');
-  const pin = spec.match(/^export const CLAUDE_VERSION = '([\d.]+)';$/m)?.[1];
-  const checksum = recipe.match(/"([a-f0-9]{64})  \/opt\/chickpea\/engine\/claude\/claude"/)?.[1];
-  if (!version || version !== pin || !checksum || pkg.version !== read(join(sourceRoot, 'package.json')).dependencies[sdk] ||
-      pkg.claudeCodeVersion !== version || manifest.version !== version || manifest.platforms['linux-x64'].checksum !== checksum) {
+  const { version, binary } = checkedPins(sourceRoot)['claude-code'];
+  if (pkg.version !== read(join(sourceRoot, 'package.json')).dependencies[sdk] ||
+      pkg.claudeCodeVersion !== version || manifest.version !== version || manifest.platforms['linux-x64'].checksum !== binary) {
     throw new Error('Claude Agent SDK and pinned image CLI disagree.');
-  }
-  const codex = spec.match(/^export const CODEX_VERSION = '([\d.]+)';$/m)?.[1];
-  if (!codex || codex !== recipe.match(/codex-([\d.]+)-linux-x64\.tgz /)?.[1]) {
-    throw new Error('Codex registry and pinned image CLI disagree.');
   }
   const result = buildSync({
     entryPoints: [join(sourceRoot, ENGINE_DAEMON_SOURCE)],
@@ -46,8 +39,8 @@ export const recipeDigest = 'b3045aa50a2576e4430c1d7f1892da0bb10316a3c36814bdbc3
 
 const recipe = ['Dockerfile', 'pdf-page.c'];
 
-export function engineRecipeDigest(root) {
-  return sha256(recipe.map(name => sha256(readFileSync(join(root, 'engine-image', name)))).join(''));
+export function engineRecipeDigest(root, dockerfile = readFileSync(join(root, 'engine-image/Dockerfile'))) {
+  return sha256(sha256(dockerfile) + sha256(readFileSync(join(root, 'engine-image/pdf-page.c'))));
 }
 
 function contextFiles(sourceRoot, packageRoot) {
@@ -61,6 +54,7 @@ function contextFiles(sourceRoot, packageRoot) {
 
 export function engineDaemonFindings(sourceRoot, packageRoot = sourceRoot, context) {
   const findings = [];
+  try { checkedPins(sourceRoot); } catch (error) { findings.push(error.message); }
   if (engineRecipeDigest(sourceRoot) !== recipeDigest) {
     findings.push('engine-image/Dockerfile: changed pinned recipe');
   }

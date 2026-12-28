@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import { withOutboundLogs } from './fixtures/outbound-logs.ts';
 import { scopeOf, codexSource, transport, accessToken } from './fixtures/workspace-source.ts';
 const scope = scopeOf(codexSource);
@@ -14,10 +15,10 @@ const decide = (patch: object = {}, extra: Record<string, string> = {}, url = en
 );
 
 test('only the three stock startup GETs receive a local 404 while parked', async () => {
-  for (const path of ['codex/models?client_version=0.179.0', 'wham/accounts/check', 'wham/settings/user']) {
+  for (const path of ['codex/models?client_version=' + CODEX_VERSION, 'wham/accounts/check', 'wham/settings/user']) {
     assert.deepEqual(await decideCodexEgress(new Request(base + path, { headers }), { ...binding, model: '' }), { kind: 'local', status: 404, placeholder });
   }
-  for (const path of ['codex/models', 'codex/models?client_version=0.179.1', 'wham/settings/user?', 'wham/accounts/check/x', 'codex/responses']) {
+  for (const path of ['codex/models', 'codex/models?client_version=' + CODEX_VERSION + '-rc.1', 'wham/settings/user?', 'wham/accounts/check/x', 'codex/responses']) {
     assert.equal((await decideCodexEgress(new Request(base + path, { headers }), binding)).kind, 'deny');
   }
 });
@@ -47,7 +48,7 @@ test('forwards only the Codex thread session and pinned response exclusions', as
   };
   const checked = await decide({}, {
     ...allowed, 'thread-id': session, 'x-client-request-id': session, 'x-codex-beta-features': 'remote_compaction_v2',
-    'x-codex-installation-id': meta.installation_id, 'x-codex-window-id': meta.window_id, version: '0.179.0',
+    'x-codex-installation-id': meta.installation_id, 'x-codex-window-id': meta.window_id, version: CODEX_VERSION,
     'x-codex-turn-metadata': JSON.stringify(meta), 'x-codex-routing-hint': 'model=' + model,
   });
   assert.equal(checked.kind, 'responses');
@@ -239,7 +240,7 @@ test('Codex egress logs only fixed endpoint labels, with no data from unknown re
   };
   const send = engineOutbound({ now: () => 0, async fetch() { assert.fail('startup forwarded'); } });
   for (const [path, label] of [
-    ['codex/models?client_version=0.179.0', 'models'], ['wham/accounts/check', 'accounts'],
+    ['codex/models?client_version=' + CODEX_VERSION, 'models'], ['wham/accounts/check', 'accounts'],
     ['wham/settings/user', 'settings'], ['unlisted/private?query=sensitive', 'other'],
     ['codex/responses', 'responses'],
   ] as const) {
@@ -305,12 +306,12 @@ test('Codex refusals log the safe code and parameter independently, never provid
   await check({ code, param, message: 'x'.repeat(17 * 1024) }, { errorType: 'other' });
 });
 
-const modelsUrl = base + 'codex/models?client_version=0.179.0';
+const modelsUrl = base + 'codex/models?client_version=' + CODEX_VERSION;
 
 test('the stock pre-initialize catalog refresh stays local even if it arrives after permit', async () => {
   const startup = {
     originator: 'codex_cli_rs', accept: '*/*',
-    'user-agent': 'codex_cli_rs/0.179.0 (Debian 13.0.0; x86_64) unknown',
+    'user-agent': 'codex_cli_rs/' + CODEX_VERSION + ' (Debian 13.0.0; x86_64) unknown',
   };
   const read = (extra = {}, url = modelsUrl) =>
     decideCodexEgress(new Request(url, { headers: { ...headers, ...startup, ...extra } }), binding);

@@ -3,13 +3,16 @@ import * as v from 'valibot';
 
 import { constantTimeTextEqual } from '../../security/constant-time.ts';
 import { engineImage, MAX_RESPONSES_BYTES, MAX_RESPONSES_TEXT_BYTES } from './practice-worker.ts';
+import { CODEX_VERSION } from './engine-spec.ts';
 import { ENGINE_BLOCKS } from './engine-ending.ts';
 import type { EngineReport } from './engine-contract.ts';
 
-export const codexUserAgent = /^chickpea\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$/;
+const client = CODEX_VERSION.replaceAll('.', '\\.');
+export const codexUserAgent = new RegExp(String.raw`^chickpea/${client} \([\w. -]{1,80}; x86_64\) unknown \(chickpea; 1\)$`);
+const startupUserAgent = new RegExp(String.raw`^codex_cli_rs/${client} \([\w. -]{1,80}; x86_64\) unknown$`);
 const BASE = 'https://chatgpt.com/backend-api/';
 const RESPONSES = BASE + 'codex/responses';
-const MODELS = BASE + 'codex/models?client_version=0.179.0';
+const MODELS = BASE + 'codex/models?client_version=' + CODEX_VERSION;
 const LITE = 'x-openai-internal-codex-responses-lite';
 const STARTUP = new Map([
   [MODELS, 'models'],
@@ -315,7 +318,7 @@ export async function decideCodexEgress(request: Request, binding: CodexBinding)
     // The app-server refresh worker can start before initialize and reach us after permit.
     if (headers.get('originator') === 'codex_cli_rs' && headers.get('accept') === '*/*' &&
         !headers.has('if-none-match') && agent && !agent.includes(placeholder) &&
-        /^codex_cli_rs\/0\.179\.0 \([\w. -]{1,80}; x86_64\) unknown$/.test(agent)) {
+        startupUserAgent.test(agent)) {
       return { kind: 'local', placeholder, status: 404 };
     }
   }
@@ -487,3 +490,6 @@ export function codexUsageScanner(
   };
   return new TransformStream(scanner);
 }
+
+// The offline CLI check uses the same schemas to locate a refusal without logging values.
+export { bodyShape, liteShape, turnMetadata };

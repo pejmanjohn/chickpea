@@ -1,0 +1,12 @@
+{
+  "claude-code": {
+    "version": "2.1.345",
+    "archive": "3859ab80e9ccf5ac51fd39ec36b61a540c664e06c6b0e518b4b0740c36f1ec49",
+    "binary": "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6"
+  },
+  "codex": {
+    "version": "0.179.0",
+    "archive": "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810",
+    "binary": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316"
+  }
+}
