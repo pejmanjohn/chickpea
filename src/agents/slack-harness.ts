@@ -614,7 +614,7 @@ export class SlackHarnessTurn {
   ): Promise<StepCommand> {
     const aliases = new Map([...bindings.tools].map(([alias, tool]) => [tool, alias]));
     const completed = session.completed.slice(-MAX_RESTORED_CALLS).map((item) => {
-      // Flue unmounts some tools during repair. Their calls are history, never new bindings.
+      // A resumed file check mounts fewer tools. Calls to the others are history, never new bindings.
       const alias = aliases.get(item.name) ?? (fileCheck ? item.name : undefined);
       if (!alias) throw new EngineStepError('engine_tool_withdrawn');
       return { ...item, name: alias };

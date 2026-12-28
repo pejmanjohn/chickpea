@@ -126,9 +126,9 @@ const SCHEDULE_RESERVED_ATTRIBUTES = ['agentId', 'publicDocRead', 'turnJobId'] a
 
 /**
  * The principal of the delivery this render answers, or undefined when it
- * has none: no live message, a file-delivery check, an occurrence admitted
- * before the host sent its principal, or a legacy routine with no runs-as
- * member.
+ * has none: no live message, a file-delivery check itself (its render
+ * passes the delivery the check is about), an occurrence admitted before
+ * the host sent its principal, or a legacy routine with no runs-as member.
  */
 export function resolveSlackRunPrincipal(
   delivery: DeliveredMessage,
