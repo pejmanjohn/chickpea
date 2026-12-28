@@ -147,10 +147,13 @@ effective price; see [price review](price-review.md).
 
 Run `npm run engines:update` for a read-only JSON report. Claude Code follows
 npm's stable tag. Codex takes the highest stable version published at least
-24 hours ago. A registry error stops the check. Neither engine downgrades.
+24 hours ago. The updater skips deprecated releases and marks an older
+candidate with `status: "older"`. It never downgrades. A registry error
+stops the check.
 
 Run `npm run engines:update -- --write` to apply both updates, optionally
-adding `--engine claude-code` or `--engine codex`. The Linux x64 versions and
+adding `--engine claude-code` or `--engine codex`. The `applied` object lists
+the versions written. The Linux x64 versions and
 SHA-256 hashes live in `src/sandbox/native/cli-pins.json`. The updater
 regenerates the Dockerfile downloads, recipe digest and version literals
 in the registry and driver, keeping the daemon self-contained. Claude Code
@@ -162,9 +165,17 @@ and OpenSSL. Cache the Node base image named in the engine Dockerfile
 locally first. The real binaries run against loopback providers in a Linux
 container with external networking disabled. On ARM64 the check uses the
 native Claude binary verified against the SDK manifest and requires x64
-emulation for Codex.
+emulation for Codex. Only emulated Codex uses its launch arguments for
+identity because Linux reports the emulator as its executable. The checks
+on process start time and privileges still run.
 
-A refusal or unknown event means the new wire format needs review. Inspect the named path, header,
-field or event before changing the policy or driver. Keep recordings tied
+The check mounts Slack and workspace management tools. It exercises plain
+answers at each effort, a tool call, resume, a picture result, Stop during a
+request and an unfamiliar model ID. It leaves parallel tool calls, stored
+history, budget-thinking models and conversation compaction uncovered.
+
+Claude's `droppedHeaders` lists names for review only. A refusal or unknown
+event means the new wire format needs review. Inspect the named host, path,
+header, field or event before changing the policy or driver. Keep recordings tied
 to their original versions. Open a PR for review. A real subscription
 check on staging is still required before production.

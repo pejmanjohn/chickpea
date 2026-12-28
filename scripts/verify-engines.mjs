@@ -1,5 +1,8 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { isIP } from 'node:net';
+import { createInterface } from 'node:readline';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSync } from 'esbuild';
@@ -28,20 +31,31 @@ try {
   const openssl = (...args) => execFileSync('openssl', args, { cwd: dir, stdio: 'pipe', env: { PATH: process.env.PATH } });
   const request = ['req', '-new', '-newkey', 'rsa:2048', '-nodes'];
   openssl(...request, '-subj', '/CN=fixture-ca', '-x509', '-days', '1', '-keyout', 'ca.key', '-out', 'ca.pem', '-addext', 'basicConstraints=critical,CA:TRUE');
-  openssl(...request, '-subj', '/CN=api.anthropic.com', '-keyout', 'server.key', '-out', 'server.csr');
-  writeFileSync(join(dir, 'extensions'), 'subjectAltName=DNS:api.anthropic.com,DNS:chatgpt.com\n');
-  openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
-    '-days', '1', '-extfile', 'extensions', '-out', 'server.pem');
+  openssl(...request, '-subj', '/CN=fixture', '-keyout', 'server.key', '-out', 'server.csr');
+  function certificate(host) {
+    if (!isIP(host) && !/^[a-z0-9._-]{1,253}$/i.test(host)) throw new Error('Invalid fixture hostname');
+    writeFileSync(join(dir, 'extensions'), 'subjectAltName=' + (isIP(host) ? 'IP:' : 'DNS:') + host + '\n');
+    return openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
+      '-days', '1', '-extfile', 'extensions').toString();
+  }
   buildSync({
     entryPoints: [join(root, 'scripts/fixtures/engine-check.mjs')], outfile: join(dir, 'check.mjs'),
     alias: { [sdk]: entry },
     bundle: true, platform: 'node', format: 'esm', target: 'node24', legalComments: 'none',
   });
   // No checkout, Docker socket, ambient environment or external network in the fixture.
-  const result = spawnSync('docker', ['run', '--rm', '--platform', arm ? 'linux/arm64' : 'linux/amd64', '--pull=never', '--network=none',
-    '--add-host=api.anthropic.com:127.0.0.1', '--add-host=chatgpt.com:127.0.0.1',
+  const fixture = spawn('docker', ['run', '-i', '--rm', '--platform', arm ? 'linux/arm64' : 'linux/amd64', '--pull=never', '--network=none',
     '--mount', 'type=bind,source=' + dir + ',target=/fixture,readonly', arm ? image.split('@')[0] : image,
-    'node', '--input-type=module', '-e', 'await import("/fixture/check.mjs")'], { stdio: 'inherit' });
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
+    'node', '--input-type=module', '-e', 'await import("/fixture/check.mjs")'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  // The slim image has no openssl. Issue a short-lived certificate for each
+  // CONNECT host over stdio so even a new host's path reaches the gateway.
+  const closed = once(fixture, 'close');
+  createInterface({ input: fixture.stdout }).on('line', line => {
+    if (!line.startsWith('CONNECT ')) return console.log(line);
+    const host = line.slice(8);
+    let cert;
+    try { cert = certificate(host); } catch { cert = null; }
+    fixture.stdin.write(JSON.stringify({ host, cert }) + '\n');
+  });
+  process.exitCode = (await closed)[0] ?? 1;
 } finally { rmSync(dir, { recursive: true, force: true }); }

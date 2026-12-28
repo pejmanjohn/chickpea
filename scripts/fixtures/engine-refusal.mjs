@@ -74,7 +74,7 @@ const claudeEvents = new Set([
   'assistant', 'rate_limit_event', 'result/success', 'user',
 ]);
 
-export function unknownEvent(engine, frame) {
+export function unknownEvent(engine, frame, stopping = false) {
   if (engine === 'codex') {
     if ('method' in frame && !knownMethod(frame.method)) return safe(frame.method);
     if (frame.method === 'item/started' || frame.method === 'item/completed') {
@@ -85,5 +85,6 @@ export function unknownEvent(engine, frame) {
   }
   const subtype = frame.subtype ?? frame.event?.type ?? frame.request?.subtype ?? frame.response?.subtype;
   const name = safe(frame.type) + (subtype === undefined ? '' : '/' + safe(subtype));
+  if (stopping && name === 'result/error_during_execution' && frame.is_error === true && frame.terminal_reason === 'aborted_streaming') return;
   if (!claudeEvents.has(name)) return name;
 }
