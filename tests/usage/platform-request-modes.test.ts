@@ -256,6 +256,7 @@ test('credits charge each new native or bundled route once at its own standard p
     const { result, sent } = await send(route, ...onCredits(route), claude ? SONNET_STANDARD : LUNA_DEFAULT);
     assert.equal(result.stopReason, 'stop', model);
     assert.equal(sent[0]?.body.service_tier, claude ? 'standard_only' : 'default');
+    assert.equal(sent[0]?.body.fallbacks, undefined, model);
     assert.equal(charged.length, before + 1);
     const record = charged[before]!;
     assert.deepEqual([record.provider, record.model, record.listPriceUsdMicros], [providerId, model, amount]);

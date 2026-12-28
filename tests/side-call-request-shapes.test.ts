@@ -8,6 +8,7 @@ import { resolveRuntimeModel } from '../src/config/runtime-model.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { runStatelessVisionCall } from '../src/images/inspect-output.ts';
 import { BUNDLED_MODEL_CATALOG } from '../src/model-catalog/bundled.ts';
+import { listActiveCatalogModels } from '../src/model-catalog/catalog.ts';
 import { bootstrapRuntimeProviders } from '../src/runtime-bootstrap.ts';
 import { classifySlackInteraction } from '../src/slack/interaction-intent.ts';
 
@@ -32,9 +33,8 @@ const ANTHROPIC_REFUSES: Record<string, { temperature: boolean; disabledThinking
   'anthropic/claude-opus-5': { temperature: true, disabledThinking: false },
   'anthropic/claude-sonnet-5': { temperature: true, disabledThinking: false },
 };
-const CATALOG = BUNDLED_MODEL_CATALOG.map(({ id }) => id);
-const ANTHROPIC_MODELS = CATALOG.filter((id) => id.startsWith('anthropic/'));
-const OPENAI_MODELS = CATALOG.filter((id) => id.startsWith('openai/'));
+const ANTHROPIC_MODELS = listActiveCatalogModels('anthropic_api_key').map(({ id }) => `anthropic/${id}`);
+const OPENAI_MODELS = BUNDLED_MODEL_CATALOG.map(({ id }) => id).filter(id => id.startsWith('openai/'));
 
 // Output tokens a model spends thinking before it answers. Thinking and the
 // answer share the output cap, so a cap without room for both ends with no answer.

@@ -20,6 +20,7 @@ import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import {
   invalidateProviderModelCache,
   listProviderModels,
+  type ProviderModel,
   ProviderUnreachableError,
   WORKERS_AI_DEFAULT_FAVORITES,
 } from '../src/config/provider-models.ts';
@@ -27,6 +28,8 @@ import { forgetRegisteredProvider } from '../src/config/providers.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
+import { API_KEY_PICKER_FIRST } from '../src/model-catalog/api-key-choices.ts';
+import { listActiveCatalogModels } from '../src/model-catalog/catalog.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import { SqliteUsageStore } from '../src/usage/store.ts';
 import { FAKE_PROVIDER_KEYS, FakeProvidersBackend } from './helpers/fake-providers.ts';
@@ -36,6 +39,14 @@ import { withEnv } from './helpers/env.ts';
 import { testAdminAuthority, testAdminHeaders } from './helpers/admin-auth.ts';
 
 const ADMIN_TOKEN = 'provider-admin-token';
+
+// Discovered models retain the vendor's metadata and follow the leading picker choices.
+function expectedProviderModels(provider: 'anthropic' | 'openai', discovered: ProviderModel[]): ProviderModel[] {
+  const catalog = listActiveCatalogModels(provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key')
+    .map(({ id, name, contextWindow }) => ({ id, display_name: name, context_length: contextWindow }));
+  const first = API_KEY_PICKER_FIRST[provider].length;
+  return [...catalog.slice(0, first), ...discovered, ...catalog.slice(first)];
+}
 
 function auth(): HeadersInit {
   return testAdminHeaders(ADMIN_TOKEN);
@@ -596,42 +607,14 @@ test('provider key POST validates, stores, primes model cache, and rejects bad k
           });
 
           assert.equal(saved.status, 200);
+          const models = expectedProviderModels('anthropic', [
+            { id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' },
+            { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+          ]);
           assert.deepEqual(await saved.json(), {
             ok: true,
-            provider: { id: 'anthropic', status: 'stored', modelCount: 11 },
-            models: [
-              { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2', context_length: 1_000_000 },
-              { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6', context_length: 1_000_000 },
-              { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6', context_length: 1_000_000 },
-              { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', context_length: 1_000_000 },
-              { id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' },
-              { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
-              {
-                id: 'claude-fable-5-1',
-                display_name: 'Claude Fable 5.1',
-                context_length: 1_000_000,
-              },
-              {
-                id: 'claude-opus-5-5',
-                display_name: 'Claude Opus 5.5',
-                context_length: 1_000_000,
-              },
-              {
-                id: 'claude-sonnet-5-5',
-                display_name: 'Claude Sonnet 5.5',
-                context_length: 1_000_000,
-              },
-              {
-                id: 'claude-opus-5',
-                display_name: 'Claude Opus 5',
-                context_length: 1_000_000,
-              },
-              {
-                id: 'claude-sonnet-5',
-                display_name: 'Claude Sonnet 5',
-                context_length: 1_000_000,
-              },
-            ],
+            provider: { id: 'anthropic', status: 'stored', modelCount: models.length },
+            models,
           });
           assert.equal(
             await settings.getSetting(PROVIDER_KEY_SETTING_KEYS.anthropic),
@@ -771,11 +754,11 @@ test('provider settings endpoint matrix reports sources, enforces env read-only 
 });
 
 test('provider models proxy caches OpenAI chat models and refresh bypasses the cache', async () => {
-  const newModels = [
-    { id: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', context_length: 272_000 },
-    { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', context_length: 272_000 },
-    { id: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', context_length: 272_000 },
-  ];
+  // OpenAI's list has no names. The catalog and Pi name the rows they know.
+  const models = expectedProviderModels('openai', [
+    { id: 'gpt-4.1', display_name: 'GPT-4.1' },
+    { id: 'gpt-4.1-mini', display_name: 'GPT-4.1 mini' },
+  ]);
   const fake = new FakeProvidersBackend();
   const { app, close } = appWithProviderAdmin();
   try {
@@ -792,52 +775,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.equal(first.status, 200);
           assert.deepEqual(await first.json(), {
             provider: 'openai',
-            models: [
-              ...newModels,
-              // OpenAI's list has no names; the catalog and Pi name the rows they know.
-              { id: 'gpt-4.1', display_name: 'GPT-4.1' },
-              { id: 'gpt-4.1-mini', display_name: 'GPT-4.1 mini' },
-              {
-                id: 'gpt-6.1-sol',
-                display_name: 'GPT-6.1 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6.1-terra',
-                display_name: 'GPT-6.1 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-astra',
-                display_name: 'GPT-6 Astra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-sol',
-                display_name: 'GPT-6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-luna',
-                display_name: 'GPT-6 Luna',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-sol',
-                display_name: 'GPT-5.6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-terra',
-                display_name: 'GPT-5.6 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-luna',
-                display_name: 'GPT-5.6 Luna',
-                context_length: 272_000,
-              },
-            ],
+            models,
             cached: false,
           });
           assert.equal(fake.callsFor('/v1/models').length, 1);
@@ -849,51 +787,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.equal(cached.status, 200);
           assert.deepEqual(await cached.json(), {
             provider: 'openai',
-            models: [
-              ...newModels,
-              { id: 'gpt-4.1', display_name: 'GPT-4.1' },
-              { id: 'gpt-4.1-mini', display_name: 'GPT-4.1 mini' },
-              {
-                id: 'gpt-6.1-sol',
-                display_name: 'GPT-6.1 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6.1-terra',
-                display_name: 'GPT-6.1 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-astra',
-                display_name: 'GPT-6 Astra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-sol',
-                display_name: 'GPT-6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-luna',
-                display_name: 'GPT-6 Luna',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-sol',
-                display_name: 'GPT-5.6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-terra',
-                display_name: 'GPT-5.6 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-luna',
-                display_name: 'GPT-5.6 Luna',
-                context_length: 272_000,
-              },
-            ],
+            models,
             cached: true,
           });
           assert.equal(fake.callsFor('/v1/models').length, 1);
@@ -904,50 +798,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.equal(refreshed.status, 200);
           assert.deepEqual(await refreshed.json(), {
             provider: 'openai',
-            models: [
-              ...newModels,
-              { id: 'gpt-5.5', display_name: 'GPT-5.5' },
-              {
-                id: 'gpt-6.1-sol',
-                display_name: 'GPT-6.1 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6.1-terra',
-                display_name: 'GPT-6.1 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-astra',
-                display_name: 'GPT-6 Astra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-sol',
-                display_name: 'GPT-6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-6-luna',
-                display_name: 'GPT-6 Luna',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-sol',
-                display_name: 'GPT-5.6 Sol',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-terra',
-                display_name: 'GPT-5.6 Terra',
-                context_length: 272_000,
-              },
-              {
-                id: 'gpt-5.6-luna',
-                display_name: 'GPT-5.6 Luna',
-                context_length: 272_000,
-              },
-            ],
+            models: expectedProviderModels('openai', [{ id: 'gpt-5.5', display_name: 'GPT-5.5' }]),
             cached: false,
           });
           assert.equal(fake.callsFor('/v1/models').length, 2);

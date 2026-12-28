@@ -106,7 +106,7 @@ test('a GPT-6 step sends its effort as reasoning.effort, with no configuration_u
   }
 });
 
-function toolHistory(model: Model<string>): Context {
+function toolHistory(model: Model<string>, preferStrict = false): Context {
   const lookup = CONTEXT.tools![0]!;
   return {
     messages: [
@@ -114,7 +114,12 @@ function toolHistory(model: Model<string>): Context {
       ...CONTEXT.messages,
       {
         role: 'assistant', model: model.id, api: model.api, provider: model.provider, timestamp: 2,
-        content: [{ type: 'toolCall', id: 'call_record', name: 'lookup', arguments: { id: 1 } }],
+        content: [
+          ...(model.id.startsWith('claude-')
+            ? [{ type: 'thinking' as const, thinking: 'Check the directory.', thinkingSignature: 'synthetic-signature' }]
+            : []),
+          { type: 'toolCall', id: 'call_record', name: 'lookup', arguments: { id: 1 } },
+        ],
         providerThinkingLevel: 'medium', stopReason: 'toolUse',
         usage: {
           input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
@@ -125,7 +130,13 @@ function toolHistory(model: Model<string>): Context {
         role: 'toolResult', toolCallId: 'call_record', toolName: 'lookup', timestamp: 3,
         content: [{ type: 'text', text: 'Record one is green.' }], isError: false,
       },
-      { role: 'system', content: 'Use the updated directory.', toolsAdded: [{ ...lookup, name: 'compare' }], timestamp: 4 },
+      {
+        role: 'system', content: 'Use the updated directory.', timestamp: 4,
+        toolsAdded: [{
+          ...lookup, name: 'compare',
+          ...(preferStrict ? { constrainedSampling: { type: 'json_schema' as const, strict: 'prefer' as const } } : {}),
+        }],
+      },
       { role: 'user', content: 'Compare with record two.', timestamp: 5 },
     ],
   };
@@ -144,7 +155,11 @@ for (const [provider, sibling, models] of [
       for (const model of models) {
         const sent = await sendStep(t, provider, model, options, toolHistory);
         const { body } = sent;
-        assert.deepEqual(sent, { ...baseline, body: { ...baseline.body, model } }, model);
+        const fable = model === 'claude-fable-5-2';
+        assert.deepEqual(sent, {
+          betas: fable ? ['server-side-fallback-2026-07-01', ...baseline.betas] : baseline.betas,
+          body: { ...baseline.body, model, ...(fable ? { fallbacks: [{ model: 'claude-opus-5' }] } : {}) },
+        }, model);
         assert.match(JSON.stringify(body), /Record one is green/);
         assert.match(JSON.stringify(body), /compare/);
         if (provider === 'anthropic') {
@@ -152,7 +167,7 @@ for (const [provider, sibling, models] of [
           assert.equal(body.thinking.type, 'adaptive');
           assert.equal(body.messages.at(-1).output_config.effort, reasoning);
           assert.match(JSON.stringify(body.messages), /tool_addition/);
-          assert.doesNotMatch(JSON.stringify(body), /"strict":|"fallbacks":|"temperature":|"thread":/);
+          assert.doesNotMatch(JSON.stringify(body), /"strict":|"temperature":|"thread":/);
         } else {
           assert.equal(body.reasoning.effort, reasoning);
           assert.doesNotMatch(JSON.stringify(body.input), /configuration_update/);
@@ -169,3 +184,24 @@ for (const [provider, sibling, models] of [
     }
   });
 }
+
+test('Claude 5.6 preserves signed thinking and sends a preferred strict tool without strict enforcement', async (t) => {
+  registerModelCompatibilityApis();
+  const history = (model: Model<string>) => toolHistory(model, true);
+  for (const family of ['opus', 'sonnet']) {
+    for (const reasoning of ['low', 'max'] as const) {
+      const options = { reasoning, sessionId: 'agent_thread' };
+      const sibling = await sendStep(t, 'anthropic', `claude-${family}-5-5`, options, history);
+      const model = `claude-${family}-5-6`;
+      const sent = await sendStep(t, 'anthropic', model, options, history);
+      const blocks = sibling.body.messages.flatMap((message: any) => message.content);
+      const compare = blocks.find((block: any) => block.tool?.definition?.name === 'compare').tool.definition;
+      assert.equal(compare.strict, true);
+      assert.equal(compare.input_schema.additionalProperties, false);
+      delete compare.strict;
+      delete compare.input_schema.additionalProperties;
+      assert.match(JSON.stringify(sent.body.messages), /"signature":"synthetic-signature"/);
+      assert.deepEqual(sent, { ...sibling, body: { ...sibling.body, model } });
+    }
+  }
+});

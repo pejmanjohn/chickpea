@@ -1,3 +1,4 @@
+import { API_KEY_PICKER_FIRST } from '../model-catalog/api-key-choices.ts';
 import { OFFERED_GEMINI_MODELS } from './gemini-models.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 
@@ -33,10 +34,7 @@ const BUILTIN_ENV_PROVIDERS: readonly ProviderCatalogEntry[] = [
     id: 'anthropic',
     envVars: ['ANTHROPIC_API_KEY'],
     suggestions: [
-      'anthropic/claude-fable-5-2',
-      'anthropic/claude-opus-5-6',
-      'anthropic/claude-sonnet-5-6',
-      'anthropic/claude-haiku-5-5',
+      ...API_KEY_PICKER_FIRST.anthropic,
       'anthropic/claude-fable-5-1',
       'anthropic/claude-opus-5-5',
       'anthropic/claude-sonnet-5-5',
@@ -50,9 +48,7 @@ const BUILTIN_ENV_PROVIDERS: readonly ProviderCatalogEntry[] = [
     id: 'openai',
     envVars: ['OPENAI_API_KEY'],
     suggestions: [
-      'openai/gpt-6.3-astra',
-      'openai/gpt-6.2-sol',
-      'openai/gpt-6.2-astra',
+      ...API_KEY_PICKER_FIRST.openai,
       'openai/gpt-6.1-sol',
       'openai/gpt-6.1-terra',
       'openai/gpt-6-astra',

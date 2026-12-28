@@ -667,7 +667,9 @@ test('a body that stalls is a problem in the result, never a throw', async () =>
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('{"items":'));
-        request.signal.addEventListener('abort', () => controller.error(request.signal.reason));
+        const abort = () => controller.error(request.signal.reason);
+        if (request.signal.aborted) abort();
+        else request.signal.addEventListener('abort', abort, { once: true });
       },
     }), { headers: { 'content-type': 'application/json' } });
   }, { getMs: 100 });

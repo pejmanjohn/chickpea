@@ -7,7 +7,7 @@ import { resolveProviderApiKey } from './provider-keys.ts';
 import { MODEL_EFFORTS, type ModelEffort } from './model-effort.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { PlatformEnv } from './state-backend.ts';
-import { BUNDLED_API_KEY_ADDITIONS } from '../model-catalog/bundled.ts';
+import { API_KEY_PICKER_FIRST } from '../model-catalog/api-key-choices.ts';
 import { listActiveCatalogModels } from '../model-catalog/index.ts';
 
 export type AdminProviderId = ProviderKeyId | 'workers-ai';
@@ -321,9 +321,8 @@ function includeCatalogModels(
   // The live list replaces the picker's suggestions. Keep new choices
   // first even when the provider already returned them in another order.
   const first: ProviderModel[] = [];
-  for (const entry of BUNDLED_API_KEY_ADDITIONS) {
-    if (!entry.lanes[lane]) continue;
-    const model = byId.get(entry.id.slice(provider.length + 1));
+  for (const canonical of API_KEY_PICKER_FIRST[provider]) {
+    const model = byId.get(canonical.slice(provider.length + 1));
     if (model) {
       first.push(model);
       byId.delete(model.id);

@@ -22,7 +22,6 @@ import {
 } from '../model-compat/provider.ts';
 import { resolveApiKeyModelSpecifier } from '../model-compat/routing.ts';
 import {
-  activeModelCatalogSnapshot,
   loadStandardModelCatalog,
   materializeCatalogModel,
   resolveActiveCatalogRoute,
@@ -109,14 +108,12 @@ export function safeRuntimeModelRouteEvidence(
     providerPrefix(canonicalModel) === 'anthropic' ? 'anthropic_api_key' : undefined
   );
   const route = lane ? resolveActiveCatalogRoute(canonicalModel, lane, env) : undefined;
-  const snapshot = activeModelCatalogSnapshot(env);
-  const entry = lane
-    ? snapshot.entries.find((candidate) => candidate.id === canonicalModel)
-    : undefined;
+  const entry = route?.snapshot.entries.find((candidate) => candidate.id === canonicalModel);
   const compiledProfile = lane && entry ? entry.lanes[lane] : undefined;
   return {
     ...(providerAuthRoute ? { providerAuthRoute } : {}),
-    ...(route && compiledProfile
+    // The next Core release may record app-only profiles once older run validators have drained.
+    ...(route && isHostedModelProfileId(compiledProfile)
       ? {
           catalogSource: route.snapshot.source,
           catalogRevision: String(route.snapshot.revision),

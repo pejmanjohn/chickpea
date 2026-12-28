@@ -8,8 +8,6 @@ export type ModelAuthLane =
 /** App-only profiles never cross the hosted catalog or frozen route boundary. */
 export type ModelProfileId =
   | CompiledModelProfileId
-  | 'anthropic-messages-fable-tier@1'
-  | 'anthropic-messages-haiku-tier@1'
   | 'anthropic-messages-opus-tier@2'
   | 'anthropic-messages-sonnet-tier@2'
   | 'openai-platform-responses-astra-tier@2'

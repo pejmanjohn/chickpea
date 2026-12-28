@@ -19,6 +19,8 @@ import {
   resetModelCatalogActivationForTests,
   resolveActiveCatalogRoute,
 } from '../src/model-catalog/catalog.ts';
+import { API_KEY_PICKER_FIRST } from '../src/model-catalog/api-key-choices.ts';
+import { engineModels } from '../src/model-catalog/engines.ts';
 import { loadModelCatalog } from '../src/model-catalog/refresh.ts';
 import { parseModelCatalogBytes } from '../src/model-catalog/schema.ts';
 import { acceptModelCatalogCandidate, MODEL_CATALOG_SETTING_KEYS } from '../src/model-catalog/store.ts';
@@ -121,41 +123,59 @@ test('a model takes its name from its installation\'s catalog before Pi', async 
   });
 });
 
-test('a stored catalog keeps app-only API-key choices and overrides a matching row in full', async (t) => {
+test('bundled API-key lanes survive hosted omissions, subscription-only entries and older profiles', async (t) => {
   const { env, settings } = installations(t);
   const scoped = env('inst_api_key_additions');
   const store = settings();
   const document = JSON.parse(new TextDecoder().decode(catalogBytes(61)));
+  const astra = 'openai/gpt-6.3-astra';
+  const opus = 'anthropic/claude-opus-5-6';
   document.entries.push({
-    canonical: 'openai/gpt-6.2-astra', displayName: 'Hosted Astra',
-    lanes: { apiKey: 'openai-platform-responses-astra-tier@1' }, contextWindow: 200_000,
+    canonical: astra, displayName: 'Hosted Astra',
+    lanes: { subscription: 'openai-codex-responses-standard@1' }, contextWindow: 200_000,
+  }, {
+    canonical: opus, displayName: 'Hosted Opus',
+    lanes: { apiKey: 'anthropic-messages-opus-tier@1' }, contextWindow: 200_000,
   });
   await acceptModelCatalogCandidate(store, {
     bytes: new TextEncoder().encode(JSON.stringify(document)), checkedAt: 1, nextRefreshAt: 2,
   });
   assert.equal((await loadModelCatalog(store, scoped)).status, 'activated');
   for (const [lane, models] of [
-    ['anthropic_api_key', ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']],
-    ['openai_api_key', ['gpt-6.3-astra', 'gpt-6.2-sol']],
+    ['anthropic_api_key', API_KEY_PICKER_FIRST.anthropic],
+    ['openai_api_key', API_KEY_PICKER_FIRST.openai],
   ] as const) {
     const choices = activeCatalogModels(lane, scoped);
-    assert.deepEqual(choices.slice(0, models.length).map(({ id }) => id), models);
-    assert.deepEqual(listActiveCatalogModels(lane, scoped).slice(0, models.length).map(({ id }) => id), models);
-    for (const { canonical } of choices.slice(0, models.length)) {
+    const engine = lane === 'openai_api_key' ? 'codex' : 'claude-code';
+    const ids = new Set(models.map(model => model.split('/')[1]));
+    assert.deepEqual(choices.slice(0, models.length).map(({ id, name }) => ({ id, name })),
+      engineModels(engine, scoped).filter(row => ids.has(row.id)).map(({ id, name }) => ({ id, name })));
+    assert.deepEqual(listActiveCatalogModels(lane, scoped).map(({ id }) => id), choices.map(({ id }) => id));
+    for (const canonical of models) {
       const route = resolveActiveCatalogRoute(canonical, lane, scoped);
       assert.equal(route?.snapshot.source, 'bundled', canonical);
+      assert.equal(choices.filter(choice => choice.canonical === canonical).length, 1);
+      assert.equal(chatModelName(canonical, scoped), route.model.name);
       assert.deepEqual(route.model.input, ['text', 'image']);
       assert.equal(route.model.maxTokens, 128_000);
       assert.equal(route.model.contextWindow, lane === 'openai_api_key' ? 272_000 : 1_000_000);
       assert.equal(freezeRuntimeModelRoute(canonical, undefined, scoped), undefined);
-      assert.equal(resolveActiveCatalogRoute(canonical, 'openai_subscription', scoped), undefined);
+      if (canonical !== astra) assert.equal(resolveActiveCatalogRoute(canonical, 'openai_subscription', scoped), undefined);
     }
   }
-  const overlap = 'openai/gpt-6.2-astra';
-  assert.equal(chatModelName(overlap, scoped), 'Hosted Astra');
-  assert.equal(resolveActiveCatalogRoute(overlap, 'openai_api_key', scoped)?.model.contextWindow, 200_000);
-  assert.equal(freezeRuntimeModelRoute(overlap, 'openai_api_key', scoped)?.source, 'hosted_catalog');
-  assert.equal(activeCatalogModels('openai_api_key', scoped).filter(({ canonical }) => canonical === overlap).length, 1);
+  assert.equal(chatModelName('anthropic/claude-fable-5-2', scoped), 'Claude Fable 5.2');
+  assert.equal(chatModelName('anthropic/claude-haiku-5-5', scoped), 'Claude Haiku 5.5');
+  assert.equal(chatModelName(opus, scoped), 'Claude Opus 5.6');
+  assert.partialDeepStrictEqual(resolveActiveCatalogRoute(opus, 'anthropic_api_key', scoped)?.model.compat, {
+    supportsMidConvoEffort: true, supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true,
+  });
+  assert.deepEqual(safeRuntimeModelRouteEvidence(opus, undefined, undefined, scoped), {});
+  const subscription = resolveActiveCatalogRoute(astra, 'openai_subscription', scoped);
+  assert.equal(subscription?.snapshot.source, 'hosted');
+  assert.equal(subscription.model.name, 'Hosted Astra');
+  assert.equal(subscription.model.contextWindow, 200_000);
+  assert.deepEqual(listActiveCatalogModels('openai_subscription', scoped), [subscription.model]);
+  assert.equal(resolveActiveCatalogRoute(TENANT_MODEL, 'anthropic_api_key', scoped)?.snapshot.source, 'hosted');
 });
 
 test('a newer revision for one installation never moves another installation\'s catalog', async (t) => {

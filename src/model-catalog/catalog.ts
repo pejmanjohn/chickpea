@@ -8,8 +8,8 @@ import {
   registerCapturedModelCompatibilityProvider,
   resetCapturedModelCompatibilityProvidersForTests,
 } from '../model-compat/provider.ts';
+import { API_KEY_PICKER_FIRST } from './api-key-choices.ts';
 import {
-  BUNDLED_API_KEY_ADDITIONS,
   BUNDLED_MODEL_CATALOG,
   isPiNativeModel,
   materializeCatalogModel,
@@ -48,7 +48,6 @@ export type ModelCatalogActivationResult =
 
 interface InternalSnapshot extends ActiveModelCatalogSnapshot {
   models: ReadonlyMap<string, ReadonlyMap<ModelAuthLane, Model<string>>>;
-  bundledIds?: ReadonlySet<string>;
   aliases: Partial<Record<'anthropic' | 'openai', string>>;
 }
 
@@ -58,6 +57,7 @@ const BUNDLED_HASH = 'bundled-v1';
 // aliases are credential-free and named after their document, so every
 // installation that activates the same document shares them.
 const activatedHostedIdentities = new Set<string>();
+const bundledApiKeys = new Set<string>([...API_KEY_PICKER_FIRST.anthropic, ...API_KEY_PICKER_FIRST.openai]);
 const bundledSnapshot = buildSnapshot('bundled', 0, BUNDLED_HASH, BUNDLED_MODEL_CATALOG);
 const activeSnapshots = installationSnapshots(bundledSnapshot);
 const { get: activeSnapshotFor, set: setActiveSnapshot, requireSnapshotKey } = activeSnapshots;
@@ -99,23 +99,17 @@ export function activateModelCatalog(
     return { status: 'restart_required', snapshot: publicSnapshot(activeSnapshot) };
   }
 
-  // Keep API-key entries that cannot ship in hosted v1. A hosted entry
-  // still replaces the entire row, and omission withdraws published lanes.
-  const hosted = candidate.document.entries.map(externalEntryToInternal);
-  const hostedIds = new Set(hosted.map(({ id }) => id));
-  const additions = BUNDLED_API_KEY_ADDITIONS.filter(({ id }) => !hostedIds.has(id));
-  const bundledIds = new Set<string>(additions.map(({ id }) => id));
   const snapshot = buildSnapshot(
     'hosted',
     candidate.document.revision,
     candidate.sha256,
-    [...additions, ...hosted],
+    candidate.document.entries.map(externalEntryToInternal),
   );
   const aliases: InternalSnapshot['aliases'] = {};
   for (const provider of ['openai', 'anthropic'] as const) {
     const lane = provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key';
     const models = [...snapshot.models.entries()].flatMap(([canonical, lanes]) => {
-      if (bundledIds.has(canonical) || !canonical.startsWith(`${provider}/`) || isPiNativeModel(canonical)) return [];
+      if (bundledApiKeys.has(canonical) || !canonical.startsWith(`${provider}/`) || isPiNativeModel(canonical)) return [];
       const model = lanes.get(lane);
       return model ? [model] : [];
     });
@@ -127,7 +121,7 @@ export function activateModelCatalog(
     });
     if (registered) aliases[provider] = registered.providerId;
   }
-  const activated: InternalSnapshot = Object.freeze({ ...snapshot, bundledIds, aliases: Object.freeze(aliases) });
+  const activated: InternalSnapshot = Object.freeze({ ...snapshot, aliases: Object.freeze(aliases) });
   activatedHostedIdentities.add(identity);
   setActiveSnapshot(key, activated);
   return { status: 'activated', snapshot: publicSnapshot(activated) };
@@ -140,10 +134,18 @@ export function activeModelCatalogSnapshot(env?: CatalogEnv): ActiveModelCatalog
 /** Materialized models admitted by the active snapshot for Settings/pickers.
  * This reports catalog compatibility, not vendor-account availability. */
 export function listActiveCatalogModels(lane: ModelAuthLane, env?: CatalogEnv): Model<string>[] {
-  return [...activeSnapshotFor(env).models.values()].flatMap((lanes) => {
+  const first = lane === 'openai_subscription' ? []
+    : API_KEY_PICKER_FIRST[lane === 'openai_api_key' ? 'openai' : 'anthropic'];
+  const choices = first.flatMap((id) => {
+    const route = resolveActiveCatalogRoute(id, lane, env);
+    return route ? [route.model] : [];
+  });
+  const remaining = [...activeSnapshotFor(env).models].flatMap(([id, lanes]) => {
+    if (lane !== 'openai_subscription' && bundledApiKeys.has(id)) return [];
     const model = lanes.get(lane);
     return model ? [structuredClone(model)] : [];
   });
+  return [...choices, ...remaining];
 }
 
 /** Runtime-only read. This function never performs refresh or network work. */
@@ -155,8 +157,8 @@ export function resolveActiveCatalogRoute(
   if (!laneMatchesCanonicalProvider(canonicalModel, lane)) return undefined;
   // Keep the bundled alias and provenance across hosted refreshes. A run
   // must never freeze an app-only profile under a hosted document's hash.
-  const active = activeSnapshotFor(env);
-  const activeSnapshot = active.bundledIds?.has(canonicalModel) ? bundledSnapshot : active;
+  const activeSnapshot = lane !== 'openai_subscription' && bundledApiKeys.has(canonicalModel)
+    ? bundledSnapshot : activeSnapshotFor(env);
   if (lane !== 'openai_subscription' && isPiNativeModel(canonicalModel)) {
     const model = readPiNativeModel(canonicalModel);
     if (!model) return undefined;

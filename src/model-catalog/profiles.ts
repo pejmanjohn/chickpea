@@ -142,8 +142,6 @@ const COMPILED_MODEL_PROFILES: Record<ModelProfileId, Model<string>> = {
   ...HOSTED_V1_PROFILES,
   'openai-platform-responses-astra-tier@2': openAiMaxEffortModel({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
   'openai-platform-responses-sol-tier@2': openAiMaxEffortModel({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
-  'anthropic-messages-fable-tier@1': adaptiveClaudeModel({ input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 }),
-  'anthropic-messages-haiku-tier@1': adaptiveClaudeModel({ input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }),
   'anthropic-messages-opus-tier@2': adaptiveClaudeModel({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }),
   'anthropic-messages-sonnet-tier@2': adaptiveClaudeModel({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
 };

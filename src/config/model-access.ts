@@ -1011,6 +1011,10 @@ async function platformFundedModel<TModel extends Model<Api>>(
   const price = priceCatalogFor('standard_input_output', provider, request.model, Date.now());
   if (!price) throw unpricedModel();
   await admitPlatformRequest(cell, grant, { provider, model: request.model });
+  // Credits price the requested model. Pi's Opus 5 fallback has a different rate.
+  if (provider === 'anthropic' && request.model === 'claude-fable-5-2') {
+    return { ...model, compat: { ...model.compat, allowedFallbackModels: [] } };
+  }
   if (provider !== 'openrouter') return model;
   // A long prompt is charged at the long-context rates, so the cap allows them.
   const perMillionTokens = (standard: number, longContext = 0) =>
