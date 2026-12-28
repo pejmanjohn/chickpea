@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -322,6 +323,11 @@ test('a different reply provider generates and edits exactly like stock Codex wi
       turn_id: '<turn>', turn_started_at_unix_ms: '<time>' });
     assert.match(headers['user-agent']!, codexUserAgent);
     const expected = structuredClone([generate, edit][index]);
+    // Preserve the capture, substituting only the current client version.
+    const recorded = expected.headers.version;
+    for (const name of ['version', 'user-agent', 'x-codex-turn-metadata']) {
+      expected.headers[name] = expected.headers[name].replace(recorded, CODEX_VERSION);
+    }
     // Workers owns content negotiation, authority and framing on the wire.
     for (const name of ['accept-encoding', 'host', 'content-length']) {
       assert.equal(request.headers.has(name), false);

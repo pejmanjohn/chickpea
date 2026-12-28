@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -68,7 +69,7 @@ function fixture(mode = 'answer') {
 test('registry selects Codex and denies explicitly disabled entries', () => {
   assert.equal(engineEntry('codex').driver, codexDriver);
   assert.throws(() => engineEntry('codex', { codex: {
-    binary: CODEX_BINARY, version: '0.179.0', placeholder: 'codex-chatgpt', driver: codexDriver, enabled: false,
+    binary: CODEX_BINARY, version: CODEX_VERSION, placeholder: 'codex-chatgpt', driver: codexDriver, enabled: false,
   } }));
 });
 

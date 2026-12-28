@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { engineOutbound } from '../src/sandbox/native/engine-outbound.ts';
@@ -6,7 +7,7 @@ import type { EngineEgressCall } from '../src/sandbox/native/engine-contract.ts'
 import { base, binding, body, endpoint, headers } from './fixtures/codex/request.ts';
 import { scopeOf, transport, workspaceSource } from './fixtures/workspace-source.ts';
 
-const list = base + 'codex/models?client_version=0.179.0';
+const list = base + 'codex/models?client_version=' + CODEX_VERSION;
 const messages = 'https://api.anthropic.com/v1/messages?beta=true';
 const auth = { authorization: 'Bearer sk-ant-oat01-cpe-' + '1'.repeat(32), 'anthropic-version': '2023-06-01' };
 const json = (type: string) => JSON.stringify({ error: { type } });

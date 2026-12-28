@@ -1,4 +1,5 @@
-// Stand-in for the pinned Claude Code CLI 2.1.345 in SDK stream-json mode.
+import pins from '../../../src/sandbox/native/cli-pins.json' with { type: 'json' };
+// Stand-in for the pinned Claude Code CLI in SDK stream-json mode.
 // argv: <mode> <report file> [tool name] <CLI arguments...>. The report records what the CLI received.
 import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -81,7 +82,7 @@ async function attach(servers) {
   url = servers.chickpea.url;
   report.serverTimeout = servers.chickpea.timeout;
   await rpc('server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } });
-  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.345' } });
+  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: pins['claude-code'].version } });
   await rpc('notifications/initialized', undefined, true);
   const stream = await fetch(url, { headers: { accept: 'text/event-stream' } });
   report.get = stream.status;
@@ -91,7 +92,7 @@ async function attach(servers) {
   save();
 }
 
-const init = { commands: [], models: [], agents: [], claude_code_version: '2.1.345', session_state: 'idle' };
+const init = { commands: [], models: [], agents: [], claude_code_version: pins['claude-code'].version, session_state: 'idle' };
 let batchHook, batchDone;
 let agents, received, receipt = 'pinned';
 const consumed = [];

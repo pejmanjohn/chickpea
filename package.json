@@ -199,6 +199,7 @@
     "slack:bridge": "node scripts/slack-socket-bridge.mjs",
     "reset:test-env": "node scripts/reset-test-env.mjs",
     "test:cli": "npm test --workspace packages/cli",
+    "engines:update": "node scripts/update-engines.mjs",
     "engine-daemon:build": "node scripts/build-engine-daemon.mjs",
     "mcp-cards:build": "node scripts/build-mcp-cards.mjs",
     "playbook:build": "node scripts/build-playbook.mjs",

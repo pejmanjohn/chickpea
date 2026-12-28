@@ -1,3 +1,4 @@
+import { CODEX_VERSION } from '../src/sandbox/native/engine-spec.ts';
 import { recordOutbound } from '../src/sandbox/native/outbound-log.ts';
 import { workspaceSource, transport, accessToken, scopeOf } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ import { MAX_ENGINE_MESSAGES_BYTES } from '../src/sandbox/native/practice-worker
 import { base, endpoint, binding, headers, body, message, placeholder } from './fixtures/codex/request.ts';
 
 const messages = 'https://api.anthropic.com/v1/messages?beta=true';
-const list = base + 'codex/models?client_version=0.179.0';
+const list = base + 'codex/models?client_version=' + CODEX_VERSION;
 const prompt = { model: 'fixture', stream: true, max_tokens: 150000, cache_control: { type: 'ephemeral', scope: 'shared' } };
 const auth = { authorization: 'Bearer sk-ant-oat01-cpe-' + '1'.repeat(32),
   'anthropic-version': '2023-06-01', 'anthropic-beta': 'prompt-caching-scope,effort-2025-11-24',

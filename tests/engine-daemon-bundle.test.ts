@@ -61,10 +61,11 @@ test('the daemon build refuses a different SDK CLI version or x64 checksum', t =
 test('the daemon build checks the CLI version used for both registry and transcripts', t => {
   const dir = mkdtempSync(join(tmpdir(), 'chickpea-engine-pin-'));
   t.after(() => rmSync(dir, { recursive: true }));
-  for (const name of ['package.json', 'engine-image/Dockerfile', 'src/sandbox/native/engine-spec.ts']) {
+  for (const name of ['package.json', 'engine-image/Dockerfile', 'src/sandbox/native/engine-spec.ts',
+    'src/sandbox/native/codex-driver.ts', 'src/sandbox/native/cli-pins.json']) {
     mkdirSync(join(dir, name, '..'), { recursive: true });
     const source = readFileSync(join(root, name), 'utf8');
     writeFileSync(join(dir, name), source.replace(/CLAUDE_VERSION = '[^']+'/, "CLAUDE_VERSION = '0'"));
   }
-  assert.throws(() => bundleEngineDaemon(dir, root), /SDK and pinned image CLI disagree/);
+  assert.throws(() => bundleEngineDaemon(dir, root), /Stale engine pin in .*engine-spec/);
 });

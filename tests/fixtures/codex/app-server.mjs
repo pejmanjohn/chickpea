@@ -1,3 +1,4 @@
+import pins from '../../../src/sandbox/native/cli-pins.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -93,7 +94,7 @@ createInterface({ input: process.stdin }).on('line', async line => {
         send({ method, params: {} });
       }
     }
-    send({ id, result: { userAgent: 'chickpea/0.179.0 (fixture)' } });
+    send({ id, result: { userAgent: 'chickpea/' + pins.codex.version + ' (fixture)' } });
   } else if (method === 'thread/start') {
     if (mode === 'thread-error') return send({ id, error: { code: -32600, message: 'sensitive' } });
     if (mode === 'slack-rejected') assert.equal(params.experimentalRawEvents, true);
