@@ -204,6 +204,34 @@ test('a measurement whose prompt reaches the long-context tier stays partial', (
   );
 });
 
+test('new Claude models charge both cache write durations and reads at the reviewed rates', () => {
+  for (const [id, amount] of [
+    ['claude-fable-5-2', 74_200], ['claude-opus-5-6', 37_200], ['claude-sonnet-5-6', 18_600],
+  ] as const) {
+    const provider = id === 'claude-fable-5-2' ? 'anthropic' : ANTHROPIC_COMPAT_PROVIDER_ID;
+    const price = estimateUsage(measurement(provider, id, {
+      observedAt: LATEST, singleRequest: true, inputTokens: 1_000, outputTokens: 1_000,
+      cacheReadTokens: 1_000, cacheWriteTokens: 2_000, cacheWrite1hTokens: 1_000,
+    }));
+    assert.equal(price.estimateAmountMicros, amount, id);
+  }
+});
+
+test('GPT-6.2 and GPT-6.3 charge the whole request at long rates only above 272K prompt tokens', () => {
+  for (const [id, base, long] of [
+    ['gpt-6.3-astra', 2_210_400, 4_400_816],
+    ['gpt-6.2-sol', 552_600, 1_100_204],
+    ['gpt-6.2-astra', 2_210_400, 4_400_816],
+  ] as const) {
+    const price = (inputTokens: number) => estimateUsage(measurement(OPENAI_PLATFORM_COMPAT_PROVIDER_ID, id, {
+      observedAt: LATEST, singleRequest: true, inputTokens, outputTokens: 1_000,
+      cacheReadTokens: 1_000, cacheWriteTokens: 1_000,
+    })).estimateAmountMicros;
+    assert.equal(price(270_000), base, id);
+    assert.equal(price(270_001), long, id);
+  }
+});
+
 test('a Claude Haiku 5.5 request over 100,000 prompt tokens pays the long-context rates, one-hour cache writes included', () => {
   const request = (
     inputTokens: number, cacheReadTokens: number, fiveMinuteWrites: number, oneHourWrites: number, outputTokens: number,

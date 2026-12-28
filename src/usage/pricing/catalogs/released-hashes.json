@@ -115,5 +115,11 @@
   "openrouter-openai-gpt-4.1_2026-12-25-review": "6272af22e97f5f4d0d828533a88fc08cc02537e279545ea58fa026d09c411611",
   "openrouter-openai-gpt-5.6-terra_2026-12-25-review": "403fab5d11220aeba0b04c5fc1144fa09443f10b7a269fe406846d03d1d45ca2",
   "openrouter-z-ai-glm-5.3-flash_2026-12-25-review": "c615a76cbd4bc5159f8ab9f6915e84ba2f2a998a98a34a47961e3423f762d456",
-  "google-gemini-4-carbon_2026-12-27-review": "e34a74347174bca22e69e34db03237befb9fad123f8c1b5ae314b7367bb4cbbb"
+  "google-gemini-4-carbon_2026-12-27-review": "e34a74347174bca22e69e34db03237befb9fad123f8c1b5ae314b7367bb4cbbb",
+  "anthropic-claude-fable-5-2_2026-12-28-review": "96761e1e38ca94e577c1f9fbf2ccc431ccf6de7eb564d9036e304bd2446ce5ac",
+  "anthropic-claude-opus-5-6_2026-12-28-review": "728ac5b9cf15531dcc681dbfcec70d440dbb4de43798f904bd3e10eeeb80f1c1",
+  "anthropic-claude-sonnet-5-6_2026-12-28-review": "5306aeb1c43c50c023e16bf7f3a7d97e8d4242b2fa78f5c217b775b551b9c909",
+  "openai-gpt-6.3-astra_2026-12-28-review": "54f3113b94a4ab90a24640b129088a1c3a0bc110816307c84d4f2bb332ccb9b4",
+  "openai-gpt-6.2-sol_2026-12-28-review": "a953335e4048baf0509373ceba97b4edaab74b560bbd07a27f645048cc51d518",
+  "openai-gpt-6.2-astra_2026-12-28-review": "6b7a5669ffc65cc7fb69fddfb3ef0dc79d1aa19aa09897a3378ff78348470750"
 }

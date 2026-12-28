@@ -405,6 +405,9 @@ test('createChickpeaPiProvider applies the baseline to compatibility, subscripti
 
 test('reviewed OpenAI Pi-native, bundled and captured API-key routes compose native PDF payload hooks', async () => {
   for (const route of [
+    ...['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'].map((id) => ({
+      provider: OPENAI_PLATFORM_COMPAT_PROVIDER_ID, api: OPENAI_PLATFORM_COMPAT_API, id,
+    })),
     { provider: 'openai', api: 'openai-responses', id: 'gpt-6.1-sol' },
     {
       provider: 'chickpea-openai-platform-bundled-v1',
@@ -552,6 +555,10 @@ test('request-local native-PDF failure survives Flue OperationFailedError wrappi
 
 test('reviewed Anthropic Pi-native and bundled API-key routes compose native document blocks after the existing hook', async () => {
   for (const route of [
+    { provider: 'anthropic', api: 'anthropic-messages', id: 'claude-fable-5-2' },
+    { provider: 'anthropic', api: 'anthropic-messages', id: 'claude-haiku-5-5' },
+    { provider: ANTHROPIC_COMPAT_PROVIDER_ID, api: ANTHROPIC_COMPAT_API, id: 'claude-opus-5-6' },
+    { provider: ANTHROPIC_COMPAT_PROVIDER_ID, api: ANTHROPIC_COMPAT_API, id: 'claude-sonnet-5-6' },
     { provider: 'anthropic', api: 'anthropic-messages', id: 'claude-opus-5-5' },
     { provider: ANTHROPIC_COMPAT_PROVIDER_ID, api: ANTHROPIC_COMPAT_API, id: 'claude-opus-5' },
   ]) {

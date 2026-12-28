@@ -15,6 +15,7 @@ import {
   type PlatformBillingPort,
 } from '../config/platform-billing.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
+import { BUNDLED_API_KEY_ADDITIONS } from '../model-catalog/api-key-choices.ts';
 import { activeModelCatalogSnapshot } from '../model-catalog/index.ts';
 import { customerModel, customerUsageModel } from '../usage/customer-model.ts';
 import { UsageStateError } from '../usage/store-error.ts';
@@ -663,7 +664,7 @@ async function billedRows(read: BilledUsageRead, installationId: string, window:
 
 async function reportNames(c: Context, options: HostedUsageOptions): Promise<UsageReportNames> {
   const [agents, people] = await Promise.all([options.agentNames(c), options.personNames(c)]);
-  const models = new Map(activeModelCatalogSnapshot(c.env as PlatformEnv | undefined).entries
+  const models = new Map([...BUNDLED_API_KEY_ADDITIONS, ...activeModelCatalogSnapshot(c.env as PlatformEnv | undefined).entries]
     .flatMap((entry) => entry.displayName ? [[entry.id as string, entry.displayName] as const] : []));
   return { agents, people, model: (model) => models.get(model) ?? model.slice(model.indexOf('/') + 1) };
 }

@@ -61,7 +61,7 @@ import {
   type FrozenOpenRouterLiveModelRoute,
   type FrozenRuntimeModelRoute,
 } from '../config/runtime-model.ts';
-import { isCompiledModelProfileId } from '../model-catalog/profiles.ts';
+import { isHostedModelProfileId } from '../model-catalog/profiles.ts';
 import { mcpToolEffect } from '../config/mcp-tool-policy.ts';
 import { isMetaAdsMcpConnection, metaAdsRuntimeAllowedTools } from '../config/meta-ads-policy.ts';
 import { AGENT_AUTHORING_SKILL_NAME } from '../management/agent-authoring/index.ts';
@@ -2084,7 +2084,7 @@ function parseFrozenRuntimeModelRoute(value: unknown): FrozenRuntimeModelRoute {
     'openai_subscription',
   ] as const);
   const profile = boundedString(record.profile, 'runtimeModelRoute.profile', 1, 96);
-  if (!isCompiledModelProfileId(profile)) {
+  if (!isHostedModelProfileId(profile)) {
     throw new Error('runtimeModelRoute.profile is invalid.');
   }
   return {

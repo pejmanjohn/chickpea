@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, type TestContext } from 'node:test';
 
-import { normalizeContext, type Context, type SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { normalizeContext, type Context, type Model, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 import {
   configureModelAccessResolver,
@@ -13,6 +13,8 @@ import {
 } from '../src/config/model-access.ts';
 import { registerBuiltinPiProvider } from '../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../src/config/pi-provider-registry.ts';
+import { resolveActiveCatalogRoute } from '../src/model-catalog/catalog.ts';
+import { registerModelCompatibilityApis } from '../src/model-compat/provider.ts';
 
 type Provider = 'anthropic' | 'openai';
 
@@ -56,13 +58,16 @@ async function sendStep(
   provider: Provider,
   modelId: string,
   options: Pick<SimpleStreamOptions, 'reasoning' | 'sessionId'>,
+  context: (model: Model<string>) => Context = () => CONTEXT,
 ): Promise<Sent> {
   resetModelAccessForTests();
   t.after(resetModelAccessForTests);
   registerBuiltinPiProvider(provider);
   configureModelAccessResolver({ resolve: async () => ({ apiKey: 'sk-pi-request-compat-test' }) });
   configureModelRequestRecorder(async () => undefined);
-  const registered = registeredPiProvider(provider);
+  const route = resolveActiveCatalogRoute(`${provider}/${modelId}`, provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key');
+  assert.ok(route);
+  const registered = registeredPiProvider(route.modelSpecifier.split('/')[0]!);
   const model = registered?.getModels().find((candidate) => candidate.id === modelId);
   assert.ok(registered && model, `${provider} lists ${modelId}`);
   let sent: Sent | undefined;
@@ -76,7 +81,7 @@ async function sendStep(
     credentialRefId: `cred_${provider}`, credentialVersion: 1,
   };
   await withModelAccess(grant, {}, 'reply', () =>
-    registered.streamSimple(model, normalizeContext(CONTEXT), { fetch: network, maxRetries: 0, ...options }).result());
+    registered.streamSimple(model, normalizeContext(context(model)), { fetch: network, maxRetries: 0, ...options }).result());
   assert.ok(sent, `pi-ai sent the ${provider} request`);
   return sent;
 }
@@ -98,5 +103,105 @@ test('a GPT-6 step sends its effort as reasoning.effort, with no configuration_u
     const { body } = await sendStep(t, 'openai', 'gpt-6.1-sol', { reasoning, sessionId: 'agent_thread' });
     assert.equal(body.reasoning?.effort, reasoning);
     assert.equal((body.input as Array<{ type?: string }>).some((item) => item.type === 'configuration_update'), false);
+  }
+});
+
+function toolHistory(model: Model<string>, preferStrict = false): Context {
+  const lookup = CONTEXT.tools![0]!;
+  return {
+    messages: [
+      { role: 'system', content: 'Use the test directory.', toolsAdded: [lookup], timestamp: 0 },
+      ...CONTEXT.messages,
+      {
+        role: 'assistant', model: model.id, api: model.api, provider: model.provider, timestamp: 2,
+        content: [
+          ...(model.id.startsWith('claude-')
+            ? [{ type: 'thinking' as const, thinking: 'Check the directory.', thinkingSignature: 'synthetic-signature' }]
+            : []),
+          { type: 'toolCall', id: 'call_record', name: 'lookup', arguments: { id: 1 } },
+        ],
+        providerThinkingLevel: 'medium', stopReason: 'toolUse',
+        usage: {
+          input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+      },
+      {
+        role: 'toolResult', toolCallId: 'call_record', toolName: 'lookup', timestamp: 3,
+        content: [{ type: 'text', text: 'Record one is green.' }], isError: false,
+      },
+      {
+        role: 'system', content: 'Use the updated directory.', timestamp: 4,
+        toolsAdded: [{
+          ...lookup, name: 'compare',
+          ...(preferStrict ? { constrainedSampling: { type: 'json_schema' as const, strict: 'prefer' as const } } : {}),
+        }],
+      },
+      { role: 'user', content: 'Compare with record two.', timestamp: 5 },
+    ],
+  };
+}
+
+for (const [provider, sibling, models] of [
+  ['anthropic', 'claude-opus-5-5', ['claude-opus-5-6', 'claude-fable-5-2']],
+  ['anthropic', 'claude-sonnet-5-5', ['claude-sonnet-5-6', 'claude-haiku-5-5']],
+  ['openai', 'gpt-6.1-sol', ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']],
+] as const) {
+  test(`API-key tool history matches ${sibling} at low and max effort`, async (t) => {
+    registerModelCompatibilityApis();
+    for (const reasoning of ['low', 'max'] as const) {
+      const options = { reasoning, sessionId: 'agent_thread' };
+      const baseline = await sendStep(t, provider, sibling, options, toolHistory);
+      for (const model of models) {
+        const sent = await sendStep(t, provider, model, options, toolHistory);
+        const { body } = sent;
+        const fable = model === 'claude-fable-5-2';
+        assert.deepEqual(sent, {
+          betas: fable ? ['server-side-fallback-2026-07-01', ...baseline.betas] : baseline.betas,
+          body: { ...baseline.body, model, ...(fable ? { fallbacks: [{ model: 'claude-opus-5' }] } : {}) },
+        }, model);
+        assert.match(JSON.stringify(body), /Record one is green/);
+        assert.match(JSON.stringify(body), /compare/);
+        if (provider === 'anthropic') {
+          assert.deepEqual(body.thinking.block_binding, { prefix_mismatch_behavior: 'drop_block' });
+          assert.equal(body.thinking.type, 'adaptive');
+          assert.equal(body.messages.at(-1).output_config.effort, reasoning);
+          assert.match(JSON.stringify(body.messages), /tool_addition/);
+          assert.doesNotMatch(JSON.stringify(body), /"strict":|"temperature":|"thread":/);
+        } else {
+          assert.equal(body.reasoning.effort, reasoning);
+          assert.doesNotMatch(JSON.stringify(body.input), /configuration_update/);
+          assert.equal(body.input[0].type, 'additional_tools');
+          assert.equal(body.prompt_cache_options, undefined);
+        }
+      }
+    }
+    if (provider === 'openai') {
+      for (const model of models) {
+        const sent = await sendStep(t, provider, model, {}, toolHistory);
+        assert.equal(sent.body.reasoning?.effort, undefined, model);
+      }
+    }
+  });
+}
+
+test('Claude 5.6 preserves signed thinking and sends a preferred strict tool without strict enforcement', async (t) => {
+  registerModelCompatibilityApis();
+  const history = (model: Model<string>) => toolHistory(model, true);
+  for (const family of ['opus', 'sonnet']) {
+    for (const reasoning of ['low', 'max'] as const) {
+      const options = { reasoning, sessionId: 'agent_thread' };
+      const sibling = await sendStep(t, 'anthropic', `claude-${family}-5-5`, options, history);
+      const model = `claude-${family}-5-6`;
+      const sent = await sendStep(t, 'anthropic', model, options, history);
+      const blocks = sibling.body.messages.flatMap((message: any) => message.content);
+      const compare = blocks.find((block: any) => block.tool?.definition?.name === 'compare').tool.definition;
+      assert.equal(compare.strict, true);
+      assert.equal(compare.input_schema.additionalProperties, false);
+      delete compare.strict;
+      delete compare.input_schema.additionalProperties;
+      assert.match(JSON.stringify(sent.body.messages), /"signature":"synthetic-signature"/);
+      assert.deepEqual(sent, { ...sibling, body: { ...sibling.body, model } });
+    }
   }
 });

@@ -11,6 +11,7 @@ import {
   freezeToolSelections, installedEngines, resolveModelRoute, routeFor, type ModelConnection, type Vendor,
 } from '../src/config/model-routing.ts';
 import { frozenSubscription, unusedEngineBinding } from './fixtures/engine-binding.ts';
+import { listRuntimeModelProviders } from '../src/config/providers.ts';
 import { engineModels } from '../src/model-catalog/engines.ts';
 import { hostedClaude } from './fixtures/hosted-claude.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
@@ -328,7 +329,11 @@ for (const mode of ['google', 'anthropic', 'credit', 'subscription']) {
       if (enrolled) {
         assert.deepEqual(claudeModels(before).map(choice => choice.id),
           engineModels('claude-code', env).filter(row => !row.legacy).map(row => 'anthropic/' + row.id));
-      } else assert.equal(claudeModels(before).length, mode === 'google' ? 0 : 7);
+      } else {
+        const claude = listRuntimeModelProviders({ env: {}, registeredProviders: new Set() })
+          .find(provider => provider.id === 'anthropic')!;
+        assert.deepEqual(claudeModels(before).map(choice => choice.id).sort(), mode === 'google' ? [] : claude.suggestions.sort());
+      }
       assert.equal(before.providers.find(p => p.id === 'anthropic')?.access,
         enrolled ? 'claude_subscription' : mode === 'credit' ? 'platform' : mode === 'anthropic' ? 'api_key' : undefined);
       assert.equal(reads(), 1);

@@ -71,7 +71,10 @@ test('hosted Admin saves, lists and deletes only this installation\'s own encryp
         body: JSON.stringify({ apiKey: FAKE_PROVIDER_KEYS.anthropic }),
       });
       assert.equal(saved.status, 200);
-      assert.deepEqual((await saved.json() as { provider: unknown }).provider, { id: 'anthropic', status: 'stored', modelCount: 7 });
+      const savedKey = await saved.json() as { provider: unknown; models: unknown[] };
+      const modelCount = savedKey.models.length;
+      assert.ok(modelCount > 0);
+      assert.deepEqual(savedKey.provider, { id: 'anthropic', status: 'stored', modelCount });
       assert.equal(await settings.getSetting(PROVIDER_KEY_SETTING_KEYS.anthropic), undefined, 'never saved in the clear');
       assert.equal((await settings.getEncryptedCredentialRevision('model_provider.anthropic'))?.revision, 'v1');
 
@@ -79,12 +82,12 @@ test('hosted Admin saves, lists and deletes only this installation\'s own encryp
       invalidateProviderModelCache();
       const models = await request('/admin/api/providers/anthropic/models?refresh=1');
       assert.equal(models.status, 200);
-      assert.ok(((await models.json()) as { models: unknown[] }).models.length > 0);
+      assert.equal(((await models.json()) as { models: unknown[] }).models.length, modelCount);
 
       const listing = await request('/admin/api/providers');
       assert.deepEqual(await listing.json(), {
         providers: [
-          { id: 'anthropic', status: 'stored', modelCount: 7 },
+          { id: 'anthropic', status: 'stored', modelCount },
           { id: 'openai', status: 'missing', modelCount: null },
           { id: 'openrouter', status: 'missing', modelCount: null },
           { id: 'google', status: 'missing', modelCount: null },

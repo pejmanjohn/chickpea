@@ -3,7 +3,8 @@ import { routeFor, workerSelection, type ModelConnection, type Vendor } from './
 import { engineModel, engineModels } from '../model-catalog/engines.ts';
 import { imageModelProfileReady, pictureSelection } from '../images/provider.ts';
 import { findImageModel, listImageModels, WORKSPACE_PICTURE_ID } from '../model-catalog/image-profiles.ts';
-import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/index.ts';
+import { BUNDLED_API_KEY_ADDITIONS } from '../model-catalog/api-key-choices.ts';
+import { activeModelCatalogSnapshot, listActiveCatalogModels, loadModelCatalog } from '../model-catalog/index.ts';
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
@@ -66,7 +67,8 @@ export function chatModelName(model: string, env: PlatformEnv | undefined, subsc
   if (subscription && (provider === 'openai' || provider === 'anthropic')) {
     return engineModel(subscriptionEngines[provider], model, env)?.name ?? null;
   }
-  const catalogName = activeModelCatalogSnapshot(env).entries.find((entry) => entry.id === model)?.displayName;
+  const catalogName = BUNDLED_API_KEY_ADDITIONS.find((entry) => entry.id === model)?.displayName
+    ?? activeModelCatalogSnapshot(env).entries.find((entry) => entry.id === model)?.displayName;
   if (catalogName) return catalogName;
   if (!provider) return null;
   // The keyless binding pins Workers AI models as `cloudflare/<model>`.
@@ -172,15 +174,9 @@ export function activeCatalogModels(
   id: string;
   name?: string;
 }> {
-  return activeModelCatalogSnapshot(env).entries.flatMap((entry) => {
-    const provider = lane === 'anthropic_api_key' ? 'anthropic' : 'openai';
-    if (!entry.lanes[lane] || !entry.id.startsWith(`${provider}/`)) return [];
-    return [{
-      canonical: entry.id,
-      id: entry.id.slice(provider.length + 1),
-      ...(entry.displayName ? { name: entry.displayName } : {}),
-    }];
-  });
+  return listActiveCatalogModels(lane, env).map(({ provider, id, name }) => ({
+    canonical: `${provider}/${id}`, id, name,
+  }));
 }
 
 export function uniqueStrings(values: readonly string[]): string[] {
