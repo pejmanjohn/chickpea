@@ -35,7 +35,7 @@ export function bundleEngineDaemon(sourceRoot, packageRoot = sourceRoot) {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 // Pin the whole recipe so a later layer cannot undo the CLI checks or replace the launcher.
-export const recipeDigest = 'b3045aa50a2576e4430c1d7f1892da0bb10316a3c36814bdbc312ac1baed2881';
+export const recipeDigest = 'b1e9f22b2c540ccfec0d71dc3bf7b25f16b5bc26a11933b52e60bd3ff8fc8dbb';
 
 const recipe = ['Dockerfile', 'pdf-page.c'];
 
