@@ -154,15 +154,17 @@ adding `--engine claude-code` or `--engine codex`. The Linux x64 versions and
 SHA-256 hashes live in `src/sandbox/native/cli-pins.json`. The updater
 regenerates the Dockerfile downloads, recipe digest and version literals
 in the registry and driver, keeping the daemon self-contained. Claude Code
-also requires a matching Agent SDK in the package manifest and lockfile.
+also updates the matching Agent SDK in the package manifest and lockfile.
+Run `npm ci --strict-allow-scripts` before building with the updated SDK.
 
 Run `npm run verify:host -- --shared -- npm run verify:engines` with Docker
 and OpenSSL. Cache the Node base image named in the engine Dockerfile
 locally first. The real binaries run against loopback providers in a Linux
 container with external networking disabled. On ARM64 the check uses the
 native Claude binary verified against the SDK manifest and requires x64
-emulation for Codex. A refusal or unknown event
-means the new wire format needs review. Inspect the named path, header,
+emulation for Codex.
+
+A refusal or unknown event means the new wire format needs review. Inspect the named path, header,
 field or event before changing the policy or driver. Keep recordings tied
 to their original versions. Open a PR for review. A real subscription
 check on staging is still required before production.

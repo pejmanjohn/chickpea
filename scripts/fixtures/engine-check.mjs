@@ -33,15 +33,15 @@ const output = 'fixture-result-43';
 class CheckFailure extends Error {}
 let codexModel;
 
-async function turn(engine, model, effort, mode, restore) {
+async function turn(engine, model, effort, mode, failures, restore) {
   const claude = engine === 'claude-code';
   const { binary, policy, provider, prefix } = companion[engine];
   const placeholder = prefix + 'a'.repeat(32);
   const calls = [];
   const timing = new EngineTiming();
   const signal = AbortSignal.timeout(30_000);
-  let seq = 0, requests = 0, fault, refusal;
-  const fail = reason => { fault ??= reason; };
+  let seq = 0, requests = 0;
+  const fail = reason => failures.add(mode + ' ' + effort + ' ' + reason);
   const read = { ...tool, async call(args, callId) {
     if (args.order !== '43') fail('field order');
     calls.push({ name: tool.name, args, callId, output });
@@ -63,13 +63,11 @@ async function turn(engine, model, effort, mode, restore) {
   const grant = { version: 1, session: 'open', placeholder, source, generationDigest: connection, ...scopeOf(source),
     turn: { engine, installation: source.installationId, apiModel: model, connection, turnJobId: 'fixture' },
     ...policy.binding({ reads, effort }), permittedSeq: 0, spent: 0, spentSeq: 0 };
-  const env = { ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
+  const environment = recordDenied => ({ ...transport, CHICKPEA_TENANCY: 'standalone', CHICKPEA_ENGINE_UNTIL: String(Date.now() + 60_000),
     ENGINE: { idFromString: String, get: () => ({
       async engineEgress(call) { return authorizeEgress(grant, call, Date.now(), 'fixture'); },
-      async recordDenied(_, line) {
-        if (!['local', 'models', 'forwarded'].includes(line.decision)) refusal ??= line.reason ?? line.decision;
-      },
-    }) } };
+      recordDenied,
+    }) } });
   const outbound = engineOutbound({ now: Date.now, async fetch(input, init) {
     const request = new Request(input, init);
     if (request.method === 'GET') return Response.json({ models: [{ ...codexModel, slug: model }] });
@@ -95,12 +93,16 @@ async function turn(engine, model, effort, mode, restore) {
         const request = new Request('https://' + req.headers.host + req.url, {
           method: req.method, headers: req.headers, ...(body.length && { body }),
         });
+        let refusal;
+        const env = environment(async (_, line) => {
+          if (!['local', 'models', 'forwarded'].includes(line.decision)) refusal = line.reason ?? line.decision;
+        });
         const copy = request.clone();
         const response = await outbound(request, env, { engine, containerId: '0'.repeat(64) });
-        if (![200, 404].includes(response.status)) {
+        if (refusal || ![200, 404].includes(response.status)) {
           const arrival = authorizeEgress(grant, { op: 'check', placeholder });
           const detail = await explain(policy, copy, { ...arrival, placeholder }, refusal, model, effort);
-          fail([path, refusal ?? response.status, detail].join(' '));
+          fail([safe(req.method), path, refusal ?? response.status, detail === 'path ' + path ? '' : detail].join(' ').trim());
         }
         res.writeHead(response.status, Object.fromEntries(response.headers));
         res.end(Buffer.from(await response.arrayBuffer()));
@@ -141,7 +143,6 @@ async function turn(engine, model, effort, mode, restore) {
     server.closeAllConnections();
     server.close();
   }
-  if (fault || refusal) throw new CheckFailure(mode + ' ' + effort + ' ' + (fault ?? refusal));
   return calls;
 }
 
@@ -163,10 +164,13 @@ for (const engine of ['claude-code', 'codex']) {
       codexModel = models.find(m => m.slug === id) ?? models[0];
       if (!codexModel) throw new CheckFailure('field models');
     }
-    for (const effort of efforts) await turn(engine, id, effort, 'plain');
-    const calls = await turn(engine, id, 'medium', 'tool');
-    await turn(engine, id, 'medium', 'resume', calls);
-    await turn(engine, engine === 'codex' ? 'gpt-99.9-chickpea' : 'claude-opus-99-9', 'medium', 'unknown-model');
+    const failures = new Set();
+    for (const effort of efforts) await turn(engine, id, effort, 'plain', failures);
+    const calls = await turn(engine, id, 'medium', 'tool', failures);
+    if (calls.length === 1) await turn(engine, id, 'medium', 'resume', failures, calls);
+    else failures.add('resume missing tool result');
+    await turn(engine, engine === 'codex' ? 'gpt-99.9-chickpea' : 'claude-opus-99-9', 'medium', 'unknown-model', failures);
+    if (failures.size) throw new CheckFailure([...failures].join('\n'));
     console.log(JSON.stringify({ engine, version, efforts, tool: true, resume: true, unknownModel: true }));
   } catch (error) {
     console.error(engine, version, error instanceof CheckFailure ? error.message : 'fixture setup or cleanup failed');
