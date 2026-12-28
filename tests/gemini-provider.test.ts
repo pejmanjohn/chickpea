@@ -32,7 +32,7 @@ import { withEnv } from './helpers/env.ts';
 import { FAKE_PROVIDER_KEYS, FakeProvidersBackend } from './helpers/fake-providers.ts';
 
 const BASE_URL = 'https://gemini.fake/v1beta';
-const REVIEWED = ['gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+const REVIEWED = ['gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon'];
 
 interface CapturedRequest {
   url: string;
@@ -79,9 +79,22 @@ async function sentThinking(modelId: keyof typeof GEMINI_MODELS, reasoning: Mode
     }).result();
     assert.equal(result.stopReason, 'stop', result.errorMessage ?? 'the stream ended without stopping');
     assert.equal(requests.length, 1);
-    return { thinking: wireThinking(requests[0]), body: requests[0]!.body };
+    return { thinking: wireThinking(requests[0]), url: requests[0]!.url, body: requests[0]!.body };
   });
 }
+
+test('Gemini Carbon streams with a level, the synchronous output limit and implicit caching only', async () => {
+  for (const effort of ['low', 'medium', 'high'] as const) {
+    const { url, body, thinking } = await sentThinking('gemini-4-carbon', effort);
+    assert.equal(url, `${BASE_URL}/models/gemini-4-carbon:streamGenerateContent?alt=sse`);
+    assert.equal(thinking?.thinkingLevel, effort.toUpperCase());
+    assert.equal(thinking?.thinkingBudget, undefined);
+    assert.equal(body.cachedContent, undefined);
+    const config = body.generationConfig as Record<string, unknown>;
+    assert.equal(config.maxOutputTokens, 65_536);
+    for (const field of ['temperature', 'topP', 'topK']) assert.equal(config[field], undefined);
+  }
+});
 
 test('Gemini 4 Argon sends the requested thinking level and never a token budget', async () => {
   const expected: Array<[ModelThinkingLevel | undefined, string]> = [
@@ -156,7 +169,12 @@ test('the policy composes with a caller payload hook, which runs first', async (
   assert.equal(wireThinking({ body: seen.sent } as CapturedRequest)?.thinkingLevel, 'MEDIUM');
 });
 
-test('every reviewed Gemini model but Flash-Lite\'s display name is Pi\'s own entry', () => {
+test('Carbon has its own metadata and the earlier Gemini entries keep theirs', () => {
+  const carbon = GEMINI_MODELS['gemini-4-carbon'];
+  assert.equal(carbon.name, 'Gemini Carbon');
+  assert.equal(carbon.contextWindow, 1_048_576);
+  assert.deepEqual(carbon.input, ['text', 'image']);
+  assert.deepEqual(carbon.cost, { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 });
   assert.equal(GEMINI_MODELS['gemini-4-argon'], GOOGLE_MODELS['gemini-4-argon']);
   assert.equal(GEMINI_MODELS['gemini-3.8-flash'], GOOGLE_MODELS['gemini-3.8-flash']);
   assert.deepEqual({ ...GEMINI_MODELS['gemini-3.5-flash-lite'], name: GOOGLE_MODELS['gemini-3.5-flash-lite'].name },
@@ -199,7 +217,7 @@ test('a Gemini model outside the reviewed set is refused by name', async () => {
     }
     assert.equal(
       await activeCatalogCompatibilityError('google/gemini-2.5-pro', 'api_key', settings),
-      'Chickpea does not offer this Gemini model. Choose Gemini 4 Argon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.',
+      'Chickpea does not offer this Gemini model. Choose Gemini Carbon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.',
     );
   } finally {
     settings.close();
@@ -214,7 +232,7 @@ test('Gemini key validation sends the key in a header, never the URL, and lists 
     await withEnv({ GEMINI_API_URL: BASE_URL }, async () => {
       const models = await validateProviderApiKey('google', FAKE_PROVIDER_KEYS.google);
       assert.deepEqual(models, [
-        { id: 'gemini-4-argon', display_name: 'Gemini 4 Argon', context_length: 1_048_576 },
+        { id: 'gemini-4-carbon', display_name: 'Gemini Carbon', context_length: 1_048_576 },
         { id: 'gemini-3.8-flash', display_name: 'Gemini 3.8 Flash', context_length: 1_048_576 },
         { id: 'gemini-3.5-flash-lite', display_name: 'Gemini 3.5 Flash-Lite', context_length: 1_048_576 },
       ]);

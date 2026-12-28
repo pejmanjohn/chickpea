@@ -274,6 +274,24 @@ test('the Gemini catalog charges each introductory price until its end date, the
   assert.equal(charged('gemini-2.5-flash', january), undefined, 'only the reviewed models have a price');
 });
 
+test('Gemini Carbon has its own Standard price starting at review and leaves Argon alone', () => {
+  const at = Date.UTC(2026, 11, 27, 23, 15, 51);
+  const price = (model: string, time: number) => priceCatalogFor('standard_input_output', 'google', model, time)?.version;
+  assert.equal(price('gemini-4-carbon', at - 1), undefined);
+  const carbon = price('gemini-4-carbon', at);
+  assert.ok(carbon);
+  assert.equal(carbon.id, 'google-gemini-4-carbon_2026-12-27-review');
+  assert.equal(carbon.reviewedAt, at);
+  assert.equal(carbon.effectiveFrom, at);
+  assert.equal(carbon.sourceUrl, 'https://aistudio.google.com/docs/pricing');
+  const rate = tokenRate(carbon);
+  assert.deepEqual(rate.modelAliases, ['gemini-4-carbon']);
+  assert.equal(rate.unitScale, 1_000_000);
+  assert.deepEqual([rate.inputMicrosPerUnit, rate.outputMicrosPerUnit, rate.cacheReadMicrosPerUnit, rate.cacheWriteMicrosPerUnit],
+    [4_000_000, 20_000_000, 200_000, undefined]);
+  assert.equal(price('gemini-4-argon', at)?.id, 'google-gemini-4-argon_2026-12-25-review');
+});
+
 test('the OpenRouter makers catalog prices each model at its maker\'s own endpoint from when it was read', () => {
   const readAt = Date.UTC(2026, 9, 7, 15, 57);
   const reviewDueAt = Date.UTC(2027, 0, 5, 15, 57);

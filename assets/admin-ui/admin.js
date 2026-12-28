@@ -4450,7 +4450,7 @@
     openai: { model: "openai/gpt-5.6-terra", label: "GPT-5.6 Terra", note: "Our pick: fast, inexpensive, and dependable in Slack." },
     openrouter: { model: "openrouter/openai/gpt-5.6-terra", label: "GPT-5.6 Terra", note: "Our pick: fast, inexpensive, and dependable in Slack." },
     anthropic: { model: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5", note: "A strong default. Opus 5 costs more; Haiku 4.5 costs less." },
-    google: { model: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash", note: "A fast default. Gemini 4 Argon costs more; Gemini 3.5 Flash-Lite costs less." },
+    google: { model: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash", note: "A fast default. Gemini Carbon costs more and Gemini 3.5 Flash-Lite costs less." },
     cloudflare: { model: "cloudflare/@cf/zai-org/glm-4.7-flash", label: "GLM 4.7 Flash", caveat: true, note: "Free with no API key and fine for a first try. For everyday use, connect OpenAI and pick GPT-5.6 Terra." }
   };
 
@@ -13386,6 +13386,11 @@
       var names = providers[i].modelNames;
       if (names && Object.prototype.hasOwnProperty.call(names, specifier)) return names[specifier];
     }
+    // A saved model can still run after it leaves the suggestions.
+    var saved = [state.workspaceDefault, state.workspaceCodingRole].find(function (selection) {
+      return selection && selection.modelId === specifier && selection.modelName;
+    });
+    if (saved) return saved.modelName;
     var slash = specifier.indexOf("/");
     var live = slash > 0 ? state.providerModels[specifier.slice(0, slash)] : null;
     var modelId = specifier.slice(slash + 1);

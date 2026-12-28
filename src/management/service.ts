@@ -7602,7 +7602,7 @@ export class WorkspaceManagementService {
     model: string,
     change: 'create' | 'update',
   ): Promise<void> {
-    const answer = await (await readiness())?.(model);
+    const answer = await (await readiness())?.(model, 'choice');
     if (!answer) return;
     const reason = answer.unavailable === 'model_unsupported'
       ? answer.message
@@ -7807,6 +7807,7 @@ export class WorkspaceManagementService {
         requireExpectedRevision(operation.expectedRevision, current.revision);
         const refusal = await this.requireModelSources().workspaceModelRefusal({
           role: operation.role,
+          currentModel: current.model,
           model: operation.model,
           effort: operation.modelEffort,
         });

@@ -1,5 +1,5 @@
 import { CoreError } from '../core-error.ts';
-import { GEMINI_MODELS } from './gemini-models.ts';
+import { OFFERED_GEMINI_MODELS } from './gemini-models.ts';
 import { installationCacheKey } from './installation-scope.ts';
 import { ModelCredentialUnavailableError } from './model-credential-refs.ts';
 import { isProviderKeyId, type ProviderKeyId } from './provider-key-ids.ts';
@@ -335,7 +335,7 @@ async function checkGeminiKey(apiKey: string, validating: boolean, timeoutMs?: n
 }
 
 function reviewedGeminiModels(): ProviderModel[] {
-  return Object.values(GEMINI_MODELS).map((model) => ({
+  return Object.values(OFFERED_GEMINI_MODELS).map((model) => ({
     id: model.id,
     display_name: model.name,
     context_length: model.contextWindow,

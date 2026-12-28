@@ -7,12 +7,14 @@ import { activeModelCatalogSnapshot, loadModelCatalog } from '../model-catalog/i
 import { getBuiltinModel } from '../model-catalog/pi-builtin-models.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
 import { deploymentServesManyInstallations, requireInstallationScope } from './installation-scope.ts';
+import { LEGACY_GEMINI_MODEL } from './gemini-models.ts';
 import { modelEffortChoiceError, type ModelEffortRejection } from './model-effort-capability.ts';
 import type { ModelEffort } from './model-effort.ts';
 import { modelProviderUnavailable, pricedModelRoute } from './model-policy.ts';
 import {
   activeCatalogCompatibilityError,
   chatModelProviderReady,
+  GEMINI_UNSUPPORTED_TEXT,
   PLATFORM_NOT_OFFERED_TEXT,
   resolveModelReadiness,
 } from './model-readiness.ts';
@@ -317,6 +319,7 @@ export interface WorkspaceModelChoiceRefusal {
 export async function workspaceModelChoiceRefusal(input: {
   role: ModelRole;
   modelId: string | null;
+  currentModel?: string | null | undefined;
   effort: ModelEffort | undefined;
   settings: SettingsStore;
   env: PlatformEnv | undefined;
@@ -330,6 +333,9 @@ export async function workspaceModelChoiceRefusal(input: {
   }
   if (role === 'chat' && modelId === null) {
     return { code: 'invalid_request', message: 'The Workspace default model cannot be cleared. Choose another model.' };
+  }
+  if (modelId === LEGACY_GEMINI_MODEL && modelId !== input.currentModel) {
+    return { code: 'invalid_request', message: GEMINI_UNSUPPORTED_TEXT };
   }
   if (modelId !== null) {
     let message: string | undefined;

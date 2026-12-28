@@ -436,6 +436,7 @@ import {
   resolveModelEfforts,
   type ModelEffortRejection,
 } from '../config/model-effort-capability.ts';
+import { LEGACY_GEMINI_MODEL } from '../config/gemini-models.ts';
 import { MODEL_EFFORTS, standardModelEffort, type ModelEffort } from '../config/model-effort.ts';
 import {
   resolveAgentModel,
@@ -444,6 +445,7 @@ import {
 } from '../config/model-policy.ts';
 import {
   activeCatalogCompatibilityError,
+  GEMINI_UNSUPPORTED_TEXT,
   resolveModelReadiness,
   workersAiStatus,
 } from '../config/model-readiness.ts';
@@ -7619,6 +7621,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     return subscriptionModels(id, c.env);
   };
   const adminModelCompatibility = async (c: Context, model?: string | null, current?: string) => {
+    if (model === LEGACY_GEMINI_MODEL && model !== current) return GEMINI_UNSUPPORTED_TEXT;
     const group = model && await selectedSubscription(c, model.split('/')[0]!);
     if (group && model === current) return activeCatalogCompatibilityError(model, 'subscription', settings(c), c.env);
     if (group && model) return group.suggestions.includes(model)
@@ -7723,6 +7726,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refusal = await workspaceModelChoiceRefusal({
       role: 'chat',
       modelId: parsed.output.modelId,
+      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL
+        ? (await configStore.getWorkspaceModelDefault(installation.workspaceId))?.modelId : undefined,
       effort,
       settings: settings(c),
       env: c.env as PlatformEnv | undefined,
@@ -7810,6 +7815,8 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refusal = await workspaceModelChoiceRefusal({
       role,
       modelId: parsed.output.modelId,
+      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL
+        ? (await configStore.getWorkspaceModelRole(installation.workspaceId, role))?.modelId : undefined,
       effort,
       settings: settings(c),
       env: c.env as PlatformEnv | undefined,
@@ -14335,6 +14342,7 @@ async function workspaceModelRoleProjection(input: {
       workspaceId: input.installation.workspaceId,
       role: input.role,
       modelId,
+      ...(modelId === LEGACY_GEMINI_MODEL && { modelName: chatModelName(modelId, input.platformEnv) }),
       ...await modelEffortProjection(modelId, stored?.effort, (model) => resolveModelEfforts(model, {
         settings: input.settingsStore,
         env: input.platformEnv,
@@ -14377,6 +14385,7 @@ function cutoverEnvironmentModel(platformEnv: PlatformEnv | undefined): string |
 }
 
 interface WorkspaceModelDefaultProjection extends ModelEffortProjection {
+  modelName?: string | null;
   workspaceId: string;
   modelId: string | null;
   revision: number;
@@ -14445,6 +14454,7 @@ async function workspaceModelDefaultProjection(input: {
   return {
     workspaceId: input.installation.workspaceId,
     modelId,
+    ...(modelId === LEGACY_GEMINI_MODEL && { modelName: chatModelName(modelId, input.platformEnv) }),
     ...await modelEffortProjection(modelId, workspaceDefault?.effort, (model) => resolveModelEfforts(model, {
       settings: input.settingsStore,
       env: input.platformEnv,
