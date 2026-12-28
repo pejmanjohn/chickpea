@@ -234,13 +234,15 @@ test('a platform-funded OpenAI request is pinned to the default tier on the glob
   assert.deepEqual(warnings(), []);
 });
 
-test('credits charge each new native or bundled route once at its own standard price', async (t) => {
+test('credits charge each new native or bundled route, and Fable 5, once at its own standard price with no fallback', async (t) => {
   const { recorded, charged } = proxied(t);
   t.mock.timers.setTime(Date.UTC(2026, 11, 29));
   // The fixture responses have 18 input and 4 output tokens for Claude,
   // and 13 input and 5 output tokens for GPT. Amounts are USD micros.
   for (const [providerId, model, amount] of [
     ['anthropic', 'claude-fable-5-2', 304],
+    // Pi lets it fall back to a cheaper Opus; credits must not send that.
+    ['anthropic', 'claude-fable-5', 380],
     ['anthropic', 'claude-opus-5-6', 152],
     ['anthropic', 'claude-sonnet-5-6', 76],
     ['anthropic', 'claude-haiku-5-5', 4],
