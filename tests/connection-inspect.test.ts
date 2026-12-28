@@ -636,7 +636,7 @@ test('declared auth or transport the server contradicts is corrected; a matching
 });
 
 /** One scripted server through Core's MCP guard, for answers the gauntlet target never gives. */
-function scripted(url: string, answer: (request: Request) => Response | Promise<Response>, timeouts: Record<string, number> = {}) {
+function scripted(url: string, answer: (request: Request, signal?: AbortSignal | null) => Response | Promise<Response>, timeouts: Record<string, number> = {}) {
   return inspectConnectionUrl(url, {
     timeouts,
     createGuardedFetch: (options) => createMcpGuardedFetch({
@@ -645,7 +645,7 @@ function scripted(url: string, answer: (request: Request) => Response | Promise<
       fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
         SENT.push(request.clone());
-        return answer(request);
+        return answer(request, init?.signal);
       }) as typeof fetch,
     }),
   });
@@ -662,14 +662,13 @@ test('a 401 to initialize does not say which transport the server speaks, so a d
 });
 
 test('a body that stalls is a problem in the result, never a throw', async () => {
-  const result = await scripted('https://stall.inspect.example/api', (request) => {
+  const result = await scripted('https://stall.inspect.example/api', (request, signal) => {
     if (request.method === 'POST' || request.headers.get('accept') === 'text/event-stream') return new Response('no', { status: 404 });
     return new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('{"items":'));
-        const abort = () => controller.error(request.signal.reason);
-        if (request.signal.aborted) abort();
-        else request.signal.addEventListener('abort', abort, { once: true });
+        // The caller's own signal: Node may collect a copied Request, and its signal then never fires.
+        signal!.addEventListener('abort', () => controller.error(signal!.reason), { once: true });
       },
     }), { headers: { 'content-type': 'application/json' } });
   }, { getMs: 100 });

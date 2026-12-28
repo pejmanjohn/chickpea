@@ -7,6 +7,7 @@ import { createAttachFileToConnectionTool, ATTACH_FILE_TO_CONNECTION_TOOL_NAME }
 import { createManagedConnectionTools, MANAGED_CONNECTION_RESULT_INSTRUCTION, managedResourceHandleInstruction } from '../connections/managed-tools.ts';
 import { connectionChoiceInstructions, personalAuthorizationInstruction, personalAuthorizationTool } from '../connections/slack-authorization.ts';
 import { engineSettings } from './engine-settings.ts';
+import { pinnedDeclaration } from './pinned-tools.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
 import { isWebConversationId } from '../slack/web-conversation-id.ts';
 import { messagePrincipal } from '../slack/run-principal.ts';
@@ -116,13 +117,6 @@ function declaration({ name, description, input }: { name: string; description: 
 // Only project declarations. No authority, Slack client or browser session is opened.
 async function unavailable(): Promise<never> { throw new Error('Shadow tools cannot execute'); }
 
-// The pinned Anthropic catalog drops root additionalProperties and supplies required: []
-// on inputless tools. Restore the Flue declarations, before provider conversion.
-const openSchemas = new Set([
-  'read', 'write', 'edit', 'bash', 'grep', 'glob', 'task', 'activate_skill', 'read_skill_resource',
-  'post_artifact', 'manage_scheduled_work', 'request_chickpea_handoff', 'recover_image',
-  ...catalog.segments.coding.map(tool => tool.name),
-]);
 export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
   const { plan, delivery } = input;
   const { segments } = catalog;
@@ -154,7 +148,7 @@ export function mountedDeclarations(input: RenderFacts): Submission['tools'] {
         inputSchema: { ...input_schema, properties },
       };
     }
-    return { name, description, inputSchema: openSchemas.has(name) ? input_schema : { ...input_schema, additionalProperties: false } };
+    return pinnedDeclaration({ name, description, input_schema });
   };
   const base = prefix.map(pinned);
   if (signal) {

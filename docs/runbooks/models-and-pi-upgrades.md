@@ -175,6 +175,8 @@ The check mounts Slack and workspace management tools. It exercises plain
 answers at each effort, a tool call, resume, a picture result, Stop during a
 request and an unfamiliar model ID. It leaves parallel tool calls, stored
 history, budget-thinking models and conversation compaction uncovered.
+A CLI that makes an optional call without using the proxy settings fails at DNS
+and is not reported.
 
 Claude's `droppedHeaders` lists names for review only. A refusal or unknown
 event means the new wire format needs review. Inspect the named host, path,

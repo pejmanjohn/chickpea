@@ -4,8 +4,10 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
 import slack from '../../src/agents/shared-prefix-tools.json' with { type: 'json' };
 import picture from '../../tests/fixtures/codex/image-edit.json' with { type: 'json' };
+import { pinnedDeclaration } from '../../src/agents/pinned-tools.ts';
 import { prepareExecution } from '../../src/sandbox/native/daemon.ts';
 import { SETPRIV, verifyCli } from '../../src/sandbox/native/engine-bootstrap.ts';
 import { engineEntry } from '../../src/sandbox/native/engine-registry.ts';
@@ -46,8 +48,9 @@ const tool = { name: 'lookup', description: 'Look up an order',
   inputSchema: { type: 'object', properties: { order: { type: 'string' } }, required: ['order'] } };
 // This is the shared Slack catalog pinned to the live renderer by shared-prefix.test.ts.
 // The management segment exercises both normalization and Codex's 5 KB compaction.
-const tools = [...slack.tools, ...slack.segments.management].map(({ name, description, input_schema }) => ({
-  name, description, inputSchema: input_schema, async call() { throw new Error('Unexpected tool'); },
+const { interactive, streaming, management } = slack.segments;
+const tools = [...slack.tools, ...interactive, ...streaming, ...management].map(pinned => ({
+  ...pinnedDeclaration(pinned), async call() { throw new Error('Unexpected tool'); },
 }));
 const image = { mediaType: 'image/png', bytes: picture.body.images[0].image_url.split(',')[1] };
 const droppedHeaders = new Set();
@@ -101,8 +104,14 @@ async function turn(engine, model, effort, mode, failures, restore) {
     const body = await request.json();
     if (claude) {
       for (const name of headers.keys()) if (!request.headers.has(name)) droppedHeaders.add(safe(name));
-      const mounted = new Set(body.tools.map(t => t.name));
-      if (!reads.every(t => mounted.has('mcp__chickpea__' + t.name))) fail('field tools');
+      const mounted = new Map(body.tools.map(t => [t.name, t]));
+      if (mounted.size !== reads.length) fail('field tools count');
+      for (const { name, description, inputSchema } of reads) {
+        const sent = mounted.get('mcp__chickpea__' + name);
+        // Claude Code writes an ellipsis character as three dots, and changes nothing else.
+        const expected = JSON.parse(JSON.stringify([description, inputSchema]).replaceAll('…', '...'));
+        if (!isDeepStrictEqual([sent?.description, sent?.input_schema], expected)) fail('field tools ' + safe(name));
+      }
     }
     const useTool = toolTurn && !requests;
     if (++requests !== seq) fail('permit');
