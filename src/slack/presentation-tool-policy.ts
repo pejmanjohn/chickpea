@@ -3,6 +3,7 @@ import { answerReleaseSetting } from './answer-release-setting.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type {
+  DeliveredMessage,
   FlueEventContext,
   FlueExecutionInterceptor,
   FlueObservation,
@@ -59,6 +60,7 @@ interface PresentationToolPolicyState {
   fileDeliveryPending?: () => boolean;
   fileDeliveryAttempted?: () => boolean;
   fileDeliveryRepairing?: () => boolean;
+  fileCheckSource?: DeliveredMessage;
   /** Display components this reply's transcript shows as accepted, in call order. */
   displayComponents?: RecordedDisplayComponent[];
   /** Its interactive surfaces and tables, likewise. */
@@ -148,6 +150,27 @@ export function bindFileDeliveryCheck(pending: () => boolean, attempted?: () => 
   }
 }
 
+/**
+ * Keep the input the finish hook was answering for this submission's declarations.
+ * Never promote a check's own attributes to a requester. A resumed attempt with
+ * no original delivery still has the durable export guard and file destination.
+ */
+export function beginFileCheck(source: DeliveredMessage): void {
+  const active = submissionPolicy.getStore();
+  if (active) active.fileCheckSource = source;
+}
+
+export function deliveryForToolDeclarations(delivery: DeliveredMessage): DeliveredMessage {
+  if (delivery.kind !== 'signal' || delivery.type !== 'slack.file_delivery_check') return delivery;
+  return submissionPolicy.getStore()?.fileCheckSource ?? delivery;
+}
+
+/** Flue emits tool_start before intercepting execution. Apply the same gate to observers. */
+export function fileCheckDeniesTool(name: string): boolean {
+  const active = submissionPolicy.getStore();
+  return !FILE_REPAIR_TOOLS.has(name) && (!!active?.fileCheckSource || active?.fileDeliveryRepairing?.() === true);
+}
+
 /** Bound on every render of a run whose components name their post. */
 export function bindPostedComponents(): void {
   const active = submissionPolicy.getStore();
@@ -230,8 +253,8 @@ export const presentationToolPolicyInterceptor: FlueExecutionInterceptor = async
 
   if (operation.type !== 'tool' || active === undefined) return next();
 
-  if (active.fileDeliveryRepairing?.() && !FILE_REPAIR_TOOLS.has(operation.toolName)) {
-    throw new Error('File delivery repair can only read and export existing files. Call complete_file_delivery; do not recreate files or repeat earlier actions.');
+  if (fileCheckDeniesTool(operation.toolName)) {
+    throw new Error('File delivery repair can only read and export existing files.');
   }
 
   if (operation.toolName === SLACK_STREAM_ANSWER_TOOL_NAME) {

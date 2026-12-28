@@ -524,23 +524,21 @@ test('the registry interceptor scopes managed agent submissions only', async () 
 });
 
 test('workspace tools are absent on bash plans and on the Node target', () => {
-  assert.equal(runtimePlanWorkspaceToolsMounted({ sandbox: { mode: 'bash' } } as never, false), false);
+  assert.equal(runtimePlanWorkspaceToolsMounted({ sandbox: { mode: 'bash' } } as never), false);
   // This suite runs on Node, where no plan mounts them even with a workspace.
   assert.equal(runtimePlanWorkspaceToolsMounted(
     { sandbox: { mode: 'bash' }, codingWorkspace: { available: true } } as never,
-    false,
   ), false);
   assert.deepEqual([...WORKSPACE_TOOL_NAMES].every((name) => name.startsWith('workspace_')), true);
 });
 
-test('on Cloudflare the tools mount for a virtual-sandbox plan with a coding workspace, never in a repair', () => {
+test('on Cloudflare the tools mount for a virtual-sandbox plan with a coding workspace', () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Cloudflare-Workers' } });
   try {
     const current = { sandbox: { mode: 'bash' }, codingWorkspace: { available: true } } as never;
-    assert.equal(runtimePlanWorkspaceToolsMounted(current, false), true);
-    assert.equal(runtimePlanWorkspaceToolsMounted(current, true), false);
-    assert.equal(runtimePlanWorkspaceToolsMounted({ sandbox: { mode: 'bash' } } as never, false), false);
+    assert.equal(runtimePlanWorkspaceToolsMounted(current), true);
+    assert.equal(runtimePlanWorkspaceToolsMounted({ sandbox: { mode: 'bash' } } as never), false);
   } finally {
     if (previous) Object.defineProperty(globalThis, 'navigator', previous);
     else delete (globalThis as { navigator?: unknown }).navigator;

@@ -5,7 +5,7 @@ import {
   type Sandbox, type SandboxFactory, type StateSetter,
 } from '@flue/runtime';
 import * as v from 'valibot';
-import { bindFileDeliveryCheck } from './presentation-tool-policy.ts';
+import { beginFileCheck, bindFileDeliveryCheck } from './presentation-tool-policy.ts';
 import { validateArtifactPresentation } from './artifact-staging.ts';
 
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
@@ -91,9 +91,6 @@ export function createFileDeliveryCompletion(update: StateSetter<FileDeliverySta
         return tools.map((tool) => !SANDBOX_WRITE_TOOLS.has(tool.name) ? tool : {
           ...tool,
           async execute(...args: Parameters<typeof tool.execute>) {
-            if (state().repairRequested) {
-              throw new Error('File delivery repair can only read and export existing files. Call complete_file_delivery; do not recreate files or repeat earlier actions.');
-            }
             // Mark before execution: a failing shell can still have written files.
             const data: unknown = args[1];
             const path = tool.name !== 'bash' && typeof data === 'object' && data !== null &&
@@ -290,8 +287,9 @@ export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds
   const [renderState, update] = usePersistentState<FileDeliveryState>(FILE_DELIVERY_DATA_NAME, initialState());
   const write = useDataWriter(FILE_DELIVERY_DATA_NAME, { schema: FileDeliveryResultSchema });
   const delivery = useDelivery();
+  const check = delivery.kind === 'signal' && delivery.type === FILE_DELIVERY_SIGNAL_TYPE;
   const completion = createFileDeliveryCompletion(update, discard, renderState.repairRequested);
-  bindFileDeliveryCheck(completion.unresolved, () => completion.state().stagingAttempted, () => completion.state().repairRequested);
+  bindFileDeliveryCheck(completion.unresolved, () => completion.state().stagingAttempted, () => check || completion.state().repairRequested);
   useResponseStart(() => { update(initialState()); });
   // The next response renders before its start hook clears this state.
   useResponseFinish(() => ({ fileRepairRequested: renderState.repairRequested }));
@@ -302,6 +300,7 @@ export function useFileDeliveryCompletion(plan: RuntimePlanV2, discard: (fileIds
     const envelope = currentRequestEnvelopeText(delivery.body);
     if (unresolved && !state.repairRequested && envelope && delivery.kind === 'signal') {
       update((previous) => ({ ...previous, repairRequested: true }));
+      beginFileCheck(delivery);
       append(fileCheckSignal(plan, delivery, envelope));
       return;
     }

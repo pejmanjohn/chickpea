@@ -1,3 +1,4 @@
+import { deliveryForToolDeclarations } from '../slack/presentation-tool-policy.ts';
 import { errorKind } from '../observability/error-facts.ts';
 import {
   type DeliveredMessage,
@@ -732,7 +733,7 @@ export function useWorkspaceManagementSlackTools(
   /** Called when a tool that can ask for a key with the Add key card runs. */
   noteKeySetupTool?: () => void,
 ): DeferredSlackManagementTools | undefined {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
+  const signal = useSlackToolSignal(plan);
   if (!signal) return undefined;
   const changeToolsMounted = useWorkspaceChangeToolsMounted(instanceId, signal.workspaceChangeTools === true);
   const turnGuard = useSlackManagementTurnGuard(signal.turnJobId);
@@ -1086,6 +1087,11 @@ export function createSlackChickpeaHandoff(
       instruction: 'Mention @Chickpea in this thread and ask it to continue the same request. Chickpea will re-check your permissions before inspecting or changing anything.',
     },
   };
+}
+
+/* Only for mounting tools. A file check has no management authority of its own. */
+export function useSlackToolSignal(plan: RuntimePlanV2): SlackManagementSignal | undefined {
+  return parseSlackManagementSignal(deliveryForToolDeclarations(useDelivery()), plan);
 }
 
 export function parseSlackManagementSignal(

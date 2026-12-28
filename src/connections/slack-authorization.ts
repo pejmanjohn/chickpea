@@ -1,4 +1,4 @@
-import { useDelivery, useInstruction, useTool } from '@flue/runtime';
+import { useInstruction, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
@@ -18,7 +18,7 @@ import {
 import type { ConfigStore } from '../config/store.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { ConnectionAccount } from '../config/types.ts';
-import { parseSlackManagementSignal, type PlatformEnvResolver } from '../management/slack-tools.ts';
+import { useSlackToolSignal, type PlatformEnvResolver } from '../management/slack-tools.ts';
 import { resolveSlackPublicUrl } from '../slack/credentials.ts';
 import { slackActionLink, type SlackActionLink } from '../slack/message-format.ts';
 import {
@@ -277,7 +277,7 @@ export function usePersonalConnectionAuthorizationSlackTool(
   plan: RuntimePlanV2,
   resolvePlatformEnv: PlatformEnvResolver,
 ): void {
-  const signal = parseSlackManagementSignal(useDelivery(), plan);
+  const signal = useSlackToolSignal(plan);
   if (!signal || !plan.actorMembershipId) return;
   if (plan.connectionChoices?.length) {
     useInstruction(connectionChoiceInstructions(plan.connectionChoices, plan.teamReconnects));

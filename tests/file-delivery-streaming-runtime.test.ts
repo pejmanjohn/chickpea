@@ -3,7 +3,7 @@ import { test } from 'node:test';
 
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
-  bash, init, instrument, useAgentFinish, useModel, useSandbox, useTool,
+  bash, init, instrument, useAgentFinish, useDataWriter, useDelivery, useModel, usePersistentState, useSandbox, useTool,
   type ConversationStreamChunk, type FlueEventContext, type FlueObservation,
 } from '@flue/runtime';
 import { start } from '@flue/runtime/node';
@@ -21,7 +21,7 @@ import {
   parseSlackArtifactReceipts, SLACK_ARTIFACT_RECEIPTS_DATA_NAME, useSlackArtifactReceipts,
 } from '../src/slack/artifact-receipts.ts';
 import {
-  COMPLETE_FILE_DELIVERY_TOOL, useFileDeliveryCompletion, type FileDeliveryState,
+  COMPLETE_FILE_DELIVERY_TOOL, FILE_DELIVERY_DATA_NAME, FileDeliveryResultSchema, fileCheckSignal, useFileDeliveryCompletion, type FileDeliveryState,
 } from '../src/slack/file-delivery-completion.ts';
 import { createSlackStreamAnswerTool, SLACK_STREAM_ANSWER_TOOL_NAME } from '../src/slack/presentation-intent.ts';
 import {
@@ -53,10 +53,25 @@ test('file reconciliation preserves the distinction between scratch work and an 
   let connectedMutationRuns = 0;
   let finalState: FileDeliveryState | undefined;
   let repairRequest: { event: FlueObservation; context: FlueEventContext } | undefined;
+  let legacy = false;
   function Probe() {
     useModel(AGENT.model!);
     bindCurrentRequestConversation(CONVERSATION);
     const { accumulator, writeReceipts } = useSlackArtifactReceipts();
+    const delivery = useDelivery();
+    if (legacy && delivery.kind === 'signal' && delivery.type === 'slack.message') {
+      // The previous finish hook committed this state and signal together.
+      // No in-process declaration source survives a restart on new code.
+      useDataWriter(FILE_DELIVERY_DATA_NAME, { schema: FileDeliveryResultSchema });
+      const [, update] = usePersistentState<FileDeliveryState>(FILE_DELIVERY_DATA_NAME);
+      useSandbox(bash(() => new Bash({ fs: new InMemoryFs() })));
+      useAgentFinish(({ append }) => {
+        update({ pending: [], shellPending: true, generation: 2, outcomes: [],
+          repairRequested: true, stagingAttempted: false });
+        append(fileCheckSignal(PLAN, delivery, serializeCurrentRequestEnvelope('', false, ACTOR, MESSAGE_TS)));
+      });
+      return;
+    }
     const completion = useFileDeliveryCompletion(PLAN, (ids) => {
       writeReceipts({ schemaVersion: 1, receipts: accumulator.remove(ids) });
     });
@@ -187,6 +202,19 @@ test('file reconciliation preserves the distinction between scratch work and an 
         }, context, async () => { throw new Error('A restored upload must never reach the stream tool.'); }),
         { name: 'SlackPresentationToolUnavailableError' });
       }));
+    });
+
+    await t.test('a check committed by the previous hook finishes under the new export policy', async () => {
+      legacy = true;
+      const { reply, events } = await run([
+        call('bash', { command: 'printf finished' }), fauxAssistantMessage('Draft.'),
+        call('glob', { pattern: '*' }), call('connected_mutation'),
+        call(COMPLETE_FILE_DELIVERY_TOOL, { files: [] }), fauxAssistantMessage('The command printed finished.'),
+      ]);
+      assert.equal(connectedMutationRuns, 0);
+      assert.ok(events.some(event => event.type === 'tool-output-error' && /File delivery repair/.test(event.errorText)));
+      assert.deepEqual(reply.data[FILE_DELIVERY_DATA_NAME], [{ unresolved: false, files: [] }]);
+      assert.ok(reply.text.endsWith('The command printed finished.'));
     });
   } finally {
     await runtime.stop();

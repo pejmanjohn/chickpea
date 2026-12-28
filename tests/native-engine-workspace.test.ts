@@ -164,7 +164,7 @@ for (const engine of ['claude-code', 'codex'] as const) {
           const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
           Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Cloudflare-Workers' } });
           try {
-            if (runtimePlanWorkspaceToolsMounted(plan, completion.repairing)) {
+            if (runtimePlanWorkspaceToolsMounted(plan)) {
               for (const tool of createRuntimePlanCodingTools({
                 plan, coordinatorId: instanceId, roster, resolve, taskRunning: () => false,
                 onWorkerStarted: () => unexpected('worker'), onWorkerUsage: () => unexpected('worker usage'),

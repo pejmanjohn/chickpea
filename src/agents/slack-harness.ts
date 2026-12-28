@@ -190,10 +190,9 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
 // Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
 function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?: string) {
   const { tools: selection, reserved = /^(mcp__|cp_|message_user$)/ } = submission;
-  // Flue can append the check before rerendering. Keep the repair catalog
-  // stable when the next render withdraws the workspace tools.
+  // Keep the replacement launch restricted even though Flue retains the full catalog.
   const repairing = fileCheck && (submission.freshFileCheck || submission.exportOnlyRepair);
-  // A schedule loses its Slack principal (and present_table) on the repair signal.
+  // Preserve the narrower scheduled replacement contract.
   const mounted = getCurrentTools(messages).filter(tool => !repairing || (FILE_REPAIR_TOOLS.has(tool.name) &&
     (submission.exportOnlyRepair !== 'schedule' || tool.name !== SLACK_PRESENT_TABLE_TOOL_NAME)));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({

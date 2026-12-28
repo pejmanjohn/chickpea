@@ -1,3 +1,4 @@
+import { fileCheckRequests } from './helpers/file-check-requests.ts';
 import { clearFunding } from './helpers/funded-schedule.ts';
 import { savedSubscription } from './fixtures/engine-binding.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2173,7 +2174,10 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
         }
 
         await t.test('unchecked shell work resumes the call, output and draft before the file check and posts only the new answer', async () => {
-          const turn = await say({ user: OWNER, text: 'Run printf finished and tell me the output.', mode: 'file-check' });
+          const requests = fileCheckRequests();
+          const dispose = instrument({ interceptor: passThrough, observe: requests.observe, dispose() {} });
+          const turn = await say({ user: OWNER, text: 'Run printf finished and tell me the output.', mode: 'file-check' }).finally(dispose);
+          requests.assertStable();
           assert.deepEqual(turn.launches.map((launch) => launch.grantLaunches), [1, 2]);
           const [first, second] = turn.launches.map((launch) => launch.report());
           const output = first!.calls[0]!.result.content[0]!.text;
@@ -2576,15 +2580,15 @@ async function runSlackGroup(t: TestContext, name: keyof typeof slackGroups) {
           }
         });
 
-        await t.test('a file check leaves the next first render in export-only repair', async () => {
+        await t.test('a file check leaves the next turn with its ordinary instructions', async () => {
           const first = await say({ user: OWNER, text: 'Run printf finished.', mode: 'file-check' });
           assert.equal(first.launches.length, 2);
           assert.equal(lane.db.get(`SELECT json_type(flue_settlement_json, '$.fileRepairRequested') AS repair
             FROM turn_jobs WHERE agent_instance_id = ?`, String(first.instance))?.repair, 'true');
           const next = await say({ user: OWNER, text: 'And Friday?', thread: first.root, mode: 'plain-text' });
           assert.equal(next.instance, first.instance);
-          assert.match(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
-          assert.equal(next.shadows[0]?.mismatch, 'instructions');
+          assert.doesNotMatch(next.launches[0]!.report().systemPrompt, /export-only file delivery repair/);
+          assert.notEqual(next.shadows[0]?.mismatch, 'instructions');
           assert.equal(next.shadows[0]?.reason, 'thread_history');
         });
 
