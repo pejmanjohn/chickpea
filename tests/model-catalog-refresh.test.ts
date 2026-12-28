@@ -66,6 +66,9 @@ test('the external schema is exact, bounded, provider-aware, and shrink-only', (
 
   for (const candidate of [
     { ...document(), unexpected: true },
+    // Locally compiled profiles must not slip into the published v1 document.
+    { ...document(), entries: [{ canonical: 'anthropic/claude-opus-5-6', lanes: { apiKey: 'anthropic-messages-opus-tier@2' } }] },
+    { ...document(), entries: [{ canonical: 'openai/gpt-6.3-astra', lanes: { apiKey: 'openai-platform-responses-astra-tier@2' } }] },
     { ...document(), entries: [{ ...(document().entries as Record<string, unknown>[])[0], baseUrl: 'https://evil.example' }] },
     { ...document(), entries: [{ ...(document().entries as Record<string, unknown>[])[0], lanes: { ...((document().entries as Record<string, unknown>[])[0]?.lanes as Record<string, unknown>), unexpected: 'openai-platform-responses-terra-tier@1' } }] },
     { ...document(), entries: [{ ...(document().entries as Record<string, unknown>[])[0], canonical: 'google/gemini-hosted' }] },

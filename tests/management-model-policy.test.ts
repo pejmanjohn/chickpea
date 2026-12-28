@@ -357,6 +357,28 @@ test('on Chickpea\'s models a provider with no key of the Workspace\'s own is av
   });
 });
 
+test('API-key models can be inspected and selected with max effort over MCP', async (t) => {
+  await withEnv(NO_DEPLOYMENT_KEYS, async () => {
+    const { f, settings, service } = await workspace(t);
+    await storeKey(settings, 'anthropic');
+    await storeKey(settings, 'openai');
+    const owner = ownerMcpContext(f);
+    const { modelCatalog } = await inspect(service, owner);
+    let revision = 0;
+    for (const model of [
+      'anthropic/claude-fable-5-2', 'anthropic/claude-opus-5-6', 'anthropic/claude-sonnet-5-6',
+      'anthropic/claude-haiku-5-5', 'openai/gpt-6.3-astra', 'openai/gpt-6.2-sol', 'openai/gpt-6.2-astra',
+    ]) {
+      assert.deepEqual(modelCatalog.chat.find(({ id }) => id === model)?.efforts,
+        ['low', 'medium', 'high', 'xhigh', 'max'], model);
+      const change = await apply(service, owner, [{
+        itemId: 'coding', kind: 'set_workspace_model', role: 'coding', model, modelEffort: 'max', expectedRevision: revision++,
+      }]);
+      assert.equal(change.outcomes[0]?.disposition, 'applied', JSON.stringify(change));
+    }
+  });
+});
+
 test('an Owner sets the Workspace models over MCP with Admin\'s checks, and undoes a change', async (t) => {
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
     const { f, settings, service, workspaceId } = await workspace(t);

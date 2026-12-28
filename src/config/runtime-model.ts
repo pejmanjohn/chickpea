@@ -22,12 +22,12 @@ import {
 } from '../model-compat/provider.ts';
 import { resolveApiKeyModelSpecifier } from '../model-compat/routing.ts';
 import {
-  activeModelCatalogSnapshot,
   loadStandardModelCatalog,
   materializeCatalogModel,
   resolveActiveCatalogRoute,
   type ModelCatalogLoadResult,
 } from '../model-catalog/index.ts';
+import { isHostedModelProfileId } from '../model-catalog/profiles.ts';
 import { revisionedAlias } from '../model-catalog/provider-alias.ts';
 import type {
   CompiledModelProfileId,
@@ -108,14 +108,12 @@ export function safeRuntimeModelRouteEvidence(
     providerPrefix(canonicalModel) === 'anthropic' ? 'anthropic_api_key' : undefined
   );
   const route = lane ? resolveActiveCatalogRoute(canonicalModel, lane, env) : undefined;
-  const snapshot = activeModelCatalogSnapshot(env);
-  const entry = lane
-    ? snapshot.entries.find((candidate) => candidate.id === canonicalModel)
-    : undefined;
+  const entry = route?.snapshot.entries.find((candidate) => candidate.id === canonicalModel);
   const compiledProfile = lane && entry ? entry.lanes[lane] : undefined;
   return {
     ...(providerAuthRoute ? { providerAuthRoute } : {}),
-    ...(route && compiledProfile
+    // The next Core release may record app-only profiles once older run validators have drained.
+    ...(route && isHostedModelProfileId(compiledProfile)
       ? {
           catalogSource: route.snapshot.source,
           catalogRevision: String(route.snapshot.revision),
@@ -153,7 +151,7 @@ export function freezeRuntimeModelRoute(
   if (!route || route.source !== 'catalog' || route.snapshot.source !== 'hosted') return undefined;
   const entry = route.snapshot.entries.find((candidate) => candidate.id === canonicalModel);
   const profile = entry?.lanes[lane];
-  if (!entry || !profile) throw new Error('Hosted runtime model route is incomplete.');
+  if (!entry || !isHostedModelProfileId(profile)) throw new Error('Hosted runtime model route is incomplete.');
   return {
     source: 'hosted_catalog',
     revision: route.snapshot.revision,

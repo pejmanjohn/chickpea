@@ -1377,11 +1377,9 @@ async function main() {
       'model catalog mode PUT pins workerd to the bundled catalog',
       `HTTP ${catalogMode.status} ${JSON.stringify(catalogMode.body?.catalog ?? {})}`,
     );
-    const { BUNDLED_MODEL_CATALOG } = await loadTsModule('src/model-catalog/bundled.ts');
-    const expectedProviderModels = (provider, lane, fakeModelIds) => {
-      const catalogIds = BUNDLED_MODEL_CATALOG
-        .filter((entry) => entry.lanes[lane])
-        .map((entry) => entry.id.slice(`${provider}/`.length));
+    const { listActiveCatalogModels } = await loadTsModule('src/model-catalog/catalog.ts');
+    const expectedProviderModels = (lane, fakeModelIds) => {
+      const catalogIds = listActiveCatalogModels(lane).map(({ id }) => id);
       return {
         catalogCount: catalogIds.length,
         overlap: fakeModelIds.filter((id) => catalogIds.includes(id)).length,
@@ -1391,12 +1389,10 @@ async function main() {
     // Mirrors the fake /v1/models bodies in tests/parity/fake-slack.ts after
     // provider-models.ts drops OpenAI's non-chat models.
     const expectedAnthropic = expectedProviderModels(
-      'anthropic',
       'anthropic_api_key',
       ['claude-sonnet-4-6', 'claude-haiku-4-5'],
     );
     const expectedOpenAi = expectedProviderModels(
-      'openai',
       'openai_api_key',
       ['gpt-4.1', 'gpt-4.1-mini'],
     );

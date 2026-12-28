@@ -5,6 +5,15 @@ export type ModelAuthLane =
   | 'openai_api_key'
   | 'openai_subscription';
 
+/** App-only profiles never cross the hosted catalog or frozen route boundary. */
+export type ModelProfileId =
+  | CompiledModelProfileId
+  | 'anthropic-messages-opus-tier@2'
+  | 'anthropic-messages-sonnet-tier@2'
+  | 'openai-platform-responses-astra-tier@2'
+  | 'openai-platform-responses-sol-tier@2';
+
+/** Profiles compiled by installations consuming hosted v1. */
 export type CompiledModelProfileId =
   | 'anthropic-messages-opus-tier@1'
   | 'anthropic-messages-sonnet-tier@1'
@@ -23,7 +32,7 @@ export interface ModelCatalogEntry {
   /** Canonical profile/UI id, always `<provider>/<model-id>`. */
   id: `${CatalogProviderId}/${string}`;
   displayName?: string;
-  lanes: Partial<Record<ModelAuthLane, CompiledModelProfileId>>;
+  lanes: Partial<Record<ModelAuthLane, ModelProfileId>>;
   /** Optional shrink-only override of the compiled profile ceiling. */
   contextWindow?: number;
   /** Optional shrink-only override of the compiled profile ceiling. */

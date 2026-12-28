@@ -156,7 +156,8 @@ test('a hosted Anthropic alias with a session id opens no message thread', async
   resetModelAccessForTests();
   t.after(resetModelAccessForTests);
   configureModelAccessResolver({ resolve: async () => ({ apiKey: 'sk-compat-thread-test' }) });
-  const entry = BUNDLED_MODEL_CATALOG.find((candidate) => candidate.lanes.anthropic_api_key);
+  // Use a profile published in hosted v1, without per-message effort markers.
+  const entry = BUNDLED_MODEL_CATALOG.find((candidate) => candidate.id === 'anthropic/claude-opus-5-5');
   assert.ok(entry, 'the bundled catalog has an Anthropic entry');
   const hosted = { ...materializeCatalogModel(entry, 'anthropic_api_key'), id: 'claude-hosted-only', name: 'Hosted only' };
   assert.equal(hosted.baseUrl, 'https://api.anthropic.com', 'the endpoint where pi-ai turns threads on by default');

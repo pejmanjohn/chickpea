@@ -30,6 +30,8 @@ An installation rejects the whole hosted document, not only one entry, when
 any entry names a profile that the installation does not compile
 (`src/model-catalog/schema.ts`). The installation keeps its last accepted
 catalog and rejects every later revision that still carries that entry.
+Withdrawing the API-key models in `BUNDLED_API_KEY_ADDITIONS` requires an app
+update because their bundled routes take precedence over the hosted catalog.
 
 ### Publish a model for Claude Code or Codex
 

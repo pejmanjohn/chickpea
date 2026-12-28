@@ -71,6 +71,7 @@ import type { PlatformEnv } from '../src/config/state-backend.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { agentRoutineDeletion } from '../src/routines/store.ts';
 import type { ResolvedAssignment } from '../src/config/types.ts';
+import { API_KEY_PICKER_FIRST } from '../src/model-catalog/api-key-choices.ts';
 import { ANTHROPIC_COMPAT_PROVIDER_ID, revisionedAlias } from '../src/model-catalog/provider-alias.ts';
 import {
   AgentPromptFailure,
@@ -1260,8 +1261,15 @@ test('on a credits installation Admin lists the models Chickpea\'s models serve 
       ['google', undefined],
     ], 'Gemini had no price yet on this day');
 
+    t.mock.timers.setTime(EVERY_PRICE_IN_EFFECT);
+    const current = (await read<{ providers: Listed[] }>('/admin/api/models')).providers;
+    const claude = current.find(({ id }) => id === 'anthropic')!.suggestions;
+    for (const [id, expected] of Object.entries(API_KEY_PICKER_FIRST)) {
+      const suggestions = current.find(provider => provider.id === id)!.suggestions;
+      assert.deepEqual(suggestions.slice(0, expected.length), expected);
+    }
     t.mock.timers.setTime(AFTER_EVERY_REVIEW_DUE);
-    assert.deepEqual((await anthropic()).suggestions, served.suggestions, 'a price past its review date stays on the list');
+    assert.deepEqual((await anthropic()).suggestions, claude, 'a price past its review date stays on the list');
     t.mock.timers.setTime(NOW);
 
     fakePort({ funding: async () => 'customer' });

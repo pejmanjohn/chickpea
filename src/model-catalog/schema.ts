@@ -1,6 +1,6 @@
 import { NamedError } from '../core-error.ts';
 import { materializeCatalogModel } from './bundled.ts';
-import { isCompiledModelProfileId } from './profiles.ts';
+import { isHostedModelProfileId } from './profiles.ts';
 import type {
   CompiledModelProfileId,
   ModelAuthLane,
@@ -128,7 +128,7 @@ function parseEntry(value: unknown, index: number): ExternalModelCatalogEntryV1 
     throw new ModelCatalogValidationError(`entry ${index} subscription lane requires openai.`);
   }
   for (const [lane, profile] of Object.entries(lanesValue)) {
-    if (!isCompiledModelProfileId(profile)) {
+    if (!isHostedModelProfileId(profile)) {
       throw new ModelCatalogValidationError(`entry ${index} ${lane} profile is not compiled.`);
     }
   }

@@ -1,6 +1,7 @@
 import type { Model } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from './pi-builtin-models.ts';
 
+import { BUNDLED_API_KEY_ADDITIONS } from './api-key-choices.ts';
 import { compiledModelProfile } from './profiles.ts';
 import type {
   CatalogProviderId,
@@ -9,6 +10,7 @@ import type {
 } from './types.ts';
 
 export const BUNDLED_MODEL_CATALOG: readonly ModelCatalogEntry[] = [
+  ...BUNDLED_API_KEY_ADDITIONS,
   // The Astra profile omits the reasoning effort when no level is set; GPT-6.1
   // Sol rejects `none`. Usage pricing does not read profile costs.
   openAiEntry('gpt-6.1-sol', 'GPT-6.1 Sol', 'openai-platform-responses-astra-tier@1'),
