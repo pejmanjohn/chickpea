@@ -28,6 +28,7 @@ import {
   resolveActiveCatalogRoute,
   type ModelCatalogLoadResult,
 } from '../model-catalog/index.ts';
+import { isHostedModelProfileId } from '../model-catalog/profiles.ts';
 import { revisionedAlias } from '../model-catalog/provider-alias.ts';
 import type {
   CompiledModelProfileId,
@@ -153,7 +154,7 @@ export function freezeRuntimeModelRoute(
   if (!route || route.source !== 'catalog' || route.snapshot.source !== 'hosted') return undefined;
   const entry = route.snapshot.entries.find((candidate) => candidate.id === canonicalModel);
   const profile = entry?.lanes[lane];
-  if (!entry || !profile) throw new Error('Hosted runtime model route is incomplete.');
+  if (!entry || !isHostedModelProfileId(profile)) throw new Error('Hosted runtime model route is incomplete.');
   return {
     source: 'hosted_catalog',
     revision: route.snapshot.revision,

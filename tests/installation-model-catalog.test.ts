@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 
 import { InstallationContextError, scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { ModelResolutionError } from '../src/config/errors.ts';
-import { chatModelName } from '../src/config/model-choices.ts';
+import { activeCatalogModels, chatModelName } from '../src/config/model-choices.ts';
 import { resolveAgentModelPolicy } from '../src/config/model-policy.ts';
 import {
   freezeRuntimeModelRoute,
@@ -119,6 +119,43 @@ test('a model takes its name from its installation\'s catalog before Pi', async 
     assert.equal(chatModelName('anthropic/claude-opus-5-5', bundled), 'Claude Opus 5.5');
     assert.equal(chatModelName('openai/constructor', bundled), null, 'a typed id never reads Object.prototype');
   });
+});
+
+test('a stored catalog keeps app-only API-key choices and overrides a matching row in full', async (t) => {
+  const { env, settings } = installations(t);
+  const scoped = env('inst_api_key_additions');
+  const store = settings();
+  const document = JSON.parse(new TextDecoder().decode(catalogBytes(61)));
+  document.entries.push({
+    canonical: 'openai/gpt-6.2-astra', displayName: 'Hosted Astra',
+    lanes: { apiKey: 'openai-platform-responses-astra-tier@1' }, contextWindow: 200_000,
+  });
+  await acceptModelCatalogCandidate(store, {
+    bytes: new TextEncoder().encode(JSON.stringify(document)), checkedAt: 1, nextRefreshAt: 2,
+  });
+  assert.equal((await loadModelCatalog(store, scoped)).status, 'activated');
+  for (const [lane, models] of [
+    ['anthropic_api_key', ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']],
+    ['openai_api_key', ['gpt-6.3-astra', 'gpt-6.2-sol']],
+  ] as const) {
+    const choices = activeCatalogModels(lane, scoped);
+    assert.deepEqual(choices.slice(0, models.length).map(({ id }) => id), models);
+    assert.deepEqual(listActiveCatalogModels(lane, scoped).slice(0, models.length).map(({ id }) => id), models);
+    for (const { canonical } of choices.slice(0, models.length)) {
+      const route = resolveActiveCatalogRoute(canonical, lane, scoped);
+      assert.equal(route?.snapshot.source, 'bundled', canonical);
+      assert.deepEqual(route.model.input, ['text', 'image']);
+      assert.equal(route.model.maxTokens, 128_000);
+      assert.equal(route.model.contextWindow, lane === 'openai_api_key' ? 272_000 : 1_000_000);
+      assert.equal(freezeRuntimeModelRoute(canonical, undefined, scoped), undefined);
+      assert.equal(resolveActiveCatalogRoute(canonical, 'openai_subscription', scoped), undefined);
+    }
+  }
+  const overlap = 'openai/gpt-6.2-astra';
+  assert.equal(chatModelName(overlap, scoped), 'Hosted Astra');
+  assert.equal(resolveActiveCatalogRoute(overlap, 'openai_api_key', scoped)?.model.contextWindow, 200_000);
+  assert.equal(freezeRuntimeModelRoute(overlap, 'openai_api_key', scoped)?.source, 'hosted_catalog');
+  assert.equal(activeCatalogModels('openai_api_key', scoped).filter(({ canonical }) => canonical === overlap).length, 1);
 });
 
 test('a newer revision for one installation never moves another installation\'s catalog', async (t) => {

@@ -9,6 +9,7 @@ import {
   resetCapturedModelCompatibilityProvidersForTests,
 } from '../model-compat/provider.ts';
 import {
+  BUNDLED_API_KEY_ADDITIONS,
   BUNDLED_MODEL_CATALOG,
   isPiNativeModel,
   materializeCatalogModel,
@@ -47,6 +48,7 @@ export type ModelCatalogActivationResult =
 
 interface InternalSnapshot extends ActiveModelCatalogSnapshot {
   models: ReadonlyMap<string, ReadonlyMap<ModelAuthLane, Model<string>>>;
+  bundledIds?: ReadonlySet<string>;
   aliases: Partial<Record<'anthropic' | 'openai', string>>;
 }
 
@@ -97,22 +99,23 @@ export function activateModelCatalog(
     return { status: 'restart_required', snapshot: publicSnapshot(activeSnapshot) };
   }
 
-  // A hosted document is a complete compatibility snapshot, not an additive
-  // patch. Omission must be able to withdraw a bad bundled model or lane in a
-  // higher revision; the bundled snapshot remains the outage/cold-start
-  // fallback when no validated hosted document is active.
-  const entries = candidate.document.entries.map(externalEntryToInternal);
+  // Keep API-key entries that cannot ship in hosted v1. A hosted entry
+  // still replaces the entire row, and omission withdraws published lanes.
+  const hosted = candidate.document.entries.map(externalEntryToInternal);
+  const hostedIds = new Set(hosted.map(({ id }) => id));
+  const additions = BUNDLED_API_KEY_ADDITIONS.filter(({ id }) => !hostedIds.has(id));
+  const bundledIds = new Set<string>(additions.map(({ id }) => id));
   const snapshot = buildSnapshot(
     'hosted',
     candidate.document.revision,
     candidate.sha256,
-    entries,
+    [...additions, ...hosted],
   );
   const aliases: InternalSnapshot['aliases'] = {};
   for (const provider of ['openai', 'anthropic'] as const) {
     const lane = provider === 'openai' ? 'openai_api_key' : 'anthropic_api_key';
     const models = [...snapshot.models.entries()].flatMap(([canonical, lanes]) => {
-      if (!canonical.startsWith(`${provider}/`) || isPiNativeModel(canonical)) return [];
+      if (bundledIds.has(canonical) || !canonical.startsWith(`${provider}/`) || isPiNativeModel(canonical)) return [];
       const model = lanes.get(lane);
       return model ? [model] : [];
     });
@@ -124,7 +127,7 @@ export function activateModelCatalog(
     });
     if (registered) aliases[provider] = registered.providerId;
   }
-  const activated: InternalSnapshot = Object.freeze({ ...snapshot, aliases: Object.freeze(aliases) });
+  const activated: InternalSnapshot = Object.freeze({ ...snapshot, bundledIds, aliases: Object.freeze(aliases) });
   activatedHostedIdentities.add(identity);
   setActiveSnapshot(key, activated);
   return { status: 'activated', snapshot: publicSnapshot(activated) };
@@ -150,7 +153,10 @@ export function resolveActiveCatalogRoute(
   env?: CatalogEnv,
 ): ActiveModelCatalogRoute | undefined {
   if (!laneMatchesCanonicalProvider(canonicalModel, lane)) return undefined;
-  const activeSnapshot = activeSnapshotFor(env);
+  // Keep the bundled alias and provenance across hosted refreshes. A run
+  // must never freeze an app-only profile under a hosted document's hash.
+  const active = activeSnapshotFor(env);
+  const activeSnapshot = active.bundledIds?.has(canonicalModel) ? bundledSnapshot : active;
   if (lane !== 'openai_subscription' && isPiNativeModel(canonicalModel)) {
     const model = readPiNativeModel(canonicalModel);
     if (!model) return undefined;

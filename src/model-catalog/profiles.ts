@@ -1,6 +1,6 @@
 import type { Model } from '@earendil-works/pi-ai';
 
-import type { CompiledModelProfileId } from './types.ts';
+import type { CompiledModelProfileId, ModelProfileId } from './types.ts';
 
 const OPENAI_SUBSCRIPTION_API_BASE = 'https://chatgpt.com/backend-api';
 const OPENAI_API_BASE = 'https://api.openai.com/v1';
@@ -70,6 +70,31 @@ function anthropicApiModel(cost: Model<string>['cost']): Model<'anthropic-messag
   };
 }
 
+// Omit disabled reasoning and pass through every effort from low to max.
+const REQUIRED_REASONING = {
+  off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
+} as const;
+
+function openAiMaxEffortModel(cost: Model<string>['cost']): Model<'openai-responses'> {
+  return { ...openAiApiModel(cost, true), thinkingLevelMap: REQUIRED_REASONING };
+}
+
+function adaptiveClaudeModel(cost: Model<string>['cost']): Model<'anthropic-messages'> {
+  const base = anthropicApiModel(cost);
+  return {
+    ...base,
+    thinkingLevelMap: REQUIRED_REASONING,
+    compat: {
+      ...base.compat,
+      // Pi uses the effort flag to drop thinking blocks whose prefix changed.
+      // Leave strict tools off until Pi handles 5.6 schema enforcement failures.
+      supportsMidConvoEffort: true,
+      supportsMidConvoSystemMessages: true,
+      supportsMidConvoToolChanges: true,
+    },
+  };
+}
+
 function subscriptionModel(
   contextWindow = 272_000,
   input: Array<'text' | 'image'> = ['text', 'image'],
@@ -93,7 +118,7 @@ function subscriptionModel(
   };
 }
 
-const COMPILED_MODEL_PROFILES: Record<CompiledModelProfileId, Model<string>> = {
+const HOSTED_V1_PROFILES: Record<CompiledModelProfileId, Model<string>> = {
   'openai-platform-responses-astra-tier@1': openAiApiModel(
     { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
     true,
@@ -113,12 +138,26 @@ const COMPILED_MODEL_PROFILES: Record<CompiledModelProfileId, Model<string>> = {
   'openai-codex-responses-text-only@1': subscriptionModel(128_000, ['text']),
 };
 
-export function isCompiledModelProfileId(value: unknown): value is CompiledModelProfileId {
+const COMPILED_MODEL_PROFILES: Record<ModelProfileId, Model<string>> = {
+  ...HOSTED_V1_PROFILES,
+  'openai-platform-responses-astra-tier@2': openAiMaxEffortModel({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }),
+  'openai-platform-responses-sol-tier@2': openAiMaxEffortModel({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
+  'anthropic-messages-fable-tier@1': adaptiveClaudeModel({ input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 }),
+  'anthropic-messages-haiku-tier@1': adaptiveClaudeModel({ input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }),
+  'anthropic-messages-opus-tier@2': adaptiveClaudeModel({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }),
+  'anthropic-messages-sonnet-tier@2': adaptiveClaudeModel({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }),
+};
+
+export function isHostedModelProfileId(value: unknown): value is CompiledModelProfileId {
+  return typeof value === 'string' && Object.hasOwn(HOSTED_V1_PROFILES, value);
+}
+
+export function isCompiledModelProfileId(value: unknown): value is ModelProfileId {
   return typeof value === 'string' && Object.hasOwn(COMPILED_MODEL_PROFILES, value);
 }
 
 export function compiledModelProfile(
-  id: CompiledModelProfileId,
+  id: ModelProfileId,
   candidate: { id: string; name: string },
 ): Model<string> {
   const model = COMPILED_MODEL_PROFILES[id];

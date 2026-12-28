@@ -257,7 +257,11 @@ const TURNED_OFF_PI_DEFAULTS: {
 export function withChickpeaRequestCompat<TApi extends Api>(model: Model<TApi>): Model<TApi> {
   const turnedOff = (TURNED_OFF_PI_DEFAULTS as Partial<Record<string, object>>)[model.api];
   if (!turnedOff) return model;
-  return { ...model, compat: { ...(model.compat as object | undefined), ...turnedOff } } as Model<TApi>;
+  // Pi opts Fable 5.2 into an Opus 5 fallback. Credits price the requested
+  // model, so never authorize a differently priced replacement.
+  const noFallback = model.provider === 'anthropic' && model.id === 'claude-fable-5-2'
+    ? { allowedFallbackModels: [] } : {};
+  return { ...model, compat: { ...(model.compat as object | undefined), ...turnedOff, ...noFallback } } as Model<TApi>;
 }
 
 function restoreForRequest(model: { provider: string; api: string }, context: Context): Context {

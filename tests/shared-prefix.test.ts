@@ -51,7 +51,10 @@ import { WORKSPACE_CHANGE_TOOL_NAMES } from '../src/management/workspace-change-
 
 const SNAPSHOT = new URL('../src/agents/shared-prefix-tools.json', import.meta.url);
 const REQUEST_ID = 'req_shared_prefix_test';
-const SNAPSHOT_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5'] as const;
+const SNAPSHOT_MODELS = [
+  'claude-opus-5-5', 'claude-sonnet-5-5',
+  'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5',
+] as const;
 const ONE_HOUR = { type: 'ephemeral', ttl: '1h' };
 const FIVE_MINUTES = { type: 'ephemeral', ttl: '5m' };
 

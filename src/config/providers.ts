@@ -33,6 +33,10 @@ const BUILTIN_ENV_PROVIDERS: readonly ProviderCatalogEntry[] = [
     id: 'anthropic',
     envVars: ['ANTHROPIC_API_KEY'],
     suggestions: [
+      'anthropic/claude-fable-5-2',
+      'anthropic/claude-opus-5-6',
+      'anthropic/claude-sonnet-5-6',
+      'anthropic/claude-haiku-5-5',
       'anthropic/claude-fable-5-1',
       'anthropic/claude-opus-5-5',
       'anthropic/claude-sonnet-5-5',
@@ -46,6 +50,9 @@ const BUILTIN_ENV_PROVIDERS: readonly ProviderCatalogEntry[] = [
     id: 'openai',
     envVars: ['OPENAI_API_KEY'],
     suggestions: [
+      'openai/gpt-6.3-astra',
+      'openai/gpt-6.2-sol',
+      'openai/gpt-6.2-astra',
       'openai/gpt-6.1-sol',
       'openai/gpt-6.1-terra',
       'openai/gpt-6-astra',

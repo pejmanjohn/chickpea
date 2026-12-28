@@ -598,8 +598,12 @@ test('provider key POST validates, stores, primes model cache, and rejects bad k
           assert.equal(saved.status, 200);
           assert.deepEqual(await saved.json(), {
             ok: true,
-            provider: { id: 'anthropic', status: 'stored', modelCount: 7 },
+            provider: { id: 'anthropic', status: 'stored', modelCount: 11 },
             models: [
+              { id: 'claude-fable-5-2', display_name: 'Claude Fable 5.2', context_length: 1_000_000 },
+              { id: 'claude-opus-5-6', display_name: 'Claude Opus 5.6', context_length: 1_000_000 },
+              { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6', context_length: 1_000_000 },
+              { id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', context_length: 1_000_000 },
               { id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' },
               { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
               {
@@ -767,6 +771,11 @@ test('provider settings endpoint matrix reports sources, enforces env read-only 
 });
 
 test('provider models proxy caches OpenAI chat models and refresh bypasses the cache', async () => {
+  const newModels = [
+    { id: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', context_length: 272_000 },
+    { id: 'gpt-6.2-sol', display_name: 'GPT-6.2 Sol', context_length: 272_000 },
+    { id: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', context_length: 272_000 },
+  ];
   const fake = new FakeProvidersBackend();
   const { app, close } = appWithProviderAdmin();
   try {
@@ -784,6 +793,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.deepEqual(await first.json(), {
             provider: 'openai',
             models: [
+              ...newModels,
               // OpenAI's list has no names; the catalog and Pi name the rows they know.
               { id: 'gpt-4.1', display_name: 'GPT-4.1' },
               { id: 'gpt-4.1-mini', display_name: 'GPT-4.1 mini' },
@@ -840,6 +850,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.deepEqual(await cached.json(), {
             provider: 'openai',
             models: [
+              ...newModels,
               { id: 'gpt-4.1', display_name: 'GPT-4.1' },
               { id: 'gpt-4.1-mini', display_name: 'GPT-4.1 mini' },
               {
@@ -894,6 +905,7 @@ test('provider models proxy caches OpenAI chat models and refresh bypasses the c
           assert.deepEqual(await refreshed.json(), {
             provider: 'openai',
             models: [
+              ...newModels,
               { id: 'gpt-5.5', display_name: 'GPT-5.5' },
               {
                 id: 'gpt-6.1-sol',

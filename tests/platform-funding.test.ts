@@ -1260,8 +1260,18 @@ test('on a credits installation Admin lists the models Chickpea\'s models serve 
       ['google', undefined],
     ], 'Gemini had no price yet on this day');
 
+    t.mock.timers.setTime(EVERY_PRICE_IN_EFFECT);
+    const current = (await read<{ providers: Listed[] }>('/admin/api/models')).providers;
+    const claude = current.find(({ id }) => id === 'anthropic')!.suggestions;
+    assert.deepEqual(claude.slice(0, 4), [
+      'anthropic/claude-fable-5-2', 'anthropic/claude-opus-5-6',
+      'anthropic/claude-sonnet-5-6', 'anthropic/claude-haiku-5-5',
+    ]);
+    assert.deepEqual(current.find(({ id }) => id === 'openai')!.suggestions.slice(0, 3), [
+      'openai/gpt-6.3-astra', 'openai/gpt-6.2-sol', 'openai/gpt-6.2-astra',
+    ]);
     t.mock.timers.setTime(AFTER_EVERY_REVIEW_DUE);
-    assert.deepEqual((await anthropic()).suggestions, served.suggestions, 'a price past its review date stays on the list');
+    assert.deepEqual((await anthropic()).suggestions, claude, 'a price past its review date stays on the list');
     t.mock.timers.setTime(NOW);
 
     fakePort({ funding: async () => 'customer' });

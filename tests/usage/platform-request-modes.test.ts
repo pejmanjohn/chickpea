@@ -21,6 +21,7 @@ import { registerBuiltinPiProvider } from '../../src/config/pi-provider.ts';
 import { registeredPiProvider } from '../../src/config/pi-provider-registry.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../../src/config/platform-funding.ts';
 import type { PlatformEnv } from '../../src/config/state-backend.ts';
+import { resolveActiveCatalogRoute } from '../../src/model-catalog/catalog.ts';
 import { registerModelCompatibilityApis } from '../../src/model-compat/provider.ts';
 import type { ModelRequestRecord } from '../../src/usage/model-requests.ts';
 import { priceCatalogFor } from '../../src/usage/pricing/catalog.ts';
@@ -231,6 +232,35 @@ test('a platform-funded OpenAI request is pinned to the default tier on the glob
   );
   assert.deepEqual([record!.providerServiceTier, record!.providerInferenceGeo], ['default', null]);
   assert.deepEqual(warnings(), []);
+});
+
+test('credits charge each new native or bundled route once at its own standard price', async (t) => {
+  const { recorded, charged } = proxied(t);
+  t.mock.timers.setTime(Date.UTC(2026, 11, 29));
+  // The fixture responses have 18 input and 4 output tokens for Claude,
+  // and 13 input and 5 output tokens for GPT. Amounts are USD micros.
+  for (const [providerId, model, amount] of [
+    ['anthropic', 'claude-fable-5-2', 304],
+    ['anthropic', 'claude-opus-5-6', 152],
+    ['anthropic', 'claude-sonnet-5-6', 76],
+    ['anthropic', 'claude-haiku-5-5', 4],
+    ['openai', 'gpt-6.3-astra', 304],
+    ['openai', 'gpt-6.2-sol', 76],
+    ['openai', 'gpt-6.2-astra', 304],
+  ] as const) {
+    const claude = providerId === 'anthropic';
+    const active = resolveActiveCatalogRoute(`${providerId}/${model}`, claude ? 'anthropic_api_key' : 'openai_api_key');
+    assert.ok(active);
+    const route = { providerId, model, registeredId: active.modelSpecifier.split('/')[0]! };
+    const before = charged.length;
+    const { result, sent } = await send(route, ...onCredits(route), claude ? SONNET_STANDARD : LUNA_DEFAULT);
+    assert.equal(result.stopReason, 'stop', model);
+    assert.equal(sent[0]?.body.service_tier, claude ? 'standard_only' : 'default');
+    assert.equal(charged.length, before + 1);
+    const record = charged[before]!;
+    assert.deepEqual([record.provider, record.model, record.listPriceUsdMicros], [providerId, model, amount]);
+  }
+  assert.deepEqual(charged, recorded);
 });
 
 test('customer-funded Anthropic and OpenAI requests are sent and recorded as before, whatever mode served them', async (t) => {

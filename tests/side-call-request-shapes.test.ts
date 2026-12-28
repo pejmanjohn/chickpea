@@ -22,6 +22,10 @@ bootstrapRuntimeProviders();
 // What the provider refuses with a 400, per its model reference.
 // claude-opus-5 accepts disabled thinking at its default effort (high).
 const ANTHROPIC_REFUSES: Record<string, { temperature: boolean; disabledThinking: boolean }> = {
+  'anthropic/claude-fable-5-2': { temperature: true, disabledThinking: true },
+  'anthropic/claude-opus-5-6': { temperature: true, disabledThinking: true },
+  'anthropic/claude-sonnet-5-6': { temperature: true, disabledThinking: true },
+  'anthropic/claude-haiku-5-5': { temperature: true, disabledThinking: false },
   'anthropic/claude-fable-5-1': { temperature: true, disabledThinking: true },
   'anthropic/claude-opus-5-5': { temperature: true, disabledThinking: true },
   'anthropic/claude-sonnet-5-5': { temperature: true, disabledThinking: true },
