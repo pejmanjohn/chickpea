@@ -14,19 +14,21 @@ export function candidate(engine, pinned, registry, now = Date.now()) {
   let version = registry['dist-tags']?.stable;
   if (engine === 'codex') {
     version = Object.keys(registry.versions).filter(v => {
-      if (!stable.test(v)) return false;
+      if (!stable.test(v) || registry.versions[v].deprecated) return false;
       const date = Date.parse(registry.time[v]);
       if (!Number.isFinite(date)) throw new Error('Missing npm publication time for ' + v);
       return date <= now - 86_400_000;
     }).sort(compare).at(-1);
   }
   if (!version || !stable.test(version) || !registry.versions[version]) throw new Error('Missing stable release for ' + engine);
-  return { pinned, candidate: version, due: compare(version, pinned) > 0 };
+  const order = compare(version, pinned);
+  const status = registry.versions[version].deprecated ? 'deprecated' : order < 0 ? 'older' : undefined;
+  return { pinned, candidate: version, due: !status && order > 0, ...(status && { status }) };
 }
 
 async function updateSdk(root, dir, version) {
   const releases = Object.values((await metadata(sdk)).versions);
-  const match = releases.filter(r => r.claudeCodeVersion === version && stable.test(r.version))
+  const match = releases.filter(r => !r.deprecated && r.claudeCodeVersion === version && stable.test(r.version))
     .sort((a, b) => compare(a.version, b.version)).at(-1);
   if (!match) throw new Error('No matching Claude Agent SDK for ' + version);
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
@@ -38,6 +40,12 @@ async function updateSdk(root, dir, version) {
     cwd: dir, env: { PATH: process.env.PATH, HOME: dir, npm_config_cache: join(dir, 'cache') }, stdio: 'pipe',
   });
   return { 'package.json': json(pkg), 'package-lock.json': readFileSync(join(dir, 'package-lock.json'), 'utf8') };
+}
+
+export function writeUpdate(root, files, pins) {
+  for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+  // Publish the pins only after the entire recipe, SDK and lockfile are on disk.
+  writeFileSync(join(root, pinFile), json(pins));
 }
 
 async function update(root) {
@@ -57,13 +65,13 @@ async function update(root) {
     try {
       for (const id of due) pins[id] = await download(dir, id, report[id].candidate);
       const files = generatedEngines(root, pins);
-      files[pinFile] = json(pins);
       const helper = 'scripts/lib/engine-daemon-bundle.mjs';
       files[helper] = readFileSync(join(root, helper), 'utf8').replace(recipeDigest, engineRecipeDigest(root, files['engine-image/Dockerfile']));
       if (due.includes('claude-code')) Object.assign(files, await updateSdk(root, dir, pins['claude-code'].version));
-      for (const [file, text] of Object.entries(files)) writeFileSync(join(root, file), text);
+      writeUpdate(root, files, pins);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+  if (write) report.applied = Object.fromEntries(due.map(id => [id, pins[id].version]));
   console.log(JSON.stringify(report));
 }
 
