@@ -9,13 +9,13 @@ import {
   revisionedAlias,
 } from '../../src/model-catalog/provider-alias.ts';
 import { openStateDb } from '../../src/state/node-state-db.ts';
-import { priceCatalogFor } from '../../src/usage/pricing/catalog.ts';
+import { priceCatalogFor, RELEASE_PRICE_CATALOGS } from '../../src/usage/pricing/catalog.ts';
 import { estimateUsage } from '../../src/usage/pricing/estimate.ts';
 import { UsageStoreLogic } from '../../src/usage/store.ts';
 
 const REVIEWED = Date.UTC(2026, 10, 5, 12);
 /** After the newest price version takes effect. */
-const LATEST = Date.UTC(2026, 10, 6, 12);
+const LATEST = Math.max(...RELEASE_PRICE_CATALOGS.map((version) => version.effectiveFrom)) + 1;
 const SNAPSHOT = 'a'.repeat(64);
 
 function measurement(
