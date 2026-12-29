@@ -205,3 +205,144 @@ test('the host can save the last grant for a final read even when the peer refre
   assert(bridge.accepts('Shipped'));
   assert.equal(calls.length, 12);
 });
+
+test('a mounted catalog allows a context-only answer only with explicit host approval', async () => {
+  for (const mode of ['required', 'accepted', 'declined', 'error']) {
+    const { catalog, calls } = orders();
+    const seen: string[] = [];
+    if (mode !== 'required') catalog.reviewWithoutRead = text => {
+      seen.push(text);
+      if (mode === 'error') throw new Error('private review details');
+      return mode === 'accepted' && text === 'ok 🌱';
+    };
+    const local = peer('context', await openReadCatalog(catalog, access()));
+    if (mode === 'accepted') assert.equal((await local.run()).text, 'ok 🌱');
+    else await assert.rejects(local.run(), { message: 'Antigravity turn unavailable.' });
+    assert.deepEqual(seen, mode === 'required' ? [] : ['ok 🌱']);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(local.events.slice(-2), ['session/prompt', 'close']);
+  }
+});
+
+test('only the last read reviews the terminal text, without earlier drafts or progress', async () => {
+  for (const mode of ['single', 'follow', 'hallucinated', 'failure']) {
+    const calls: string[] = [];
+    const seen: string[] = [];
+    const bridge = await openReadCatalog({
+      tools: [shipment],
+      reviewWithoutRead(text) { seen.push('context ' + text); return true; },
+      prepare(_, args) {
+        const id = String(args.order);
+        return async () => {
+          calls.push(id);
+          if (mode === 'failure' && id === replacement) throw new Error('unavailable');
+          const next = id === order && mode !== 'single';
+          return {
+            output: JSON.stringify(next ? { replacement } : { date: '2031-09-06', code: 'Q73' }),
+            reviewReply(text) {
+              seen.push(id + ' ' + text);
+              return !next && text.endsWith(' Q73');
+            },
+          };
+        };
+      },
+    }, access());
+    const local = peer(mode, bridge);
+    if (mode === 'failure' || mode === 'hallucinated') {
+      await assert.rejects(local.run(), { message: 'Antigravity turn unavailable.' });
+    } else assert.equal((await local.run()).text, '2031-09-06 Q73');
+    assert.deepEqual(calls, mode === 'single' ? [order] : [order, replacement]);
+    const text = mode === 'hallucinated' ? 'different answer' : '2031-09-06 Q73';
+    assert.deepEqual(seen, mode === 'failure' ? [] : [calls.at(-1) + ' ' + text]);
+  }
+});
+
+test('each grant retires the preceding review and requires completion, including the last grant', async t => {
+  const seen: string[] = [];
+  const bridge = await openReadCatalog({
+    tools: [shipment],
+    reviewWithoutRead: text => text === 'prior',
+    prepare: (_, __, { callId }) => async () => ({
+      output: 'ok',
+      reviewReply(text) { seen.push(text); return text === callId; },
+    }),
+  }, access());
+  t.after(() => bridge.close());
+  let prior = 'prior';
+  assert(bridge.accepts(prior));
+  for (let i = 1; i <= 12; i++) {
+    const id = String(i);
+    assert.equal(bridge.permission(permission(id), id), 'single');
+    assert(!bridge.accepts(prior));
+    assert.equal((await post(bridge, valid)).status, 200);
+    assert(!bridge.accepts(id));
+    assert(bridge.complete(id));
+    assert(bridge.accepts(id));
+    assert.equal(bridge.ready(), i < 12);
+    prior = id;
+  }
+  assert.equal(bridge.permission(permission('extra'), 'extra'), undefined);
+  assert(!bridge.accepts(' '.repeat(5)));
+  assert(!bridge.accepts('x'.repeat(16_385)));
+  assert(!bridge.accepts(bridge.server.url));
+  assert(!bridge.accepts(bridge.server.headers[0]!.value));
+  bridge.revoke();
+  assert(!bridge.accepts(prior));
+  assert.deepEqual(seen, Array.from({ length: 12 }, (_, i) => String(i + 1)));
+});
+
+test('a required follow-up replaces optional review and never falls back to the context answer', async () => {
+  const { catalog, calls } = orders();
+  catalog.reviewWithoutRead = () => true;
+  const local = peer('early', await openReadCatalog(catalog, access()));
+  await assert.rejects(local.run(), { message: 'Antigravity turn unavailable.' });
+  assert.deepEqual(calls, [order]);
+});
+
+test('fixed cp_ names remain literal and the catalog allows exactly 76 requests', async t => {
+  const name = 'cp_shipment';
+  const fixed = await openReadBridge({
+    ...access(), name, description: shipment.description, field: 'order', value: order,
+    execute: async () => ({ output: 'Q73', expectedReply: 'Q73' }),
+  });
+  t.after(() => fixed.close());
+  assert.equal(fixed.permission(permission('one', name), 'one'), 'single');
+  assert.equal((await post(fixed, { ...valid, name })).status, 200);
+  assert(fixed.complete('one'));
+  assert(fixed.accepts('Q73'));
+
+  const bridge = await openReadCatalog(orders().catalog, access());
+  t.after(() => bridge.close());
+  for (let i = 0; i < 76; i++) assert.equal((await post(bridge, {}, 'ping')).status, 200);
+  assert.equal((await post(bridge, {}, 'ping')).status, 403);
+});
+
+test('an ambiguous read decision cannot return output or restore prior review', async t => {
+  for (const decision of [
+    { more: true, reviewReply: () => true }, { expectedReply: 'ok', reviewReply: () => true },
+    { more: true, expectedReply: 'ok' }, { reviewReply: 'ok' }, {},
+  ]) {
+    const bridge = await openReadCatalog({
+      tools: [shipment],
+      reviewWithoutRead: () => true,
+      prepare: () => async () => ({ output: 'ok', ...decision } as never),
+    }, access());
+    t.after(() => bridge.close());
+    assert.equal(bridge.permission(permission(), 'call'), 'single');
+    assert.equal((await post(bridge, valid)).status, 403);
+    assert(!bridge.complete('call'));
+    assert(!bridge.accepts('ok'));
+  }
+});
+
+test('host review cannot approve an answer after cancellation', async () => {
+  const stop = new AbortController();
+  const bridge = await openReadCatalog({
+    tools: [shipment],
+    reviewWithoutRead() { stop.abort(); return true; },
+    prepare: () => undefined,
+  }, { ...access(), signal: stop.signal });
+  const local = peer('context', bridge);
+  await assert.rejects(local.run(), { message: 'Antigravity turn unavailable.' });
+  assert(stop.signal.aborted);
+});

@@ -181,6 +181,9 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
         if (!read?.ready() || toolId || typeof event.toolCallId !== 'string' || !event.toolCallId) {
           throw new Error('Unexpected ACP tool.');
         }
+        // A decision to read makes all preceding text a draft. Only the
+        // answer following the last completed read can reach host review.
+        answer = '';
         toolId = event.toolCallId;
         break;
       case 'tool_call_update':
