@@ -55,7 +55,9 @@ type Reader = Parameters<typeof wholeTurnReaders>[0];
 export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 'execute'> {
   /** Opt in for channel turns when the pinned catalog and host policy
    * cover canvas reads. For a page with nextOffset, return more: true
-   * and include the continuation in the screened output. */
+   * and include the continuation in the screened output. If a page
+   * changes, cannot fit or becomes unavailable mid-read, the only
+   * approvable expectedReply is CANVAS_INCOMPLETE_REPLY. */
   includeCanvas?: boolean;
   /** The host's live grant for this running execution, independent of the observer. */
   authorized(): Promise<boolean>;

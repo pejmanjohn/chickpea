@@ -5,6 +5,7 @@ import { SlackCanvasService } from '../src/slack/canvases/service.ts';
 import { ListWriteLedger } from '../src/slack/lists/writes.ts';
 import { SLACK_READ_NOTICE } from '../src/slack/reading/service.ts';
 import { SLACK_READ_TOOL_NAMES } from '../src/slack/reading/tools.ts';
+import { CANVAS_INCOMPLETE_REPLY } from '../src/slack/whole-turn-canvas.ts';
 import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
 
 const workspaceId = 'TDEMO';
@@ -63,7 +64,7 @@ function fixture(t: TestContext, markdown = '# Orders') {
   const store = new SqliteSettingsStore(':memory:');
   t.after(() => store.close());
   const ledger = new ListWriteLedger(store, workspaceId, 'turn_canvas', 'canvas');
-  const state = { markdown, canvasId: 'FORDERS', granted: true, finishEarly: false, onFetch() {} };
+  const state = { markdown, canvasId: 'FORDERS', granted: true, finishEarly: false, explain: false, problem: '', onFetch() {} };
   const events: string[] = [];
   const pages: string[] = [];
   const signals: AbortSignal[] = [];
@@ -94,6 +95,7 @@ function fixture(t: TestContext, markdown = '# Orders') {
             assert.equal(method, 'canvases.getContent');
             assert.equal(input.content_type, 'markdown');
             state.onFetch();
+            if (state.problem) return { ok: false, error: state.problem };
             return { ok: true, content: state.markdown };
           },
         });
@@ -104,6 +106,9 @@ function fixture(t: TestContext, markdown = '# Orders') {
       const raw = await read(() => events.push('started'));
       pages.push(raw);
       await assert.rejects(read(), /Unavailable Slack read/);
+      if (state.explain && JSON.parse(raw).status !== 'read') {
+        return { output: CANVAS_INCOMPLETE_REPLY, expectedReply: CANVAS_INCOMPLETE_REPLY };
+      }
       return state.finishEarly || JSON.parse(raw).nextOffset === undefined
         ? { output: 'screened', expectedReply: 'Reviewed' }
         : { output: 'screened', more: true };
@@ -188,7 +193,8 @@ test('losing channel access between pages stops the read before a second fetch',
   const resume = f.prepare({ channel, offset }, second);
   f.state.granted = false;
   await assert.rejects(resume(new AbortController().signal));
-  assert.equal(f.pages.length, 1);
+  assert.equal(f.pages.length, 2);
+  assert.equal(JSON.parse(f.pages[1]!).status, 'not_read');
   assert.deepEqual(f.events.slice(-4), ['read_slack_canvas/second/10', 'started', 'service', 'authority']);
 });
 
@@ -200,7 +206,7 @@ test('a final permitted read cannot release an unfinished canvas', async t => {
   assert.equal(f.events.at(-1), 'canvases.getContent/FORDERS');
 });
 
-test('a continuation with different Markdown or a different resolved canvas cannot reach screening', async t => {
+test('changed Markdown or a different resolved canvas withholds all second-page content', async t => {
   for (const change of ['earlier text', 'later text', 'canvas']) {
     const f = fixture(t, 'a'.repeat(50_000));
     await f.prepare({})(new AbortController().signal);
@@ -211,7 +217,8 @@ test('a continuation with different Markdown or a different resolved canvas cann
     if (change === 'later text') f.state.markdown = f.state.markdown.slice(0, -1) + 'b';
     if (change === 'canvas') f.state.canvasId = 'FREPLACEMENT';
     await assert.rejects(resume(new AbortController().signal));
-    assert.equal(f.pages.length, 1);
+    assert.equal(f.pages.length, 2);
+    assert.deepEqual(JSON.parse(f.pages[1]!), { status: 'result_unavailable', message: CANVAS_INCOMPLETE_REPLY });
     assert.equal(f.events.at(-1), 'canvases.getContent/' + f.state.canvasId);
   }
 });
@@ -224,4 +231,47 @@ test('the host cannot finish on an intermediate page or reuse a prepared read', 
   await assert.rejects(execute(new AbortController().signal), /Unavailable/);
   assert.equal(f.pages.length, 1);
   assert.equal(f.signals.length, 1);
+});
+
+test('a document that cannot fit in the remaining calls permits only an approved explanation', async t => {
+  const f = fixture(t, 'a'.repeat(220_000));
+  f.state.explain = true;
+  const result = await f.prepare({})(new AbortController().signal);
+  assert.equal(result.expectedReply, CANVAS_INCOMPLETE_REPLY);
+  assert.equal(f.signals.length, 1);
+  assert.deepEqual(JSON.parse(f.pages[0]!), { status: 'result_unavailable', message: CANVAS_INCOMPLETE_REPLY });
+});
+
+test('volatile exports and a rate limit mid-read allow an explanation without changing fee classification', async t => {
+  for (const problem of ['changed', 'ratelimited', 'shortened']) {
+    const f = fixture(t, 'a'.repeat(20_000));
+    f.state.explain = true;
+    const signal = new AbortController().signal;
+    await f.prepare({})(signal);
+    const offset = JSON.parse(f.pages[0]!).nextOffset;
+    if (problem === 'changed') f.state.markdown = 'b'.repeat(20_000);
+    else if (problem === 'shortened') f.state.markdown = 'short';
+    else f.state.problem = problem;
+    const result = await f.prepare({ offset }, second)(signal);
+    assert.deepEqual(result, { output: CANVAS_INCOMPLETE_REPLY, expectedReply: CANVAS_INCOMPLETE_REPLY });
+    const refused = JSON.parse(f.pages[1]!);
+    assert.equal(refused.status, problem === 'changed' ? 'result_unavailable' : 'not_read');
+    assert.equal(refused.content, undefined);
+    assert.equal(f.signals.length, 2);
+  }
+});
+
+test('three authorized pages can name the same canvas by current channel, explicit id and link', async t => {
+  const f = fixture(t, 'a'.repeat(40_000));
+  const signal = new AbortController().signal;
+  await f.prepare({})(signal);
+  const some = JSON.parse(f.pages[0]!);
+  assert.equal(f.catalog.prepare(tool, { canvasUrl: canvasUrl.replace('FORDERS', 'FOTHER'), offset: some.nextOffset }, second), undefined);
+  await f.prepare({ channel: 'CORDERS', offset: some.nextOffset }, second)(signal);
+  const more = JSON.parse(f.pages[1]!);
+  const end = await f.prepare({ canvasUrl, offset: more.nextOffset }, { callId: 'third', remainingAfter: 9 })(signal);
+  assert.equal(end.expectedReply, 'Reviewed');
+  assert.equal(f.pages.length, 3);
+  assert.equal(f.pages.map(raw => JSON.parse(raw).content).join(''), f.state.markdown);
+  assert.equal(f.events.filter(event => event === 'authority').length, 3);
 });

@@ -351,7 +351,7 @@ function canvasFile(raw: unknown, workspaceId: string, canvasId: string): Canvas
     ? value.filter((id): id is string => typeof id === 'string' && SLACK_CHANNEL_ID.test(id))
     : [];
   const linked = typeof raw.linked_channel_id === 'string' && SLACK_CHANNEL_ID.test(raw.linked_channel_id) ? [raw.linked_channel_id] : [];
-  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 255) : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 255).replace(/[\uD800-\uDBFF]$/, '') : '';
   const visible = Array.isArray(raw.external_workspaces_with_read_access) ? raw.external_workspaces_with_read_access.length : 0;
   const hidden = typeof raw.private_external_workspaces_with_read_access_count === 'number' ? raw.private_external_workspaces_with_read_access_count : 0;
   const link = verifiedCanvasPermalink(raw.permalink, workspaceId, canvasId);
