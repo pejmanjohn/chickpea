@@ -1,0 +1,134 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { installationScopeOf } from '../config/installation-scope.ts';
+import { getIdentityStore, getSlackStateStore, getWorkStore } from '../config/state-backend.ts';
+import type { ResolvedAssignment } from '../config/types.ts';
+import type { RunExecutionId, RunId } from '../work/types.ts';
+import { personRequestText, personRequestTextSource } from './agent-asks.ts';
+import { slackReadingService } from './reading/tools.ts';
+import { messagePrincipal } from './run-principal.ts';
+import { slackConversationKind } from './thread-key.ts';
+import type { NormalizedSlackTurn } from './types.ts';
+import { wholeTurnReaders } from './whole-turn-readers.ts';
+import type { WorkspaceReadContext } from './workspace-turn-runtime.ts';
+
+const present = (value: string, max = 256) => typeof value === 'string' && !!value.trim() && value.length <= max;
+
+// Only admitted Chickpea-v1 jobs reach this path. Same coordinates, timestamps
+// and speaker key as the ordinary delivery. No model-proposed arguments here.
+export function workspaceMessagePrincipal({ turn, plan, turnId }: {
+  turn: NormalizedSlackTurn; plan: RuntimePlanV2; turnId: string;
+}) {
+  const { workspaceId, channelId, threadTs, userId, eventId, messageTs, requesterTimezone } = turn;
+  const { conversation, agentId } = plan;
+  const conversationKind = slackConversationKind(turn);
+  if (!turn.actorMembershipId || turn.actorMembershipId !== plan.actorMembershipId ||
+      conversation.workspaceId !== workspaceId || conversation.channelId !== channelId ||
+      conversation.threadTs !== threadTs ||
+      conversation.surface !== (conversationKind === 'channel' ? 'channel_thread' : 'direct_message') ||
+      ![turnId, workspaceId, channelId, agentId, userId, eventId].every(value => present(value)) ||
+      !present(threadTs, 80) || !present(messageTs, 80) || (requesterTimezone && !present(requesterTimezone, 64))) {
+    throw new Error('Unavailable workspace requester.');
+  }
+  const text = personRequestText(turn);
+  const source = personRequestTextSource(turn);
+  return messagePrincipal({
+    workspaceId, channelId, threadTs, agentId, conversationKind, eventId, messageTs,
+    slackUserId: userId, turnJobId: turnId,
+    ...(text === undefined ? {} : { requesterText: text.slice(0, 40_000) }),
+    ...(source ? { requesterTextSource: source } : {}),
+    ...(requesterTimezone ? { requesterTimezone } : {}),
+  });
+}
+
+function readerAssignment(assignment: ResolvedAssignment) {
+  const { workspaceId, channelId, runtimeContract, workspaceTurnKey, ownerIncarnation, agentId, agent, model, effort } = assignment;
+  return {
+    workspaceId, channelId, runtimeContract, workspaceTurnKey, ownerIncarnation, agentId, model, effort,
+    revision: agent.revision, credentialIncarnation: agent.credentialIncarnation,
+  };
+}
+
+type Reader = Parameters<typeof wholeTurnReaders>[0];
+
+export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 'execute'> {
+  /** The host's live grant for this running execution, independent of the observer. */
+  authorized(): Promise<boolean>;
+}
+
+/** Give an installed host the ordinary Slack readers for this exact turn.
+ * No Slack read, fee or execution starts while listing or preparing a tool. */
+export function workspaceSlackReaders(context: WorkspaceReadContext, policy: WorkspaceReadPolicy) {
+  const { route, plan, env, execution, turnId } = context;
+  const principal = workspaceMessagePrincipal(context);
+  const { runId, executionId, fence } = execution;
+  const assignment = readerAssignment(context.assignment);
+  const speaker = structuredClone(context.turn.speaker);
+  if (!assignment.workspaceTurnKey || !speaker || speaker.kind === 'unavailable' ||
+      route.agentId !== principal.agentId || route.memberId !== plan.actorMembershipId ||
+      route.channelId !== principal.channelId || route.threadTs !== principal.thread ||
+      route.workspaceId !== principal.workspaceId || route.installationId !== plan.installation?.installationId ||
+      route.installationId !== installationScopeOf(env)?.installationId) throw new Error('Inactive workspace reader.');
+
+  async function check(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (!await context.current()) throw new Error('Workspace turn unavailable.');
+    const work = getWorkStore(env);
+    const [view, run, attempt, member] = await Promise.all([
+      getSlackStateStore(env).turnJobView?.(turnId),
+      work.getRun(runId as RunId), work.getRunExecution(executionId as RunExecutionId),
+      getIdentityStore(env).resolveSlackIdentity(principal.workspaceId, principal.slackUserId),
+    ]);
+    const job = view?.job;
+    if (view?.status !== 'pending' || !job || job.id !== turnId || job.runId !== runId ||
+        job.stop && job.stop.role !== 'released' || job.assignment.modelUnavailable !== true ||
+        job.assignment.modelCredential || job.assignment.modelRoute || job.assignment.modelProblem ||
+        !isDeepStrictEqual(readerAssignment(job.assignment), assignment)) {
+      throw new Error('Workspace turn unavailable.');
+    }
+    if (member?.membership.id !== route.memberId || member.membership.status !== 'active' ||
+        !isDeepStrictEqual(job.turn.speaker, speaker) ||
+        !isDeepStrictEqual(workspaceMessagePrincipal({ turn: job.turn, plan, turnId }), principal)) {
+      throw new Error('Workspace turn unavailable.');
+    }
+    if (run?.id !== runId || run.executionAuthority !== job.executionAuthority ||
+        run.status !== 'executing' || run.fencingToken !== fence ||
+        attempt?.runId !== runId || attempt.id !== executionId || attempt.fencingToken !== fence ||
+        attempt.modelInvocationStatus !== 'invoked' || attempt.outcome !== 'pending') {
+      throw new Error('Workspace turn unavailable.');
+    }
+    if (await policy.authorized() !== true ||
+        run.executionAuthority === 'ledger' && (!run.leaseOwner || !run.leaseUntil || run.leaseUntil <= Date.now())) {
+      throw new Error('Workspace turn unavailable.');
+    }
+    signal.throwIfAborted();
+  }
+
+  return wholeTurnReaders({
+    ...(policy.reviewWithoutRead && { reviewWithoutRead: policy.reviewWithoutRead }),
+    service: () => slackReadingService(plan, principal, env, speaker),
+    async execute({ read, ...call }) {
+      // Task admission may take time. Check again when the host actually
+      // starts the read and after screening, before releasing the result.
+      await check(call.signal);
+      let open = true;
+      try {
+        const result = await policy.execute({
+          ...call,
+          async read(onStarted) {
+            if (!open) throw new Error('Unavailable Slack read.');
+            await check(call.signal);
+            if (!open) throw new Error('Unavailable Slack read.');
+            open = false;
+            return read(onStarted);
+          },
+        });
+        open = false;
+        await check(call.signal);
+        return result;
+      } finally {
+        open = false;
+      }
+    },
+  });
+}

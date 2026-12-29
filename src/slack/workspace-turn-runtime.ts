@@ -5,12 +5,16 @@ import {
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
+import { workspaceSlackReaders, type WorkspaceReadPolicy } from './workspace-turn-readers.ts';
 
 type Prepared = Awaited<ReturnType<typeof prepareWorkspaceTurn>>;
 type Input = WholeTurnInput<WorkspaceTurnRoute>;
 export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | 'turn' | 'assignment' | 'memoryEpoch'>;
-type Context = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
+export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
+type Context = WorkspaceReadContext & {
+  slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
+};
 
 /** Installed once by a host with an isolated runner. Neither opening the
  * catalog nor binding a target may start a session. The host must check
@@ -86,10 +90,11 @@ export async function resumeWorkspaceTurn(
       await confirm();
     },
     async execute({ message, turnId, execution, ...observer }: Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'>) {
-      const context: Context = {
+      const request: WorkspaceReadContext = {
         env, assignment, turn, plan: prepared.plan, route: prepared.route, current, turnId, execution,
         ...(observer.observationSignal && { signal: observer.observationSignal }),
       };
+      const context: Context = { ...request, slackReaders: policy => workspaceSlackReaders(request, policy) };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);

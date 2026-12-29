@@ -1388,7 +1388,11 @@ const C2_POSTS = [
  * used. An `ownBot` run is admitted from a mention of Support's own bot in #C1, so its stored speaker is that bot, and
  * `admitted` runs once it is; any other run has no stored speaker.
  */
-async function readC2(h: Harness, agentId: string, run: { ownBot?: boolean; admitted?: () => unknown } = {}): Promise<{
+async function readC2(h: Harness, agentId: string, run: {
+  ownBot?: boolean;
+  admitted?: () => unknown;
+  expectedSpeaker?: import('../src/slack/speaker.ts').SlackSpeaker;
+} = {}): Promise<{
   authors?: Array<[string, string | null]>; refused?: SlackReadError; tokens: Array<string | undefined>;
 }> {
   await h.stores.config.putChannel({ workspaceId: TEAM, channelId: 'C2', label: 'refunds', lifecycle: 'active' }, 0).catch(() => undefined);
@@ -1414,7 +1418,7 @@ async function readC2(h: Harness, agentId: string, run: { ownBot?: boolean; admi
     const service = await slackReadingService({ agentId, actorMembershipId: h.ownerMembershipId }, messagePrincipal({
       agentId, workspaceId: TEAM, channelId: 'C1', threadTs: '1900001700.000100', conversationKind: 'channel',
       slackUserId: 'U1', eventId: 'EvRead', messageTs: '1900001700.000100', turnJobId,
-    }), withHostedSlackApp(h.base, MAIN_APP));
+    }), withHostedSlackApp(h.base, MAIN_APP), run.expectedSpeaker);
     const result = await service.readChannel({ target: { channelId: 'C2' } }) as { messages: Array<{ author: { kind: string; name?: string } }> };
     return {
       authors: result.messages.map(({ author }) => [author.kind, author.kind === 'person' ? null : author.name ?? null]),
@@ -1425,6 +1429,18 @@ async function readC2(h: Harness, agentId: string, run: { ownBot?: boolean; admi
     return { refused: error, tokens: tokens() };
   }
 }
+
+test('a pinned Slack reader refuses a missing, changed or replaced speaker', async t => withHarness(t, async h => {
+  for (const run of [
+    { expectedSpeaker: { kind: 'chickpea_as_agent' } },
+    { ownBot: true, expectedSpeaker: { kind: 'chickpea_as_agent' } },
+    { ownBot: true, expectedSpeaker: { kind: 'own_bot', botUserId: 'UOTHER' } },
+  ] as const) {
+    const result = await readC2(h, 'agent_support', run);
+    assert.equal(result.refused?.code, 'unavailable');
+    assert.deepEqual(result.tokens, []);
+  }
+}));
 
 test("an Agent with a live app reads Slack as its own bot, so a Channel Chickpea's bot isn't in is readable, and its own posts read as an Agent's", async (t) => withHarness(t, async (h) => {
   const support = await readC2(h, 'agent_support', { ownBot: true });

@@ -12,6 +12,10 @@ import {
   antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnSelection,
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
+import { workspaceSlackReaders } from '../src/slack/workspace-turn-readers.ts';
+import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { opaqueId } from '../src/work/opaque-id.ts';
+import type { RunExecutionId } from '../src/work/types.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE, type RunPlanLane } from './helpers/run-plan-lane.ts';
 
@@ -101,6 +105,93 @@ test('ordinary selections, other providers and unconfigured hosts leave standard
     assert.deepEqual(assignment, original);
   });
 });
+
+for (const authority of ['legacy', 'ledger'] as const) {
+  test('workspace Slack reads follow the active job and execution under ' + authority + ' authority', async t => {
+    setup(t);
+    await withRunPlanLane(async lane => {
+      const { work, identity, slackState } = lane.stores;
+      const request = await job(lane, 1);
+      const { turn } = request;
+      const { resolution } = await identity.provisionSlackMember({ slackTeamId: WORKSPACE, slackUserId: turn.userId });
+      turn.actorMembershipId = resolution.membership.id;
+      const turnId = turn.eventId;
+      const assignment = await admitWorkspaceTurn(request.assignment, env);
+      assert(assignment?.workspaceTurnKey);
+      const { run } = await work.admitShadowRun(prepareSlackShadowAdmission({
+        turn, assignment, admittedAt: Date.now(), sourceVisibility: 'public', executionAuthority: authority,
+      }));
+      const runId = run.id;
+      assert(await slackState.enqueueTurn!({
+        turn, assignment, id: turnId, runId, evtKey: 'evt:' + turnId, msgKey: 'msg:' + turnId, executionAuthority: authority,
+      }));
+      if (authority === 'ledger') {
+        const claim = await work.claimNextInteractiveRun({
+          ownerId: 'fixture', authorityEpoch: 1, claimedAt: Date.now(), leaseDurationMs: 60_000,
+        });
+        assert.equal(claim?.fencingToken, 1);
+      }
+      const executionId = opaqueId('execution', runId) as RunExecutionId;
+      await work.prepareRunInput({ runId, body: turn.text, sensitivity: 'public', preparedAt: Date.now() });
+      await work.createRunExecution({
+        runId, id: executionId, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
+        agentName: assignment.agentId, canonicalModel: antigravityModel, startedAt: Date.now(),
+      });
+      await work.recordRunExecutionRoute({ executionId, recordedAt: Date.now() });
+      const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
+      const admitted = t.mock.fn();
+      const started = t.mock.fn();
+      const released = t.mock.fn();
+      let allowed = true;
+      let beforeRead = () => {};
+      let afterRead = () => {};
+      const catalog = workspaceSlackReaders({
+        env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 },
+      }, {
+        authorized: async () => allowed,
+        async execute({ read }) {
+          admitted();
+          beforeRead();
+          // No Slack account in this fixture. Only the screened refusal may leave the host.
+          const result = JSON.parse(await read(started));
+          assert.equal(result.status, 'not_read');
+          await assert.rejects(read(started));
+          afterRead();
+          return { output: 'Unavailable', expectedReply: 'That channel is unavailable.' };
+        },
+      });
+      const invoke = async () => {
+        const read = catalog.prepare('read_slack_channel', { channel: turn.channelId }, { callId: 'call', remainingAfter: 1 });
+        assert(read);
+        const result = await read(new AbortController().signal);
+        released(result.output);
+      };
+      assert.equal(started.mock.callCount(), 0);
+      await assert.rejects(invoke(), /Workspace turn unavailable/);
+      await work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: Date.now() });
+      allowed = false;
+      await assert.rejects(invoke(), /Workspace turn unavailable/);
+      assert.equal(admitted.mock.callCount(), 0);
+      allowed = true;
+      beforeRead = () => { allowed = false; };
+      await assert.rejects(invoke(), /Workspace turn unavailable/);
+      assert.equal(admitted.mock.callCount(), 1);
+      assert.equal(started.mock.callCount(), 0);
+      allowed = true;
+      beforeRead = () => {};
+      await invoke();
+      assert.deepEqual(released.mock.calls.map(call => call.arguments), [['Unavailable']]);
+      afterRead = () => { allowed = false; };
+      await assert.rejects(invoke(), /Workspace turn unavailable/);
+      assert.equal(released.mock.callCount(), 1);
+      assert.equal(started.mock.callCount(), 2);
+      allowed = true;
+      await slackState.markTurnRecoveryRequired!(turnId, 'workspace_turn_reconciliation_required');
+      await assert.rejects(invoke(), /Workspace turn unavailable/);
+      assert.equal(started.mock.callCount(), 2);
+    }, { sharedStore: true });
+  });
+}
 
 test('a missing selection or funding and conflicting model details cannot launch a subscription turn', async t => {
   setup(t);

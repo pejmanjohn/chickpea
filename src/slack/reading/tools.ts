@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { defineTool, useTool } from '@flue/runtime';
 import * as v from 'valibot';
 
@@ -24,6 +25,7 @@ import { assertSlackListsAccess } from '../lists/tools.ts';
 import { SlackListError } from '../lists/types.ts';
 import { createSlackReadGate } from '../read-budget.ts';
 import { principalManagementSignal, runSpeaker, type SlackRunPrincipal } from '../run-principal.ts';
+import type { SlackSpeaker } from '../speaker.ts';
 import { slackReadAuthorityPorts, type SlackReadAuthorityPorts } from './authority.ts';
 import { SlackReadError, SLACK_READ_MESSAGES } from './errors.ts';
 import { resolveSlackReadTarget } from './links.ts';
@@ -134,6 +136,7 @@ export async function slackReadingService(
   plan: Pick<RuntimePlanV2, 'agentId' | 'actorMembershipId'>,
   principal: SlackRunPrincipal,
   env: PlatformEnv | undefined,
+  expectedSpeaker?: SlackSpeaker,
 ): Promise<SlackReadingService> {
   const config = getConfigStore(env);
   const identity = getIdentityStore(env);
@@ -149,7 +152,7 @@ export async function slackReadingService(
       rejectRateLimitedCalls: true,
     });
     [reader, appBots] = await Promise.all([
-      readingBot(workspace, env, principal),
+      readingBot(workspace, env, principal, expectedSpeaker),
       listAgentAppBots(config, workspace),
     ]);
   } catch {
@@ -228,8 +231,13 @@ export async function readingBot(
   workspace: SlackInstallationExecutionContext,
   env: PlatformEnv | undefined,
   principal: SlackRunPrincipal,
+  expected?: SlackSpeaker,
 ): Promise<SlackInstallationExecutionContext> {
+  const speaker = await runSpeaker(env, principal);
+  if (expected && (expected.kind === 'unavailable' || !isDeepStrictEqual(speaker, expected))) {
+    throw new SlackReadError('unavailable');
+  }
   const bot = await speakerOwnBot(env, { workspaceId: workspace.workspaceId, agentId: principal.agentId },
-    await runSpeaker(env, principal), { rejectRateLimitedCalls: true });
+    speaker, { rejectRateLimitedCalls: true });
   return bot ?? workspace;
 }
