@@ -207,6 +207,12 @@ const MIGRATIONS: readonly WorkMigration[] = [
        ON ledger_content (expires_at, ref) WHERE purged_at IS NULL`,
     ],
   },
+  {
+    version: 4,
+    // A reservation must outlive the content it names. Existing admissions
+    // leave this NULL. No writer until every coordinator honors ownership.
+    statements: ['ALTER TABLE runs ADD COLUMN executor_selection_ref TEXT'],
+  },
 ];
 
 export function installWorkMigrations(db: StateDb): void {
