@@ -13,6 +13,7 @@ import { PRICE_CATALOGS_2026_10_07_OPENROUTER_MAKERS } from '../../src/usage/pri
 import { PRICE_CATALOGS_2026_10_24 } from '../../src/usage/pricing/catalogs/2026-10-24.ts';
 import { PRICE_CATALOGS_2026_11_05 } from '../../src/usage/pricing/catalogs/2026-11-05.ts';
 import { PRICE_CATALOGS_2026_11_06_GEMINI } from '../../src/usage/pricing/catalogs/2026-11-06-gemini.ts';
+import { PRICE_CATALOGS_2026_12_29_GEMINI } from '../../src/usage/pricing/catalogs/2026-12-29-gemini.ts';
 import type { ImagePriceRate, TokenPriceRate, UsagePriceVersion } from '../../src/usage/pricing/types.ts';
 
 /** The catalog without versions `npm run prices:review -- --write` adds; tests/price-review.test.ts covers those. */
@@ -25,6 +26,7 @@ const EARLIER_RELEASES = HAND_WRITTEN.filter((version) =>
     ...PRICE_CATALOGS_2026_10_24,
     ...PRICE_CATALOGS_2026_11_05,
     ...PRICE_CATALOGS_2026_11_06_GEMINI,
+    ...PRICE_CATALOGS_2026_12_29_GEMINI,
   ].includes(version));
 
 function tokenRate(version: UsagePriceVersion): TokenPriceRate {
@@ -290,6 +292,30 @@ test('Gemini Carbon has its own Standard price starting at review and leaves Arg
   assert.deepEqual([rate.inputMicrosPerUnit, rate.outputMicrosPerUnit, rate.cacheReadMicrosPerUnit, rate.cacheWriteMicrosPerUnit],
     [4_000_000, 20_000_000, 200_000, undefined]);
   assert.equal(price('gemini-4-argon', at)?.id, 'google-gemini-4-argon_2026-12-25-review');
+});
+
+test('Neon and Helium Standard rates cover long prompts and the scheduled cache-write change', () => {
+  const at = Date.UTC(2026, 11, 29, 0, 33);
+  const paidWrites = Date.UTC(2027, 0, 12);
+  for (const [id, input, output, read, write] of [
+    ['gemini-4-neon', 3_000_000, 15_000_000, 150_000, 3_750_000],
+    ['gemini-helium', 1_500_000, 7_500_000, 75_000, 1_875_000],
+  ] as const) {
+    const price = (time: number) => priceCatalogFor('standard_input_output', 'google', id, time);
+    assert.equal(price(at - 1), null);
+    for (const time of [at, paidWrites - 1, paidWrites]) {
+      const { version, rate } = price(time)!;
+      assert.equal(version.sourceUrl, 'https://aistudio.google.com/docs/pricing');
+      assert.equal(version.reviewedAt, at);
+      assert.equal(version.effectiveFrom, time < paidWrites ? at : paidWrites);
+      assert.equal(version.reviewDueAt, time < paidWrites ? paidWrites : paidWrites + 90 * 86_400_000);
+      assert.deepEqual(rate.modelAliases, [id]);
+      assert.equal(rate.unitScale, 1_000_000);
+      assert.equal(rate.longContext, undefined);
+      assert.deepEqual([rate.inputMicrosPerUnit, rate.outputMicrosPerUnit, rate.cacheReadMicrosPerUnit,
+        rate.cacheWriteMicrosPerUnit], [input, output, read, time < paidWrites ? undefined : write]);
+    }
+  }
 });
 
 test('the OpenRouter makers catalog prices each model at its maker\'s own endpoint from when it was read', () => {
