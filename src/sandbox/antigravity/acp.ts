@@ -132,7 +132,6 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
   let prompting = false;
   let answer = '';
   let toolId: string | undefined;
-  let toolDone = false;
   let authorized = false;
   const cancelled = Promise.withResolvers<never>();
   let grace: ReturnType<typeof setTimeout> | undefined;
@@ -174,23 +173,24 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
       case 'agent_message_chunk': {
         const content = object(event.content);
         if (content.type !== 'text' || typeof content.text !== 'string') throw new Error('Unsupported ACP output.');
-        if (!read || toolDone) answer += content.text;
+        if (!read || (!toolId && read.released())) answer += content.text;
         if (answer.length > 16_384) throw new Error('ACP answer too large.');
         break;
       }
       case 'tool_call':
-        if (!read || toolId || typeof event.toolCallId !== 'string' || !event.toolCallId) {
+        if (!read?.ready() || toolId || typeof event.toolCallId !== 'string' || !event.toolCallId) {
           throw new Error('Unexpected ACP tool.');
         }
         toolId = event.toolCallId;
         break;
       case 'tool_call_update':
-        if (!toolId || event.toolCallId !== toolId || toolDone || event.status === 'failed') {
+        if (!toolId || event.toolCallId !== toolId || event.status === 'failed') {
           throw new Error('Invalid ACP tool lifecycle.');
         }
         if (event.status === 'completed') {
-          if (!authorized || !read?.released()) throw new Error('Unverified read.');
-          toolDone = true;
+          if (!authorized || !read?.complete(toolId)) throw new Error('Unverified read.');
+          toolId = undefined;
+          authorized = false;
         }
         break;
       // Thought, progress, usage estimates and tool contents are never answers.
@@ -272,7 +272,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
     const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] });
     phase = 'terminal';
     prompting = false;
-    if (result.stopReason !== 'end_turn' || !answer.trim() || (read && !toolDone)) throw new Error('Incomplete ACP turn.');
+    if (result.stopReason !== 'end_turn' || !answer.trim() || toolId) throw new Error('Incomplete ACP turn.');
     await allowed();
     if (read && !read.accepts(answer.trim())) throw new Error('Unverified reply.');
     // The selected session model is not a backend model receipt.
