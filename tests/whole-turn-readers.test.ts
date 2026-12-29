@@ -86,7 +86,7 @@ test('each approved read keeps its host name and only screened output reaches th
   });
   const bridge = await openReadCatalog(catalog, { authorize: async () => true, signal: AbortSignal.timeout(10_000) });
   t.after(() => bridge.close());
-  assert(bridge.accepts('context'));
+  assert(await bridge.verifyReply('context'));
   const cases = [
     ['read_slack_channel', { channel, limit: 1 }],
     ['read_slack_thread', { channel, ts }],
@@ -106,8 +106,8 @@ test('each approved read keeps its host name and only screened output reaches th
     const payload = JSON.parse(await response.text());
     assert.deepEqual(payload.result.content, [{ type: 'text', text: 'screened ' + id }]);
     assert(bridge.complete(id));
-    assert(bridge.accepts(id));
-    assert(!bridge.accepts('context'));
+    assert(await bridge.verifyReply(id));
+    assert(!await bridge.verifyReply('context'));
   }
   assert.deepEqual(events, [
     'read_slack_channel/0/11', 'service', 'authority', 'history',

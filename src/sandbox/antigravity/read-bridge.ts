@@ -4,6 +4,9 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 
 import { bindNativeTools } from '../../agents/native-tool-name.ts';
+import { MAX_READS, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply } from './read-catalog.ts';
+
+export type { ApprovedReadCatalog } from './read-catalog.ts';
 
 /** A single host-approved read. The host owns the connection, operation
  * journal and response screening. Neither the CLI nor an MCP request gets
@@ -17,30 +20,6 @@ export interface ApprovedRead {
   authorize(): Promise<boolean>;
   /** Honor cancellation promptly, including any in-flight connector I/O. */
   execute(signal: AbortSignal): Promise<{ output: string; expectedReply: string }>;
-}
-
-/** Synchronous, side-effect-free check of the entire terminal answer. */
-type ReviewReply = (text: string) => boolean;
-type ReadResult = { output: string } & (
-  | { expectedReply: string; more?: never; reviewReply?: never }
-  | { more: true; expectedReply?: never; reviewReply?: never }
-  // The agent can finish here or ask for another read. Each new read
-  // replaces this check, so bind it to all evidence needed for the answer.
-  | { reviewReply: ReviewReply; expectedReply?: never; more?: never }
-);
-type ExecuteRead = (signal: AbortSignal) => Promise<ReadResult>;
-
-/** The host supplies reviewed declarations and validates each proposed
- * operation against the current turn. Preparing is synchronous and has no
- * effects. Only the returned closure may perform the approved read. The
- * CLI supplies callId for correlation. The host owns the operation ID,
- * result screening and the decision to allow another read. */
-export interface ApprovedReadCatalog {
-  tools: readonly { name: string; description: string; inputSchema: Data }[];
-  /** Omit to require at least one read, even if the agent already has context. */
-  reviewWithoutRead?: ReviewReply;
-  /** Decline a read that would need more calls than remainingAfter allows. */
-  prepare(name: string, args: Data, call: { callId: string; remainingAfter: number }): ExecuteRead | undefined;
 }
 
 export type ReadBridge = Awaited<ReturnType<typeof openReadCatalog>>;
@@ -86,8 +65,6 @@ export async function openReadBridge(read: ApprovedRead) {
     },
   }, read, 1);
 }
-
-const MAX_READS = 12;
 
 type Access = Pick<ApprovedRead, 'signal' | 'authorize'>;
 
@@ -258,10 +235,14 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
     return !signal.aborted && (typeof approval === 'string' ||
       (typeof approval === 'function' && (stage === 'ready' || stage === 'done')));
   }
-  function accepts(text: string) {
+  async function verifyReply(text: string) {
+    const review = approval;
+    const count = calls.size;
     if (!released() || !validText(text)) return false;
-    if (typeof approval !== 'function') return text === approval;
-    return approval(text) === true && !signal.aborted;
+    const decision = typeof review === 'function' ? await review(text, signal) : text === review;
+    if (decision !== true) return false;
+    // Even if the same reviewer is reused, a later read retires this decision.
+    return await allowed() && released() && count === calls.size && review === approval;
   }
   let closing: Promise<void> | undefined;
   return {
@@ -270,7 +251,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       headers: [{ name: 'Authorization', value: credential.toString() }],
     },
     ready, permission, complete,
-    released, accepts,
+    released, verifyReply,
     revoke,
     close() {
       revoke();
