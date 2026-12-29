@@ -141,6 +141,7 @@ export function buildTagStateStores(
     ...stores,
     testRuns: new TestRunStoreLogic(db, stores.usage),
     work: new WorkStoreLogic(db, {
+      onExpiredSubmission(_db, runId) { stores.turnJobs.holdExpiredWorkspaceTurn(runId); },
       env: {
         TAG_RUN_BODY_RETENTION_DAYS:
           typeof env.TAG_RUN_BODY_RETENTION_DAYS === 'string'

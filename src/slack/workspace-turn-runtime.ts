@@ -1,7 +1,7 @@
 import { selectWorkspaceTurn, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
 import {
-  WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver, confirmWorkspaceReply,
+  WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
 import { webTurnSubject, type SlackInstallationExecutionContext } from './installation-execution.ts';
@@ -100,7 +100,7 @@ export async function resumeWorkspaceTurn(
     async confirmDelivery() {
       if (!confirm || !await current()) throw new WholeTurnFailure('authority');
       await confirm();
-      if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
+      if (!await current()) throw new WholeTurnFailure('authority');
     },
     async execute({ message, turnId, execution, ...observer }: Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'>) {
       const request: WorkspaceReadContext = {
@@ -115,13 +115,13 @@ export async function resumeWorkspaceTurn(
       const input = prepared.input({ message, turnId, execution }, catalog);
       const target = workspaceTurnTarget(input);
       const ports = await host.connect(context, input, target, catalog);
-      const authorized = confirmWorkspaceReply(ports.host, input);
-      const driver = createWorkspaceTurnDriver(ports.host, ports.runner);
+      let authorized: (() => Promise<void>) | undefined;
+      const driver = createWorkspaceTurnDriver(ports.host, ports.runner, check => { authorized = check; });
       revoke = () => driver.stop(target);
       const result = await driver.execute({
         ...observer, ...input, dispatchAllowed: async () => await current() && !await stopped(),
       });
-      if (!await current()) throw new WholeTurnFailure('authority');
+      if (!authorized || !await current()) throw new WholeTurnFailure('authority');
       confirm = authorized;
       return result;
     },

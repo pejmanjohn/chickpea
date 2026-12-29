@@ -61,6 +61,9 @@ import {
 } from './types.ts';
 
 interface WorkStoreOptions {
+  /** Synchronous adapter update inside the transaction holding this run.
+   * Use this connection only. An expired submission never reaches the run driver’s handler. */
+  onExpiredSubmission?: (db: StateDb, runId: RunId) => undefined;
   now?: () => number;
   env?: Record<string, string | undefined>;
 }
@@ -73,6 +76,7 @@ const MAX_CONTENT_BYTES = 262_144;
 
 export class WorkStoreLogic {
   private readonly audit: AuditStoreLogic;
+  private readonly onExpiredSubmission: WorkStoreOptions['onExpiredSubmission'];
   private readonly now: () => number;
   private readonly env: Record<string, string | undefined>;
 
@@ -80,6 +84,7 @@ export class WorkStoreLogic {
     private readonly db: StateDb,
     options: WorkStoreOptions = {},
   ) {
+    this.onExpiredSubmission = options.onExpiredSubmission;
     this.now = options.now ?? Date.now;
     this.env = options.env ?? process.env;
     const install = schemaInstallRequired(db);
@@ -808,6 +813,7 @@ export class WorkStoreLogic {
           'execution_lease_expired_after_submit',
           'failure',
         );
+        this.onExpiredSubmission?.(this.db, runId);
         continue;
       }
       const nextStatus = row.status === 'response_ready'

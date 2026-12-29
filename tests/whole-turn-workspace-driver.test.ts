@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
 import {
-  confirmWorkspaceReply, createWholeTurnDriver, createWorkspaceTurnDriver, wholeTurnTarget, workspaceTurnTarget,
+  createWholeTurnDriver, createWorkspaceTurnDriver, wholeTurnTarget, workspaceTurnTarget,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from '../src/slack/whole-turn-driver.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -63,7 +63,7 @@ function fixture(t: TestContext) {
   };
   const host = () => protectedWholeTurnHost(owner, async target => live.get(target.key), 15_000);
   const driver = () => createWorkspaceTurnDriver(host(), runner);
-  return { input, pilot, admit, slots, host, driver, legacy: () => createWholeTurnDriver(host(), runner) };
+  return { input, pilot, admit, slots, host, runner, driver, legacy: () => createWholeTurnDriver(host(), runner) };
 }
 
 test('the pilot and workspace drivers reject each other’s records and share a single execution reservation', async t => {
@@ -134,8 +134,9 @@ test('a changed requester, selection or audience cannot reuse a workspace settle
   const { input } = f;
   const target = workspaceTurnTarget(input);
   const live = f.admit(input, target);
-  await f.driver().execute(input);
-  const confirm = confirmWorkspaceReply(f.host(), input);
+  let confirm: (() => Promise<void>) | undefined;
+  await createWorkspaceTurnDriver(f.host(), f.runner, check => { confirm = check; }).execute(input);
+  assert(confirm);
   await confirm();
   const saved = structuredClone(f.slots.get(target.key));
   for (const patch of [
@@ -177,5 +178,69 @@ test('workspace authority is checked again after dispatch approval and before sa
     onSettlementObserved: () => assert.fail('a changed selection cannot publish'),
   }), { kind: 'authority' });
   assert.partialDeepStrictEqual(f.slots.get(target.key)?.checkpoint, { kind: 'running' });
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
+});
+
+test('workspace completion reads never reserve, observe or change an unfinished or refused slot', async t => {
+  const f = fixture(t);
+  const target = workspaceTurnTarget(f.input);
+  f.admit(f.input, target);
+  const host = f.host();
+  const { fence: _fence, ...address } = target;
+  const receipt = { ...address, receiptId: 'receipt' };
+  const absent = async () => {
+    const before = structuredClone(f.slots.get(target.key));
+    assert.equal(await host.readSettlement(target), undefined);
+    assert.deepEqual(f.slots.get(target.key), before);
+  };
+  await absent();
+  assert.deepEqual(await host.claim(target, async () => {}), { kind: 'reserved' });
+  await absent();
+  await host.recordReceipt(target, receipt);
+  await absent();
+  await host.reject(target, receipt);
+  await assert.rejects(host.readSettlement(target), { kind: 'settlement_refused' });
+  assert.deepEqual(f.pilot.events, []);
+});
+
+test('original and reattached workspace answers require the same saved receipt, result and live grant', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  const target = workspaceTurnTarget(f.input);
+  const live = f.admit(f.input, target);
+  const checks: Array<() => Promise<void>> = [];
+  const driver = createWorkspaceTurnDriver(host, f.runner, check => checks.push(check));
+  const first = await driver.execute(f.input);
+  assert.deepEqual(await driver.execute(f.input), first);
+  assert.equal(checks.length, 2);
+  const before = structuredClone(f.slots.get(target.key));
+  const read = host.readSettlement.bind(host);
+  for (const confirm of checks) {
+    await confirm();
+    const saved = await read(target);
+    assert(saved);
+    const { receipt, answer } = saved;
+    for (const change of [
+      undefined,
+      { ...saved, receipt: { ...receipt, receiptId: 'other' } },
+      { ...saved, answer: { ...answer, text: 'different' } },
+      { ...saved, answer: { ...answer, returnedModel: 'gemini-4-neon' as const } },
+      { ...saved, answer: { ...answer, usage: null } },
+    ]) {
+      host.readSettlement = async () => change;
+      await assert.rejects(confirm(), { kind: 'settlement_refused' });
+    }
+    host.readSettlement = async subject => {
+      const value = await read(subject);
+      live.actorId = 'other';
+      return value;
+    };
+    await assert.rejects(confirm(), { kind: 'authority' });
+    live.actorId = f.input.route.memberId;
+    host.readSettlement = read;
+  }
+  assert.deepEqual(f.slots.get(target.key), before);
+  f.pilot.flags.now += 15_000;
+  await assert.rejects(checks[0]!(), { kind: 'authority' });
   assert.deepEqual(f.pilot.events, ['start', 'observe']);
 });
