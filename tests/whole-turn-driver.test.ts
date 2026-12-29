@@ -568,3 +568,13 @@ test('reading an absent or stopped completion never creates a reservation', asyn
   assert.deepEqual(f.read.get(target.key), stopped);
   assert.deepEqual(f.events, []);
 });
+
+test('the private pilot still executes and reattaches without workspace confirmation', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  const read = t.mock.method(host, 'readSettlement', async () => assert.fail('unexpected workspace lookup'));
+  const pilot = createWholeTurnDriver(host, f.runner);
+  assert.deepEqual(await pilot.execute(request()), await pilot.execute(request()));
+  assert.deepEqual(f.events, ['start', 'observe']);
+  assert.equal(read.mock.callCount(), 0);
+});

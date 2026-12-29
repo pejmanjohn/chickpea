@@ -62,7 +62,7 @@ import {
 
 interface WorkStoreOptions {
   /** Synchronous adapter update inside the transaction holding this run.
-   * Use this connection only. No handler is called for an ambiguous run. */
+   * Use this connection only. An expired submission never reaches the run driver’s handler. */
   onExpiredSubmission?: (db: StateDb, runId: RunId) => undefined;
   now?: () => number;
   env?: Record<string, string | undefined>;

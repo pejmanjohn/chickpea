@@ -280,6 +280,7 @@ export function getWorkStore(env?: PlatformEnv): WorkStore {
       onExpiredSubmission(db, runId) {
         // The cached Slack store owns a different SQLite connection.
         // Attach existing rows only, under Work's write transaction.
+        // Only ledger jobs qualify. Web Chat's cached checks are legacy-only.
         if (tableExists(db, 'turn_jobs')) new TurnJobStoreLogic(attachStateDb(db)).holdExpiredWorkspaceTurn(runId);
       },
     }),

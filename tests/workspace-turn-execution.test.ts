@@ -22,7 +22,7 @@ import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-l
 const installationId = 'installation_workspace';
 const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, { installationId });
 
-for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'lost result', 'detach']) {
+for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'lost result', 'read unavailable', 'detach']) {
   test('a workspace DM uses Antigravity without Flue or a Google key, ' + scenario, async t => {
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
@@ -81,6 +81,9 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
             target, actorId: resolution.membership.id, route: ctx.route, turnId: ctx.turnId,
             conversationKey: input.conversationKey,
           } : undefined);
+          if (scenario === 'read unavailable') {
+            host.readSettlement = async () => { throw new Error('Store unavailable'); };
+          }
           const runner = antigravityRunner({
             target, catalog, launch, signal: AbortSignal.timeout(10_000), current: ctx.current, authorized: ctx.current,
             async claim(subject, message) {
@@ -140,10 +143,11 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
           return undefined;
         },
       });
-      if (scenario === 'lost result') {
+      if (scenario === 'lost result' || scenario === 'read unavailable') {
         await assert.rejects(running, { recoveryRequired: true });
         assert.equal(launch.mock.callCount(), 1);
-        assert.equal(checkpoint, undefined);
+        if (scenario === 'lost result') assert.equal(checkpoint, undefined);
+        else assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'settled' } });
         assert.deepEqual(replies, []);
         assert.equal(work.latestRunExecution(run.id)?.rawSettlementStatus, 'whole_turn_succeeded');
         assert.notEqual(work.getRun(run.id)?.deliveryStatus, 'delivered');

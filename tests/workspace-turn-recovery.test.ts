@@ -108,6 +108,14 @@ test('the state owner holds a settled workspace execution and its job in one exp
     rawSettlementStatus: 'whole_turn_succeeded', finishedAt: now,
   });
   const before = work.getRun(runId);
+  // Expiry happens in the same transaction that claims an unrelated turn.
+  const other = turnJob('other', 'ledger');
+  other.turn.channelId = other.assignment.channelId = 'C_OTHER';
+  other.assignment.model = antigravityModel;
+  const ordinary = work.admitShadowRun(prepareSlackShadowAdmission({
+    turn: other.turn, assignment: other.assignment, admittedAt: now, sourceVisibility: 'public', executionAuthority: 'ledger',
+  })).run;
+  assert(turnJobs.enqueue({ ...other, runId: ordinary.id }));
   const mark = turnJobs.markRecoveryRequired.bind(turnJobs);
   const unavailable = t.mock.method(turnJobs, 'markRecoveryRequired', (id: string, reason: string) => {
     mark(id, reason);
@@ -119,7 +127,9 @@ test('the state owner holds a settled workspace execution and its job in one exp
   assert.deepEqual(turnJobs.listRecoveryRequired(), []);
   unavailable.mock.restore();
 
-  assert.equal(claim(now + 60_002), undefined);
+  assert.deepEqual(work.getRun(ordinary.id), ordinary);
+  assert.equal(claim(now + 60_002)?.run.id, ordinary.id);
+  assert.equal(turnJobs.getPendingByRunId(ordinary.id)?.id, other.id);
   assert.equal(work.getRun(runId)?.status, 'recovery_required');
   assert.deepEqual(work.listRunExecutions(runId), [execution]);
   assert.equal(turnJobs.getPendingByRunId(runId), undefined);
