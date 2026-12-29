@@ -1,5 +1,5 @@
 import { opaqueId } from '../src/work/admission.ts';
-import { claudeSource, codexSource } from './fixtures/workspace-source.ts';
+import { workspaceSource } from './fixtures/workspace-source.ts';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { getCurrentSystemPrompt, type Message, fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from '@earendil-works/pi-ai';
@@ -44,6 +44,9 @@ const grant = { providerId: 'local-stub' as const, installationId: 'test', runId
   credentialRefId: 'workspace', credentialVersion: 1, fundingSource: 'customer' as const };
 
 async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv) {
+  // A source is valid for 15 seconds. Earlier cases can take longer than
+  // that under load, so give each case its own grant.
+  const source = await workspaceSource(engine === 'codex' ? 'openai' : 'anthropic');
   const model = engine === 'claude-code' ? 'anthropic/claude-sonnet-4-6'
     : env ? 'openai/gpt-6-astra' : 'openai/gpt-5.5';
   const id = model.split('/')[1]!;
@@ -165,7 +168,7 @@ async function fixture(t: TestContext, engine: NativeEngineId, env?: PlatformEnv
             if (sent.length && fail === 'stop') return 'stopped';
             if (sent.length && fail === 'cleared') return 'agent_changed';
             if (sent.length && fail === 'changed') return 'route_changed';
-            return { kind: 'workspace', source: engine === 'codex' ? codexSource : claudeSource };
+            return { kind: 'workspace', source };
           },
         },
       });
