@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { installationRefusesWork } from '../config/installation-admission.ts';
+import { installationRefusesWork, INSTALLATION_ADMISSION_TTL_MS } from '../config/installation-admission.ts';
 import { unplacedDmAccessOf } from '../config/types.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import { activeConnectionMembership, connectionActorMatches } from '../connections/runtime.ts';
-import { storeInstallationIdentity } from '../identity/installation-binding.ts';
+import { requireInstallationScope } from '../config/installation-scope.ts';
+import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
@@ -12,7 +13,16 @@ import { prepareSlackShadowAdmission } from './work-admission.ts';
 import type { TurnJob } from './turn-job-types.ts';
 import { wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget } from './whole-turn-driver.ts';
 
-type Stores = Pick<TagStateStores, 'config' | 'identity' | 'installationBinding' | 'turnJobs' | 'work'>;
+type Stores = Pick<TagStateStores, 'config' | 'identity' | 'turnJobs' | 'work'>;
+
+// New ingress features need an explicit decision before the pilot can carry them.
+const turnFields = new Set([
+  'workspaceId', 'channelId', 'channelType', 'eventId', 'messageTs', 'threadTs', 'source', 'contextMode',
+  'userId', 'actorMembershipId', 'speaker', 'text', 'requesterTimezone', 'sharedChannel',
+]);
+const assignmentFields = new Set([
+  'workspaceId', 'channelId', 'agentId', 'agent', 'ownerIncarnation', 'runtimeContract', 'model', 'effort',
+]);
 
 /** Check only a verified, original human DM. A member's ability to edit or DM
  * another person's Agent never gives them that person's subscription. */
@@ -22,21 +32,19 @@ export function wholeTurnOwner(
   const { workspaceId, channelId, userId, actorMembershipId } = turn;
   if (!actorMembershipId || !userId || !turn.text.trim() || turn.source !== 'dm_message' ||
       turn.channelType !== 'im' || !/^D[A-Z0-9]+$/.test(channelId) || turn.sharedChannel ||
-      turn.dmBotUserId || turn.speaker?.kind !== 'chickpea_as_agent' || turn.channelMembership ||
-      turn.contextMode === 'channel_history' || turn.reaction || turn.reactionTargetTs || turn.reactionTargetText ||
-      turn.attachments?.length || turn.attachmentIntake || turn.agentAsk ||
-      turn.frontDesk || turn.uiResponse || turn.coAddressed || turn.edit || turn.setupWake ||
-      turn.managementApprovalProposalId || turn.managementProposalPending || turn.approvedBrowserActionId ||
+      turn.speaker?.kind !== 'chickpea_as_agent' || !['thread', 'dm_history'].includes(turn.contextMode) ||
       assignment.workspaceId !== workspaceId || assignment.channelId !== channelId ||
-      assignment.inAgentAppDm || assignment.threadGuest || assignment.handoffContext || assignment.interactionMode ||
-      assignment.frontDesk || assignment.teammates?.length || assignment.channelRevision !== undefined ||
-      assignment.modelAttribution ||
-      assignment.modelUnavailable || assignment.modelProblem || assignment.modelCredential || assignment.modelRoute) {
+      Object.keys(turn).some(key => !turnFields.has(key)) ||
+      Object.keys(assignment).some(key => !assignmentFields.has(key))) {
     return undefined;
   }
 
   const { config, identity } = stores;
-  const { installationId, organizationId } = storeInstallationIdentity(stores.installationBinding, env);
+  const scope = requireInstallationScope(env);
+  if (!scope) return undefined;
+  const binding = InstallationBindingLogic.read(config.db);
+  if (!binding || binding.installationId !== scope.installationId) return undefined;
+  const { installationId, organizationId } = binding;
   const installed = config.getWorkspaceInstallation(workspaceId);
   if (!installed || installed.health !== 'healthy' || installed.teamId !== workspaceId ||
       installed.runtimeContract !== 'chickpea-v1' || assignment.runtimeContract !== installed.runtimeContract ||
@@ -67,7 +75,8 @@ export function wholeTurnOwner(
     installationId, workspaceId, memberId: member.id, agentId: agent.id,
     agentRevision: opaqueId('revision', JSON.stringify([
       agent.credentialIncarnation, agent.revision, linked.binding.id, linked.binding.revision,
-      overlay?.membershipVersion, installed.revision, route.ownerIncarnation, route.revision,
+      member.role, member.status, member.updatedAt, overlay?.membershipVersion,
+      installed.revision, route.ownerIncarnation, route.revision,
     ])),
   };
 }
@@ -88,7 +97,8 @@ interface WholeTurnLease {
   leaseOwner: string;
   grant(key: string): Promise<WholeTurnGrant | undefined>;
   /** Synchronous, from this same state database. Only the exact pending
-   * launch reservation can return true. Stop always revokes it. */
+   * launch reservation can return true. Stop always revokes it.
+   * Use a plain read. Node transactions cannot nest. */
   reserved(target: WholeTurnTarget): boolean;
 }
 
@@ -102,8 +112,12 @@ export function wholeTurnAuthority(
 
   async function checkGrant(target: WholeTurnTarget) {
     try {
+      const start = clock();
+      if (await installationRefusesWork(env)) return undefined;
       const grant = await lease.grant(target.key);
-      if (grant && !await installationRefusesWork(env)) return grant;
+      if (!grant || await installationRefusesWork(env)) return undefined;
+      const elapsed = clock() - start;
+      if (elapsed >= 0 && elapsed < INSTALLATION_ADMISSION_TTL_MS) return grant;
     } catch { /* Grant or registry unavailable. Never forward a host error. */ }
     return undefined;
   }
@@ -113,7 +127,7 @@ export function wholeTurnAuthority(
         !isDeepStrictEqual(grant.admitted, target)) return undefined;
     const job = stores.turnJobs.getPendingByRunId(runId);
     if (!job || job.runId !== runId || job.executionAuthority !== 'ledger' || job.stop || job.fold ||
-        job.handoff || job.earlyEngine || job.recoveryReason || job.agentInstanceId || job.dispatchStartedAt !== undefined ||
+        job.executor || job.handoff || job.earlyEngine || job.recoveryReason || job.agentInstanceId || job.dispatchStartedAt !== undefined ||
         job.dispatchEnvelope || job.dispatchReceipt ||
         job.runtimePlan || job.flueSettlement) return undefined;
     const owner = wholeTurnOwner(stores, env, job);
@@ -173,18 +187,21 @@ export function wholeTurnAuthority(
 
   const current: WholeTurnHost['current'] = async target => {
     const grant = await checkGrant(target);
-    return grant && local(target, grant, clock())?.authority;
+    try { return grant && local(target, grant, clock())?.authority; }
+    catch { return undefined; }
   };
 
   async function claim(target: WholeTurnTarget, message: string) {
     const grant = await checkGrant(target);
     if (!grant) return false;
-    return stores.work.claimRunExecutionInvocation({
-      executionId, fencingToken: target.fence, invokedAt: clock(),
-    }, () => {
-      const live = local(target, grant, clock());
-      return live !== undefined && live.message === message && lease.reserved(live.authority.target) === true;
-    });
+    try {
+      return stores.work.claimRunExecutionInvocation({
+        executionId, fencingToken: target.fence, invokedAt: clock(),
+      }, () => {
+        const live = local(target, grant, clock());
+        return live !== undefined && live.message === message && lease.reserved(live.authority.target) === true;
+      });
+    } catch { return false; }
   }
 
   return { current, claim };

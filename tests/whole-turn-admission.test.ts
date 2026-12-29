@@ -154,6 +154,7 @@ test('an owner or admin who is not the original sender cannot spend the personal
   for (const patch of [
     { speaker: undefined }, { speaker: { kind: 'unavailable' } }, { actorMembershipId: undefined }, { actorMembershipId: 'other' }, { userId: 'UOTHER' },
     { channelType: 'mpim' }, { channelType: 'channel' }, { source: 'app_mention' }, { sharedChannel: true },
+    { futureHostFeature: true }, { interactionIntent: {} }, { sessionThreadTs: 'earlier' },
     { channelId: 'Dweb_aaaaaaaaaaaaaaaa' }, { attachments: [{}] }, { setupWake: {} }, { frontDesk: {} },
     { managementApprovalProposalId: 'proposal' }, { uiResponse: {} }, { agentAsk: {} }, { edit: {} },
   ]) {
@@ -322,6 +323,7 @@ test('when Work reclaims a pre-launch lease the old execution loses authority', 
   assert(claim);
   assert.equal(claim.run.id, f.input.execution.runId);
   assert(claim.fencingToken > f.target.fence);
+  assert.equal(await f.claimLaunch(f.target, f.input.message), false);
   await assert.rejects(f.execute(), { kind: 'authority' });
   assert.equal(f.flags.starts, 0);
 });
@@ -368,4 +370,50 @@ test('a failed delivery retries the saved Work response without granting another
   assert.equal(work.getRunExecution(f.executionId)?.flueSubmissionRef, null);
   assert.equal(f.flags.starts, 1);
   assert.equal(f.flags.observations, 1);
+});
+
+test('an Owner suspending and reactivating a member invalidates the grant even without an access overlay', async t => {
+  const f = await admitted(t);
+  const { identity } = f.stores;
+  const member = f.job.turn.actorMembershipId!;
+  const { resolution: other } = identity.provisionSlackMember({
+    slackTeamId: f.job.turn.workspaceId, slackUserId: 'U87654321',
+  });
+  identity.updateMembershipAuthority({
+    membershipId: other.membership.id, role: 'owner', actorMembershipId: member,
+    authenticationSurface: 'better_auth', correlationId: 'request_new_owner', reasonCode: 'owner_promoted_member',
+  });
+  assert(await f.current(f.target));
+  const change = (status: 'suspended' | 'active') => identity.updateMembershipAuthority({
+    membershipId: member, status, actorMembershipId: other.membership.id,
+    authenticationSurface: 'better_auth', correlationId: 'request_' + status, reasonCode: 'owner_updated_member',
+  });
+  change('suspended');
+  assert.equal(await f.current(f.target), undefined);
+  change('active');
+  assert.equal(identity.getMembershipAccessOverlay(member), undefined);
+  const owner = wholeTurnOwner(f.stores, f.env, f.job);
+  assert(owner);
+  assert.notEqual(owner.agentRevision, f.grant.route.agentRevision);
+  await assert.rejects(f.execute(), { kind: 'authority' });
+  assert.equal(f.flags.starts, 0);
+});
+
+test('a pending or completed transfer to the thread runner bars the pilot', async t => {
+  const f = await admitted(t);
+  assert(await f.current(f.target));
+  assert(f.stores.turnJobs.assignRunner(f.job.id));
+  assert.equal(await f.current(f.target), undefined);
+  f.stores.turnJobs.confirmRunner(f.job.id);
+  assert.equal(f.stores.turnJobs.getPendingByRunId(f.stores.work.getRunExecution(f.executionId)!.runId)?.executor, 'runner');
+  assert.equal(await f.current(f.target), undefined);
+});
+
+test('unreadable local state never leaks through a current check or authorizes launch', async t => {
+  const f = await admitted(t);
+  await f.host.claim(f.target, async () => {});
+  t.mock.method(f.stores.identity, 'getOrganization', () => { throw new Error('private local detail'); });
+  await assert.rejects(f.execute(), { kind: 'authority', message: 'Whole-turn authority unavailable.' });
+  assert.equal(await f.claimLaunch(f.target, f.input.message), false);
+  assert.equal(f.stores.work.getRunExecution(f.executionId)?.modelInvocationStatus, 'ready');
 });
