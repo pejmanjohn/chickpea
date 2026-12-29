@@ -5,7 +5,10 @@ import { MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-ca
 
 const name = v.pipe(v.string(), v.minLength(1), v.maxLength(256));
 const text = v.pipe(v.string(), v.maxLength(16_384), v.check(value => !!value.trim()));
-const data = v.record(v.string(), v.unknown());
+// Keep every property of the JSON object for the tool's own validation.
+// A record parser can turn arrays into objects or omit some field names.
+const data = v.custom<Record<string, unknown>>(value =>
+  value !== null && typeof value === 'object' && !Array.isArray(value));
 const binding = { version: v.literal(1), id: v.pipe(v.string(), v.uuid()) };
 const header = { ...binding, sequence: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_READS + 1)) };
 const description = v.strictObject({

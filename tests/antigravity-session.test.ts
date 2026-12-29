@@ -25,8 +25,9 @@ function fixture(t: TestContext, screen: Screen = fixed, context?: Review) {
   const authority = { live: true };
   const owner = createReadSession({
     tools: [tool], ...(context && { reviewWithoutRead: context }),
-    prepare(name, { key }, meta) {
-      if (name !== tool.name || typeof key !== 'string' || !key.trim()) return;
+    prepare(name, args, meta) {
+      const { key } = args;
+      if (name !== tool.name || Object.keys(args).length !== 1 || typeof key !== 'string' || !key.trim()) return;
       return async operation => {
         history.push({ key, ...meta });
         return screen(key, operation);
@@ -158,13 +159,42 @@ test('a session cannot borrow another owner or use an unrecognized response', as
 });
 
 test('the owner checks the submitted tool, order, argument budget and remaining allowance independently', async t => {
-  for (const change of [{ name: 'other' }, { sequence: 2 }, { remainingAfter: 99 }, { args: { key: 'x'.repeat(32_769) } }]) {
+  for (const change of [
+    { name: 'other' }, { sequence: 2 }, { remainingAfter: 99 },
+    { args: { key: 'x'.repeat(32_769) } }, { args: { key: 'x'.repeat(131_073) } },
+  ]) {
     const f = fixture(t);
     const remote = f.connect(request => f.owner.exchange(copy({ ...request as object, ...change })));
     await refused(() => read(remote, 'order'));
     assert.equal(f.history.length, 0);
     assert.equal(f.owner.approved(exact), false);
   }
+});
+
+test('tool validation receives the complete object and never an array', async t => {
+  const f = fixture(t);
+  const extra = f.remote.prepare(tool.name, { key: 'order', constructor: 'company' }, call(1));
+  assert(extra);
+  await refused(() => extra(signal));
+  assert.equal(f.history.length, 0);
+  assert.equal(f.requests.length, 1);
+  const prepared: object[] = [];
+  const { descriptor, exchange } = createReadSession({
+    tools: [tool], prepare(_, args) { prepared.push(args); return; },
+  }, { signal, authorize: async () => true });
+  await refused(() => exchange({
+    version: 1, id: descriptor.id, kind: 'read', name: tool.name, args: ['order'], sequence: 1, callId: 'first',
+  }));
+  assert.deepEqual(prepared, []);
+});
+
+test('an operation arriving after final review retires the approval and cannot run', async t => {
+  const f = fixture(t, fixed, () => true);
+  assert(await f.remote.reviewWithoutRead!(exact, signal));
+  assert(f.owner.approved(exact));
+  await refused(() => read(f.connect(), 'extra'));
+  assert.equal(f.owner.approved(exact), false);
+  assert.equal(f.history.length, 0);
 });
 
 test('loss of a read response does not cause a second send or a fallback answer', async t => {
