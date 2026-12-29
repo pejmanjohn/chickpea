@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
-import { configureInstallationAdmission, InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
+import {
+  configureInstallationAdmission, INSTALLATION_ADMISSION_TTL_MS, InstallationNotAdmittedError,
+  resetInstallationAdmissionForTests,
+} from '../src/config/installation-admission.ts';
 import { InstallationContextError, installationOwnershipOf, installationObjectName } from '../src/config/installation-scope.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
@@ -143,10 +146,13 @@ test('the private read uses only the admitted installation and its current accou
 test('a hosted read screens and sends only its installation’s current bearer and stops on suspension', async t => {
   const { a, b } = pair();
   t.after(() => { a.storage.database.close(); b.storage.database.close(); });
-  configureInstallationAdmission(async () => 'admitted');
-  t.after(() => configureInstallationAdmission(undefined));
+  let now = Date.now();
+  let suspended = false;
+  resetInstallationAdmissionForTests({ now: () => now });
+  t.after(() => resetInstallationAdmissionForTests());
+  configureInstallationAdmission(async id => suspended && id === a.installationId ? 'refused' : 'admitted');
   const sent: string[] = [];
-  await withCloudflareUserAgent(async () => {
+  const outside = await withCloudflareUserAgent(async () => {
     let key = 'fixture-only-orders-first';
     const otherKey = 'fixture-only-orders-second';
     const read = orders(await seed(a, key), { env: a.env, installation: installationOwnershipOf(a.env)! },
@@ -158,11 +164,18 @@ test('a hosted read screens and sends only its installation’s current bearer a
     key = 'fixture-only-orders-rotated';
     await saveConnectionAccountSecret('fixture_orders', key, a.env, localSettingsPort(a.stores));
     assert.equal(await read(), 'Tuesday');
-    configureInstallationAdmission(async id => id === a.installationId ? 'refused' : 'admitted');
+    suspended = true;
+    now += INSTALLATION_ADMISSION_TTL_MS;
+    // A refused lookup must stop before even screening the saved bearer.
+    key = 'never-screen-this-credential';
     await assert.rejects(read(), InstallationNotAdmittedError);
     assert.equal(await otherRead(), 'Tuesday');
+    configureInstallationAdmission(undefined);
+    await assert.rejects(read(), InstallationNotAdmittedError);
     assert.equal(sent.length, 4);
+    return otherRead;
   });
+  await assert.rejects(outside(), InstallationContextError);
 });
 
 test('a private hosted read cannot use missing, unscoped, mismatched, malformed or Node bindings', async t => {

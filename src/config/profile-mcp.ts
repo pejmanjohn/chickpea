@@ -603,15 +603,19 @@ function runtimeMcpDeclarationStillAllowed(
 // fall through to an ambient Flue context or the local Node singleton.
 function hostedPrivateReadEnv(hosted: { env: PlatformEnv; installation: InstallationOwnership } | undefined) {
   const env = hosted?.env;
-  if (!env || !isCloudflareTarget()) {
-    throw new InstallationContextError('installation_context_missing', 'Hosted reads require scoped Worker bindings.');
-  }
-  const installation = parseInstallationOwnership(hosted?.installation);
-  assertInstallationOwnership(installation, env);
-  return async () => {
-    assertInstallationOwnership(installation, env);
-    await requireInstallationAdmitted(installation.installationId);
+  const worker = () => {
+    if (!env || !isCloudflareTarget()) {
+      throw new InstallationContextError('installation_context_missing', 'Hosted reads require scoped Worker bindings.');
+    }
     return env;
+  };
+  const scoped = worker();
+  const installation = parseInstallationOwnership(hosted?.installation);
+  assertInstallationOwnership(installation, scoped);
+  return async () => {
+    assertInstallationOwnership(installation, worker());
+    await requireInstallationAdmitted(installation.installationId);
+    return worker();
   };
 }
 
