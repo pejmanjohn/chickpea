@@ -9,12 +9,12 @@ import type { TagStateStores } from '../state/tag-state-stores.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
-import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
 import { slackConversationKey } from './thread-key.ts';
 import { prepareSlackShadowAdmission } from './work-admission.ts';
 import type { TurnJob } from './turn-job-types.ts';
 import {
-  wholeTurnCheckpoint, WholeTurnFailure, wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget,
+  wholeTurnCheckpoint, WholeTurnFailure, wholeTurnReplyText, wholeTurnTarget,
+  type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
 
 type Stores = Pick<TagStateStores, 'config' | 'identity' | 'turnJobs' | 'work'>;
@@ -245,9 +245,7 @@ interface PublicationLease extends Lease {
 const method = 'whole_turn_private_reply';
 
 export function wholeTurnReply(turn: Pick<TurnJob['turn'], 'channelId' | 'threadTs'>, answer: string) {
-  const approvedOutput = canonicalSlackReplyText(answer, 'plain_text');
-  const text = escapeSlackControlCharacters(approvedOutput);
-  if (!text.trim() || text.length > 4_000) throw new WholeTurnFailure('unsupported');
+  const { approvedOutput, text } = wholeTurnReplyText(answer);
   const payload = {
     channel: turn.channelId, thread_ts: turn.threadTs, text,
     mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none',
@@ -283,7 +281,8 @@ export async function publishWholeTurn(
       const approved = work.getContent(run.policyApprovedOutputRef, now);
       const rendered = work.getContent(run.renderedPayloadRef, now);
       const expected = wholeTurnReply(live.turn, settled.answer.text);
-      if (approved?.sensitivity !== 'private' || approved.body !== expected.approvedOutput ||
+      if (settled.answer.text !== expected.approvedOutput ||
+          approved?.sensitivity !== 'private' || approved.body !== expected.approvedOutput ||
           rendered?.sensitivity !== 'private' || rendered.body !== expected.renderedPayload ||
           sha256HexNode(rendered.body) !== permit.renderDigest) return false;
       body = rendered.body;
