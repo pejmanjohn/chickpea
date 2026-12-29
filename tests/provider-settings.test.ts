@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { resolveModel } from '@flue/runtime/internal';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { GEMINI_SUGGESTIONS } from '../src/config/gemini-models.ts';
 import type { AuthPrincipal } from '../src/auth/types.ts';
 import {
   invalidateProviderKeyCache,
@@ -1153,8 +1154,10 @@ test('models endpoint names each suggestion it knows and leaves the rest unnamed
     const names = (id: string) => providers.find((provider) => provider.id === id)?.modelNames;
     assert.equal(names('openai')?.['openai/gpt-6.1-terra'], 'GPT-6.1 Terra');
     assert.equal(names('google')?.['google/gemini-4-carbon'], 'Gemini Carbon');
+    assert.equal(names('google')?.['google/gemini-4-neon'], 'Gemini Neon');
+    assert.equal(names('google')?.['google/gemini-helium'], 'Gemini Helium');
     assert.deepEqual(providers.find(({ id }) => id === 'google')?.suggestions,
-      ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite']);
+      GEMINI_SUGGESTIONS);
     assert.equal(names('cloudflare')?.['cloudflare/@cf/zai-org/glm-4.7-flash'], 'GLM-4.7-Flash');
     assert.deepEqual(names('openrouter'), {
       'openrouter/deepseek/deepseek-v4.1-flash': 'DeepSeek: DeepSeek V4.1 Flash',

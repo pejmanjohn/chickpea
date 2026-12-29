@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { GEMINI_SUGGESTIONS } from '../src/config/gemini-models.ts';
 import { PROVIDER_KEY_SETTING_KEYS, invalidateProviderKeyCache } from '../src/config/provider-keys.ts';
 import { SqliteSettingsStore } from '../src/config/settings-store.ts';
 import { SqliteConfigStore } from '../src/config/store.ts';
@@ -210,13 +211,12 @@ test('a saved Gemini 4 Argon pin stays named and editable without adding it to a
       const { body } = await request('/admin/api/models');
       return (body.providers as Array<{ id: string; suggestions: string[] }>).find(p => p.id === 'google')?.suggestions;
     };
-    const choices = [carbon, 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'];
-    assert.deepEqual(await offered(), choices);
+    assert.deepEqual(await offered(), GEMINI_SUGGESTIONS);
     const path = '/admin/api/workspace-model-default';
     assert.equal((await request(path, 'PUT', { modelId: argon, expectedRevision: 1 })).status, 400);
     await config.putWorkspaceModelDefault({ workspaceId: 'T_EFFORT', modelId: argon, provenance: 'admin_selected' }, 1);
     const pinned = await config.updateAgent('agent_base', { model: argon }, 1);
-    assert.deepEqual(await offered(), choices);
+    assert.deepEqual(await offered(), GEMINI_SUGGESTIONS);
     const saved = await request(path, 'PUT', { modelId: argon, expectedRevision: 2, effort: 'medium' });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
     const current = saved.body.workspaceDefault as Record<string, unknown>;

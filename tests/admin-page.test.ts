@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import { adminUiStylesheet, renderAdminPageWithInlineAssets as renderAdminPage } from './helpers/admin-ui.ts';
 import type { AdminFirstRun, AdminOnboardingPage } from '../src/admin/page.ts';
+import { GEMINI_SUGGESTIONS } from '../src/config/gemini-models.ts';
 import { connectorSkillsForConnections, type ConnectorSkillScope } from '../src/config/connector-skills.ts';
 import {
   CONNECTION_CATALOG_PRESETS,
@@ -22570,7 +22571,7 @@ test('Google onboarding recommends Flash even though Carbon is the first choice'
     onboarding: { ...onboardingAt('choose_model'), providerId: 'google' },
     modelProviders: [{
       id: 'google', configured: true, source: 'stored',
-      suggestions: ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'],
+      suggestions: GEMINI_SUGGESTIONS,
     }],
   });
   await flushAsync();
