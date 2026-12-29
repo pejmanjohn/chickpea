@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 
+import { attemptFailureFacts } from '../src/observability/error-facts.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { WorkStoreLogic } from '../src/work/store.ts';
@@ -70,6 +71,15 @@ for (const variant of ['empty', 'different_epoch', 'legacy', 'future']) {
     assert.equal(store.getRun('run_missing' as RunId), undefined);
   });
 }
+
+test('the attempt log can identify a refusal without exposing the reservation', t => {
+  const { reserve, store, runId } = setup(t);
+  reserve('private_selection');
+  assert.throws(() => store.getRun(runId), (error: unknown) => {
+    assert.deepEqual(attemptFailureFacts(error), [{ kind: 'WorkStateError', workStateCode: 'work_executor_reserved' }]);
+    return true;
+  });
+});
 
 test('ordinary admission rejects selection fields and a missing column never means ordinary', t => {
   const { db, store, admission, runId } = setup(t);
