@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { openStateDb } from '../src/state/node-state-db.ts';
 import { opaqueId } from '../src/work/admission.ts';
-import { submitRun, type SubmitRunInput } from '../src/work/submit-run.ts';
-import { SqliteWorkStore } from '../src/work/store.ts';
+import { prepareSubmitRun, submitRun, type SubmitRunInput } from '../src/work/submit-run.ts';
+import { SqliteWorkStore, WorkStoreLogic } from '../src/work/store.ts';
 
 const NOW = 1_940_000_000_000;
 
@@ -67,6 +68,90 @@ test('an unfinished legacy Run cannot block a later ledger Run on the same order
 
   assert.equal((await store.getRun(legacy.run.id))?.status, 'admitted');
   assert.equal(claim?.run.id, ledger.run.id);
+});
+
+for (const sameBinding of [true, false]) {
+  const scope = sameBinding ? 'one binding' : 'two bindings';
+  for (const skew of [0, -1]) {
+    test(`admission order survives reversed IDs and a ${skew} ms clock change across ${scope}`, async t => {
+      const store = new SqliteWorkStore(':memory:', { now: () => NOW });
+      t.after(() => store.close());
+      const first = submission('one', 'shared', NOW);
+      const later = submission('two', 'shared', NOW + skew);
+      first.trigger.runId = 'run_zzz_first';
+      later.trigger.runId = 'run_aaa_second';
+      if (sameBinding) {
+        later.work = first.work;
+        later.binding = first.binding;
+      }
+      await submitRun(store, first);
+      await submitRun(store, later);
+      const claim = (ownerId: string, claimedAt: number) =>
+        store.claimNextInteractiveRun({ ownerId, authorityEpoch: 1, leaseDurationMs: 100, claimedAt });
+      assert.equal((await claim('driver_a', NOW))?.run.id, first.trigger.runId);
+      assert.equal(await claim('driver_b', NOW + 1), undefined);
+      const retry = await claim('driver_b', NOW + 101);
+      assert.equal(retry?.run.id, first.trigger.runId);
+      assert.equal(retry?.fencingToken, 2);
+      assert.equal(await claim('driver_c', NOW + 102), undefined);
+      await store.releaseRunLease({
+        runId: retry!.run.id, ownerId: 'driver_b', fencingToken: retry!.fencingToken,
+        outcome: 'settled', terminalDisposition: 'skipped', reasonCode: 'ordering_fixture_done',
+        releasedAt: NOW + 103,
+      });
+      assert.equal((await claim('driver_c', NOW + 104))?.run.id, later.trigger.runId);
+    });
+  }
+}
+
+test('a new arrival with an earlier clock cannot pass a lease, retry or recovery hold', async t => {
+  const store = new SqliteWorkStore(':memory:', { now: () => NOW });
+  t.after(() => store.close());
+  const first = await submitRun(store, submission('head', 'shared', NOW));
+  const claim = (ownerId: string) =>
+    store.claimNextInteractiveRun({ ownerId, authorityEpoch: 1, leaseDurationMs: 100, claimedAt: NOW });
+  const original = await claim('driver_a');
+  assert.equal(original?.run.id, first.run.id);
+  await submitRun(store, submission('later', 'shared', NOW - 10));
+  assert.equal(await claim('driver_b'), undefined);
+  await store.releaseRunLease({
+    runId: first.run.id, ownerId: 'driver_a', fencingToken: original!.fencingToken,
+    outcome: 'requeue', reasonCode: 'ordering_fixture_retry', releasedAt: NOW,
+  });
+  const retry = await claim('driver_b');
+  assert.equal(retry?.run.id, first.run.id);
+  await store.releaseRunLease({
+    runId: first.run.id, ownerId: 'driver_b', fencingToken: retry!.fencingToken,
+    outcome: 'recovery_required', reasonCode: 'ordering_fixture_hold', releasedAt: NOW,
+  });
+  const other = await submitRun(store, submission('free', 'other', NOW + 1));
+  assert.equal((await claim('driver_c'))?.run.id, other.run.id);
+  assert.equal(await claim('driver_d'), undefined);
+});
+
+test('keep a lease and retry that an earlier coordinator granted out of insertion order', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new WorkStoreLogic(db, { now: () => NOW });
+  const earlier = store.admitShadowRun(prepareSubmitRun(submission('first', 'shared', NOW)));
+  const leased = store.admitShadowRun(prepareSubmitRun(submission('second', 'shared', NOW - 1)));
+  // The previous claim query picked the second arrival on its earlier timestamp.
+  db.run(
+    `UPDATE runs SET status = 'preparing_input', lease_owner = 'driver_old',
+       lease_until = ?, fencing_token = 1 WHERE id = ?`,
+    NOW + 100, leased.run.id,
+  );
+  const claim = (claimedAt: number) =>
+    store.claimNextInteractiveRun({ ownerId: 'driver_new', authorityEpoch: 1, leaseDurationMs: 100, claimedAt });
+  assert.equal(claim(NOW + 1), undefined);
+  const retry = claim(NOW + 101);
+  assert.equal(retry?.run.id, leased.run.id);
+  assert.equal(retry?.fencingToken, 2);
+  store.releaseRunLease({
+    runId: leased.run.id, ownerId: 'driver_new', fencingToken: 2, outcome: 'settled',
+    terminalDisposition: 'skipped', reasonCode: 'ordering_fixture_done', releasedAt: NOW + 102,
+  });
+  assert.equal(claim(NOW + 103)?.run.id, earlier.run.id);
 });
 
 function submission(
