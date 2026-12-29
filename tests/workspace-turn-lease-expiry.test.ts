@@ -91,3 +91,70 @@ for (const scenario of ['workspace', 'ordinary', 'already held'] as const) {
     assert.deepEqual(turns.listRecoveryRequired().map(row => [row.id, row.reason]), [[job.id, reason]]);
   });
 }
+
+function retainedWorkspaceTurn(t: TestContext) {
+  // Only the adapter's tables exist. Reading a hold cannot depend on a Work claim.
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const turns = new TurnJobStoreLogic(db);
+  const { turn, assignment } = turnJob('held', 'ledger');
+  assignment.model = antigravityModel;
+  assignment.workspaceTurnKey = 'workspace_turn_v1_' + 'a'.repeat(40);
+  assignment.modelUnavailable = true;
+  const msgKey = 'msg:' + turn.channelId + ':' + turn.messageTs;
+  const job = { id: msgKey, evtKey: 'evt:' + turn.eventId, msgKey, runId: 'run_held', turn, assignment };
+  assert(turns.enqueue({ ...job, executionAuthority: 'ledger' }));
+  turns.recordAttempt(job.id, 1);
+  turns.holdExpiredWorkspaceTurn(job.runId);
+  return { db, turns, job };
+}
+
+test('reading a held workspace turn returns only its admission and leaves the job unavailable to runners', t => {
+  const { db, turns, job } = retainedWorkspaceTurn(t);
+  const changes = db.get('SELECT total_changes()');
+  assert.equal(turns.heldWorkspaceTurn('another_run'), undefined);
+  assert.deepEqual(turns.heldWorkspaceTurn(job.runId), job);
+  assert.deepEqual(db.get('SELECT total_changes()'), changes);
+  assert.deepEqual(turns.runnerView(job.id), { status: 'recovery_required', executor: 'alarm' });
+  assert.equal(turns.getPendingByRunId(job.runId), undefined);
+  assert.deepEqual(turns.listPending(10, 'ledger'), []);
+});
+
+test('a second retained job for the run rules out recovery even if that job was delivered', t => {
+  const { turns, job } = retainedWorkspaceTurn(t);
+  const other = turnJob('other');
+  assert(turns.enqueue({ ...other, runId: job.runId }));
+  assert.equal(turns.heldWorkspaceTurn(job.runId), undefined);
+  turns.markDelivered(other.id);
+  assert.equal(turns.heldWorkspaceTurn(job.runId), undefined);
+});
+
+test('a held workspace read refuses incompatible or unreadable rows without changing them', t => {
+  const { db, turns, job } = retainedWorkspaceTurn(t);
+  for (const change of [
+    "status = 'pending'", 'delivered = 1', "execution_authority = 'legacy'",
+    "recovery_reason = 'slack_installation_unavailable'", 'attempts = 0', 'attempts = 2',
+    "stop_json = '{}'", "fold_json = '{}'", "early_engine_json = '{}'", "runtime_plan_json = '{}'",
+    "agent_instance_id = 'previous'", "dispatch_envelope_json = '{}'", "dispatch_receipt_json = '{}'",
+    "flue_settlement_json = '{}'", 'dispatch_started_at = 1', "submission_id = 'previous'",
+    "turn_envelope_json = '{}'", "observation_json = '{}'",
+    "turn_json = '{'", "assignment_json = '{'",
+    `turn_json = json_set(turn_json, '$.channelId', 'Dweb_abcdefghijklmnop', '$.source', 'dm_message'),
+     assignment_json = json_set(assignment_json, '$.channelId', 'Dweb_abcdefghijklmnop')`,
+    "assignment_json = json_remove(assignment_json, '$.modelUnavailable')",
+    "assignment_json = json_set(assignment_json, '$.workspaceTurnKey', 'partial')",
+    "assignment_json = json_set(assignment_json, '$.model', 'google/other')",
+    "assignment_json = json_set(assignment_json, '$.agent.id', 'different')",
+    "assignment_json = json_set(assignment_json, '$.channelId', 'C_OTHER')",
+    "assignment_json = json_set(assignment_json, '$.workspaceId', 'T_OTHER')",
+    ...['modelCredential', 'modelRoute', 'modelProblem'].map(field =>
+      `assignment_json = json_set(assignment_json, '$.${field}', json('{}'))`),
+  ]) {
+    db.exec('SAVEPOINT original');
+    db.run(`UPDATE turn_jobs SET ${change} WHERE id = ?`, job.id);
+    const changes = db.get('SELECT total_changes()');
+    assert.equal(turns.heldWorkspaceTurn(job.runId), undefined, change);
+    assert.deepEqual(db.get('SELECT total_changes()'), changes, change);
+    db.exec('ROLLBACK TO original; RELEASE original');
+  }
+});

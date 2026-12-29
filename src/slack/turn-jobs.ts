@@ -1,3 +1,4 @@
+import { antigravityModel } from '../config/whole-turn-selection.ts';
 import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureRecord } from './turn-failure-record.ts';
 import { NamedError } from '../core-error.ts';
@@ -2046,6 +2047,41 @@ export class TurnJobStoreLogic {
     if (!row) return undefined;
     const records = parseTurnJobRecords(row);
     return this.decodeRow(row, records);
+  }
+
+  /**
+   * State-owner lookup only. A held request is not a pending job. The owner
+   * still has to match the Work execution, original target and live access.
+   * Count all retained rows for the run, including any delivered sibling.
+   */
+  heldWorkspaceTurn(runId: string) {
+    if (!runId) return;
+    const row = this.db.get(
+      `SELECT id, evt_key, msg_key, turn_json, assignment_json FROM turn_jobs
+       WHERE id = (SELECT MIN(id) FROM turn_jobs WHERE run_id = ? HAVING COUNT(*) = 1)
+         AND execution_authority = 'ledger' AND attempts = 1 AND delivered = 0
+         AND status = 'recovery_required' AND recovery_reason = ?
+         AND stop_json IS NULL AND fold_json IS NULL AND early_engine_json IS NULL
+         AND runtime_plan_json IS NULL AND agent_instance_id IS NULL AND dispatch_started_at IS NULL
+         AND dispatch_envelope_json IS NULL AND dispatch_receipt_json IS NULL AND flue_settlement_json IS NULL
+         AND turn_envelope_json IS NULL AND observation_json IS NULL AND submission_id IS NULL`,
+      runId, workspaceTurnRecovery,
+    );
+    if (!row) return;
+    try {
+      const turn = storedTurn(row.turn_json);
+      const assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
+      if (typeof assignment.workspaceTurnKey !== 'string' || !/^workspace_turn_v1_[0-9a-f]{40}$/.test(assignment.workspaceTurnKey) ||
+          assignment.modelUnavailable !== true || assignment.modelCredential !== undefined ||
+          assignment.modelRoute !== undefined || assignment.modelProblem !== undefined ||
+          assignment.model !== antigravityModel || !assignment.agentId || assignment.agent?.id !== assignment.agentId ||
+          !turn.workspaceId || !turn.channelId || isWebConversationId(turn.channelId) ||
+          turn.workspaceId !== assignment.workspaceId || turn.channelId !== assignment.channelId) return;
+      return { id: String(row.id), evtKey: String(row.evt_key), msgKey: String(row.msg_key), runId, turn, assignment };
+    } catch {
+      // Keep the original hold even if this release cannot decode the job.
+      return;
+    }
   }
 
   /** The conversation of a ledger run's ended turn. */
