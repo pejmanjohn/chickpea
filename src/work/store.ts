@@ -579,6 +579,11 @@ export class WorkStoreLogic {
     validateClaimNextInput(input);
     return this.db.transaction(() => {
       this.reconcileExpiredInteractiveLeases(input.claimedAt, input.authorityEpoch);
+      // One ordering key can span Bindings, each with its own sequence.
+      // Use SQLite insertion order within the key, since clocks can tie or
+      // go backwards. Honor an existing lease unconditionally and finish
+      // previously claimed work first, even if an older coordinator chose
+      // a different head. Creation time still schedules independent keys.
       const row = this.db.get(
         `SELECT r.id
          FROM runs r
@@ -599,8 +604,8 @@ export class WorkStoreLogic {
                AND prior.authority_epoch = r.authority_epoch
                AND prior.status <> 'settled'
                AND (
-                 prior.created_at < r.created_at OR
-                 (prior.created_at = r.created_at AND prior.id < r.id)
+                 prior.lease_owner IS NOT NULL OR
+                 (prior.fencing_token = 0, prior.rowid) < (r.fencing_token = 0, r.rowid)
                )
            )
          ORDER BY r.created_at, r.id
