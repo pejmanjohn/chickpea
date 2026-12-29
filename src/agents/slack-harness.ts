@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
 
-import { nativeToolName } from './native-tool-name.ts';
+import { bindNativeTools, type ToolBinding } from './native-tool-name.ts';
 import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode, rejectedToolName } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
@@ -32,7 +32,7 @@ import { promptMemoryText } from '../slack/web-client-context.ts';
 
 type Command = EngineLinkRequest['command'];
 type StepCommand = Extract<Command, { kind: 'start' | 'result' | 'permit' | 'poll' }>;
-export type ToolBinding = { name: string; alias: string };
+export type { ToolBinding } from './native-tool-name.ts';
 type ToolCall = { name: string; callId: string; args: Record<string, unknown> };
 export type CompletedSlackTool = ToolCall & { output: string; error?: true };
 export type SlackHarnessStep =
@@ -195,17 +195,10 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   // Preserve the narrower scheduled replacement contract.
   const mounted = getCurrentTools(messages).filter(tool => !repairing || (FILE_REPAIR_TOOLS.has(tool.name) &&
     (submission.exportOnlyRepair !== 'schedule' || tool.name !== SLACK_PRESENT_TABLE_TOOL_NAME)));
-  const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
-    name, alias: nativeToolName(name, index, reserved),
-  })) : selection;
-  const tools = new Map<string, string>();
-  const reads = bindings.map(({ name, alias }) => {
-    const tool = mounted.find((item) => item.name === name);
-    if (!tool || !alias || tools.has(alias)) throw new EngineStepError('engine_tool_binding_invalid');
-    tools.set(alias, name);
-    return { name: alias, description: tool.description, inputSchema: v.parse(v.record(v.string(), v.unknown()), tool.parameters) };
-  });
-  return { tools, reads };
+  const bindings = bindNativeTools(mounted, reserved,
+    tool => v.parse(v.record(v.string(), v.unknown()), tool.parameters), selection);
+  if (!bindings) throw new EngineStepError('engine_tool_binding_invalid');
+  return bindings;
 }
 
 async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: AbortSignal) {

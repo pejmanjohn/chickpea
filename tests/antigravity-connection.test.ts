@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { practiceSession } from '../src/agents/native-practice.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
+import { qualifiesAsTask } from '../src/usage/run-fees.ts';
+import { antigravityRunner } from '../src/sandbox/antigravity/runner.ts';
 import { openReadBridge } from '../src/sandbox/antigravity/read-bridge.ts';
 import { peer } from './helpers/antigravity-peer.ts';
 import { useDeploymentKeyring } from './helpers/deployment-keyring.ts';
 import { hostedInstallation } from './helpers/installation-objects.ts';
 import { assertNoPracticeKey, disconnectOrders, practiceKeyGeneration, usePracticeKey } from './helpers/practice-account.ts';
-import { NATIVE_READ, practiceAuthorized, privateQuestion } from './helpers/private-practice.ts';
+import { NATIVE_READ, ORDER_READ, practiceAuthorized, privateQuestion } from './helpers/private-practice.ts';
 import { installStubMcpServer } from './helpers/stub-mcp-server.ts';
 import { MCP_TOOLS, MCP_URL, withTestRunLane, WORKSPACE } from './helpers/test-run-lane.ts';
 
@@ -139,3 +141,83 @@ for (const [fault, reason] of [
 ] as const) {
   test('the ACP peer receives no data when ' + reason, t => orders(t, fault));
 }
+
+test('a replacement lookup uses one ACP session and gives the host the original Orders name for fee classification', async t => {
+  useDeploymentKeyring(t);
+  await withTestRunLane(async lane => {
+    await usePracticeKey('first');
+    const question = 'When did the replacement for P-481 ship?';
+    const { initialData: { runtimePlan: plan } } = await privateQuestion(
+      hostedInstallation('inst_orders'), lane, 'google/gemini-4-neon', question,
+    );
+    const inputSchema = { type: 'object', properties: { order: { type: 'string' } }, required: ['order'], additionalProperties: false };
+    const replacement = 'R-672';
+    const ids: string[] = [];
+    const server = installStubMcpServer(MCP_URL, Object.values(MCP_TOOLS), {
+      inputSchema,
+      answer(args) {
+        const id = ids.length === 0 ? order : replacement;
+        assert.deepEqual(args, { order: id });
+        ids.push(id);
+        return id === order ? JSON.stringify({ replacement }) : result;
+      },
+    });
+    const authorize = () => practiceAuthorized(plan);
+    const operations: string[] = [];
+    const local = peer('', undefined, 'cp_1_' + ORDER_READ);
+    try {
+      const answer = await practiceSession(plan, AbortSignal.timeout(10_000), authorize, async ({ reads, signal }) => {
+        const [lookup] = reads;
+        assert(lookup && lookup.name === NATIVE_READ);
+        let next = order;
+        const target = { key: 'a'.repeat(64), digest: 'b'.repeat(64), fence: 1, runnerId: 'runner', profileGeneration: 'g1' };
+        const runner = antigravityRunner({
+          signal, target, authorized: authorize, current: authorize, claim: authorize, launch: async () => local.channel,
+          catalog: {
+            tools: [
+              { name: 'list_carriers', description: 'List carriers.', inputSchema: { type: 'object' } },
+              { name: ORDER_READ, description: 'Look up an order.', inputSchema },
+            ],
+            prepare(name, args) {
+              if (name !== ORDER_READ || args.order !== next || Object.keys(args).length !== 1) return;
+              return async callSignal => {
+                callSignal.throwIfAborted();
+                operations.push(name);
+                const data = JSON.parse(await lookup.call(args));
+                callSignal.throwIfAborted();
+                if (next === order) {
+                  assert.deepEqual(data, { replacement });
+                  next = data.replacement;
+                  return { output: JSON.stringify({ replacement: next }), more: true };
+                }
+                assert.deepEqual(data, shipment);
+                return { output: result, expectedReply: shipment.date + ' ' + shipment.code };
+              };
+            },
+          },
+        });
+        const receipt = await runner.start(target, question);
+        const observed = await runner.observe(target, receipt);
+        assert.equal(observed.usage?.totalTokens, 21);
+        assert.deepEqual(await runner.observe(target, receipt), observed);
+        return { text: observed.text, earlier: [] };
+      }, async () => true);
+      assert(answer.kind === 'answered');
+      assert.equal(answer.reply, shipment.date + ' ' + shipment.code);
+      assert.deepEqual(answer.steps.map(step => step.outcome), ['ok', 'ok']);
+      assertNoPracticeKey(answer);
+      assert.deepEqual(ids, [order, replacement]);
+      assert.deepEqual(server.calls, [MCP_TOOLS.read, MCP_TOOLS.read]);
+      assert.deepEqual(operations, [ORDER_READ, ORDER_READ]);
+      for (const toolName of operations) {
+        const action = { kind: 'tool', toolName, descriptor: undefined } as const;
+        assert(qualifiesAsTask({ kind: 'interactive', repositoryShell: false }, action));
+        assert(!qualifiesAsTask({ kind: 'scheduled' }, action));
+      }
+      assert.deepEqual(local.events, ['initialize', 'session/new', 'session/set_config_option', 'session/prompt',
+        'selected', 'selected', 'close']);
+    } finally {
+      server.restore();
+    }
+  });
+});

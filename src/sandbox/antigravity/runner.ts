@@ -3,7 +3,7 @@ import type {
   WholeTurnAnswer, WholeTurnReceipt, WholeTurnRunner, WholeTurnTarget,
 } from '../../slack/whole-turn-driver.ts';
 import { AntigravityCleanupFailure, boundedCleanup, runAntigravityTurn, type AcpChannel } from './acp.ts';
-import { openReadBridge, type ApprovedRead } from './read-bridge.ts';
+import { openReadBridge, openReadCatalog, type ApprovedRead, type ApprovedReadCatalog } from './read-bridge.ts';
 
 /** The host creates one assignment per execution. It has to outlive the
  * observer. A replacement runner cannot infer the absence of a prior send. */
@@ -19,8 +19,10 @@ interface Assignment {
   /** Revoked by the host on expiry, Stop or any change of owner or profile. */
   signal: AbortSignal;
   launch(signal: AbortSignal): Promise<AcpChannel>;
-  read?: Omit<ApprovedRead, 'signal' | 'authorize'>;
 }
+
+type Reads = { read?: Omit<ApprovedRead, 'signal' | 'authorize'>; catalog?: never }
+  | { catalog: ApprovedReadCatalog; read?: never };
 
 function unavailable(): never {
   throw new Error('Antigravity execution unavailable.');
@@ -39,7 +41,7 @@ async function waitForAnswer<T>(pending: Promise<T>, signal?: AbortSignal) {
   }
 }
 
-export function antigravityRunner(assignment: Assignment): WholeTurnRunner {
+export function antigravityRunner(assignment: Assignment & Reads): WholeTurnRunner {
   const { key, digest, runnerId, profileGeneration, fence } = assignment.target;
   const address = { key, digest, runnerId, profileGeneration };
   const receipt = Object.freeze({ ...address, receiptId: randomUUID() });
@@ -65,7 +67,9 @@ export function antigravityRunner(assignment: Assignment): WholeTurnRunner {
 
   async function execute(message: string) {
     if (!await authorize()) unavailable();
-    const read = assignment.read && await openReadBridge({ ...assignment.read, signal, authorize });
+    const read = assignment.catalog
+      ? await openReadCatalog(assignment.catalog, { signal, authorize })
+      : assignment.read && await openReadBridge({ ...assignment.read, signal, authorize });
     let channel: AcpChannel;
     try {
       if (!await authorize()) unavailable();
