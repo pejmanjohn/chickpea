@@ -96,15 +96,18 @@ export async function openReadBridge(read: ApprovedRead) {
     }
     try {
       const supplied = Buffer.from(req.headers.authorization ?? '');
-      if (req.method !== 'POST' || req.url !== path || req.headers.origin !== undefined ||
+      if (req.url !== path || req.headers.origin !== undefined ||
           supplied.length !== credential.length || !timingSafeEqual(supplied, credential) ||
           ++requests > 32 || signal.aborted) return refuse();
+      if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
       // A call whose body started before authorization cannot inherit it.
       const permitted = stage === 'permitted';
       const rpc = await body(req);
       if (!rpc || rpc.jsonrpc !== '2.0' || !await allowed() || res.destroyed) return refuse();
       const { method, id } = rpc;
-      if (method === 'notifications/initialized' && id === undefined) return res.writeHead(202).end();
+      if (typeof method === 'string' && method.startsWith('notifications/') && id === undefined) {
+        return res.writeHead(202).end();
+      }
       if (!(typeof id === 'string' && id.length <= 128 || Number.isSafeInteger(id))) return refuse();
       function reply(payload: Data) {
         if (signal.aborted || res.destroyed) return refuse();
@@ -125,6 +128,9 @@ export async function openReadBridge(read: ApprovedRead) {
       if (method !== 'tools/call') return reply({ error: { code: -32601, message: 'Unavailable' } });
       if (!permitted || stage !== 'permitted' || params?.name !== name || !matches(params.arguments)) return refuse();
       stage = 'reading';
+      // The request is complete. The connector runs under the turn's abort
+      // signal and deadline, outside the socket's slow-upload timeout.
+      req.socket.setTimeout(0);
       const { output, expectedReply } = await execute(signal);
       if (!output.trim() || output.length > 16_384 || !expectedReply.trim() || expectedReply.length > 16_384 ||
           [output, expectedReply].some(text => text.includes(token) || text.includes(path)) ||

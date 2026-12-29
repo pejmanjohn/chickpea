@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type {
   WholeTurnAnswer, WholeTurnReceipt, WholeTurnRunner, WholeTurnTarget,
 } from '../../slack/whole-turn-driver.ts';
-import { AntigravityCleanupFailure, runAntigravityTurn, type AcpChannel } from './acp.ts';
+import { AntigravityCleanupFailure, boundedCleanup, runAntigravityTurn, type AcpChannel } from './acp.ts';
 import { openReadBridge, type ApprovedRead } from './read-bridge.ts';
 
 /** The host creates one assignment per execution. It has to outlive the
@@ -26,7 +26,7 @@ function unavailable(): never {
   throw new Error('Antigravity execution unavailable.');
 }
 
-async function observe<T>(pending: Promise<T>, signal?: AbortSignal) {
+async function waitForAnswer<T>(pending: Promise<T>, signal?: AbortSignal) {
   if (!signal) return pending;
   signal.throwIfAborted();
   const detached = Promise.withResolvers<never>();
@@ -94,7 +94,7 @@ export function antigravityRunner(assignment: Assignment): WholeTurnRunner {
     async observe(target, value, observationSignal) {
       if (!pending || !matches(value) || value.receiptId !== receipt.receiptId) unavailable();
       await check(target, 'observe');
-      const answer = await observe(pending, observationSignal);
+      const answer = await waitForAnswer(pending, observationSignal);
       await check(target, 'observe');
       observationSignal?.throwIfAborted();
       return structuredClone(answer);
@@ -103,9 +103,9 @@ export function antigravityRunner(assignment: Assignment): WholeTurnRunner {
       await check(target, 'stop');
       stopped.abort();
       // The supervisor also verifies process teardown independently.
-      await pending?.catch(error => {
+      if (pending) await boundedCleanup(pending.catch(error => {
         if (error instanceof AntigravityCleanupFailure) throw error;
-      });
+      }), 6_000);
     },
   };
 }

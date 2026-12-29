@@ -347,3 +347,69 @@ test('a supervisor cleanup failure cannot be mistaken for a settled answer', asy
   local.channel.close = async () => { await close(); throw new Error('private teardown detail'); };
   await assert.rejects(local.run(), { message: 'Antigravity cleanup failed.' });
 });
+
+test('a read that outlasts the request upload timeout can still return its screened result', async t => {
+  const { read, state } = readFixture();
+  const execute = read.execute;
+  read.execute = async signal => {
+    await new Promise(resolve => setTimeout(resolve, 5_200));
+    return execute(signal);
+  };
+  const bridge = await openReadBridge(read);
+  t.after(() => bridge.close());
+  assert.equal(bridge.permission(permission(), 'call'), 'single');
+  assert.equal((await post(bridge, valid)).status, 200);
+  assert.equal(state.reads, 1);
+  assert(bridge.released());
+});
+
+test('a descendant holding stdout open fails cleanup instead of hanging Stop', async t => {
+  const local = peer('unresponsive');
+  t.after(() => { (local.channel.stdout as PassThrough).end(); });
+  local.channel.close = async () => {};
+  const waiting = local.run();
+  await local.prompted;
+  local.controller.abort();
+  await assert.rejects(waiting, { message: 'Antigravity cleanup failed.' });
+});
+
+test('the bridge enforces its origin and request budget and denies unsupported HTTP methods', async t => {
+  const { read, state } = readFixture();
+  const bridge = await openReadBridge(read);
+  t.after(() => bridge.close());
+  const headers = { Authorization: bridge.server.headers[0]!.value };
+  const { url } = bridge.server;
+  const crossOrigin = await fetch(url, { method: 'POST', headers: { ...headers, Origin: 'https://site.invalid' } });
+  assert.equal(crossOrigin.status, 403);
+  for (const method of ['GET', 'DELETE']) {
+    const res = await fetch(url, { method, headers });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('Allow'), 'POST');
+  }
+  for (let i = 0; i < 30; i++) assert.equal((await post(bridge, {}, 'ping')).status, 200);
+  assert.equal((await post(bridge, {}, 'ping')).status, 403);
+  assert.equal(state.reads, 0);
+});
+
+test('Stop before claim fences a delayed start, and a refused claim never launches', async () => {
+  const f = execution();
+  const target = wholeTurnTarget(f.input);
+  await f.runner.stop(target);
+  await assert.rejects(f.runner.start(target, f.input.message));
+  assert.equal(f.launches(), 0);
+  const g = execution();
+  await assert.rejects(g.runner.start(target, 'changed'));
+  await assert.rejects(g.runner.start(target, g.input.message));
+  assert.equal(g.launches(), 0);
+});
+
+test('a runner propagates a failed teardown to the owner that sent Stop', async () => {
+  const f = execution(true);
+  const close = f.local.channel.close;
+  f.local.channel.close = async () => { await close(); throw new Error('private diagnostic'); };
+  const target = wholeTurnTarget(f.input);
+  await f.runner.start(target, f.input.message);
+  await f.local.prompted;
+  await assert.rejects(f.runner.stop(target), { message: 'Antigravity cleanup failed.' });
+  await assert.rejects(f.runner.lookup(target));
+});

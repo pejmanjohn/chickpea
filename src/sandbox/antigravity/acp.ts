@@ -7,7 +7,8 @@ import type { ReadBridge } from './read-bridge.ts';
 export interface AcpChannel {
   stdout: AsyncIterable<Uint8Array>;
   write(line: string): void;
-  /** Bound shutdown time and kill the process group if it fails to exit. */
+  /** End or destroy stdout, including pipes inherited by descendants.
+   * Bound shutdown time and kill the process group if it fails to exit. */
   close(): Promise<void>;
 }
 
@@ -51,7 +52,7 @@ async function* frames(source: AcpChannel['stdout']) {
       buffer.set(part, length);
       length += part.length;
       if (end === -1) break;
-      if (++count > 4096) throw new Error('Too many ACP frames.');
+      if (++count > 32_768) throw new Error('Too many ACP frames.');
       const message = object(JSON.parse(decoder.decode(buffer.subarray(0, length))));
       if (message.jsonrpc !== '2.0') throw new Error('Invalid ACP version.');
       yield message;
@@ -95,10 +96,34 @@ export class AntigravityCleanupFailure extends Error {
   constructor() { super('Antigravity cleanup failed.'); }
 }
 
+// A blocked iterator can outlive even a supervisor that reports success.
+// The caller must quarantine this assignment if teardown cannot be verified.
+export async function boundedCleanup<T>(pending: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new AntigravityCleanupFailure()), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+type Failure = 'cancelled' | 'timeout' | 'initialize' | 'session' | 'selection' | 'prompt' | 'permission' | 'terminal';
+export class AntigravityTurnFailure extends Error {
+  readonly kind: Failure;
+  constructor(kind: Failure) {
+    super(kind === 'cancelled' ? 'Antigravity turn cancelled.' : 'Antigravity turn unavailable.');
+    this.kind = kind;
+  }
+}
+
 /** One session, one prompt. There is deliberately no retry or append path. */
 export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer> {
   const { channel, read, message } = turn;
-  const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(120_000)]);
+  const deadline = AbortSignal.timeout(120_000);
+  const signal = AbortSignal.any([turn.signal, deadline]);
+  let phase: Failure = 'initialize';
   const incoming = frames(channel.stdout);
   let sessionId: string | undefined;
   let sequence = 0;
@@ -189,6 +214,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
             !(typeof value.id === 'string' && value.id.length <= 128 || Number.isSafeInteger(value.id))) {
           throw new Error('Unsupported ACP request.');
         }
+        phase = 'permission';
         const p = object(value.params);
         let optionId: string | undefined;
         if (read && sessionId && p.sessionId === sessionId && prompting && toolId && !authorized) {
@@ -199,6 +225,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
         write({ id: value.id, result: { outcome } });
         if (!optionId) throw new Error('ACP permission refused.');
         authorized = true;
+        phase = 'prompt';
       } else if (value.method === 'session/update') {
         const p = object(value.params);
         if (!sessionId || p.sessionId !== sessionId) throw new Error('Wrong ACP session.');
@@ -219,6 +246,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
     if (init.protocolVersion !== 1 || agent.name !== 'Antigravity ACP Server' || agent.version !== '1.6.4' ||
         object(capabilities.mcpCapabilities).http !== true) throw new Error('Unsupported ACP agent.');
     await allowed();
+    phase = 'session';
     const session = await request('session/new', { cwd: '/opt/empty', mcpServers: read ? [read.server] : [] });
     const tier = object(object(object(session._meta).antigravity).tier).name;
     if (tier !== 'Google AI Pro' && tier !== 'Google AI Ultra') throw new Error('Unsupported plan.');
@@ -226,6 +254,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
       throw new Error('Invalid ACP session.');
     }
     sessionId = session.sessionId;
+    phase = 'selection';
     let options = session.configOptions;
     for (const [configId, value] of Object.entries(selections)) {
       const item = select(options, 'id', configId);
@@ -236,8 +265,10 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
     }
     confirm(options);
     await allowed();
+    phase = 'prompt';
     prompting = true;
     const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] });
+    phase = 'terminal';
     prompting = false;
     if (result.stopReason !== 'end_turn' || !answer.trim() || (read && !toolDone)) throw new Error('Incomplete ACP turn.');
     await allowed();
@@ -252,19 +283,20 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
     return await Promise.race([run(), cancelled.promise]);
   } catch {
     // Do not forward vendor messages, parser errors, frame excerpts or abort reasons.
-    throw new Error(signal.aborted ? 'Antigravity turn cancelled.' : 'Antigravity turn unavailable.');
+    throw new AntigravityTurnFailure(deadline.aborted ? 'timeout' : turn.signal.aborted ? 'cancelled' : phase);
   } finally {
     signal.removeEventListener('abort', cancel);
     clearTimeout(grace);
     read?.revoke();
     // A cancellation may race the next stdout frame. Leaving the iterator
     // paused there can keep the child's close event pending after it exits.
-    // Release the reader while the supervisor shuts down the process.
-    const cleanup = await Promise.allSettled([
+    // Release a paused reader here. An outstanding next() needs the
+    // supervisor to end the stream, so close both sides concurrently.
+    const cleanup = await boundedCleanup(Promise.allSettled([
       incoming.return(undefined),
       Promise.resolve().then(() => channel.close()),
       read?.close(),
-    ]);
+    ]), 4_000);
     if (cleanup.some(step => step.status === 'rejected')) throw new AntigravityCleanupFailure();
   }
 }
