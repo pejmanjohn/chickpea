@@ -24,7 +24,7 @@ interface ReaderHost extends Pick<ApprovedReadCatalog, 'reviewWithoutRead'> {
     callId: string;
     remainingAfter: number;
     signal: AbortSignal;
-    read(): Promise<string>;
+    read(onStarted?: () => void): Promise<string>;
   }): ReturnType<PreparedRead>;
 }
 
@@ -69,10 +69,11 @@ export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
         try {
           return await host.execute({
             name, callId, remainingAfter, signal,
-            async read() {
+            async read(onStarted) {
               signal.throwIfAborted();
               if (!available) throw new Error('Unavailable Slack read.');
               available = false;
+              onStarted?.();
               const output = await tool.run({ data, signal, toolCallId: callId, log: { info() {}, warn() {}, error() {} } });
               if (typeof output !== 'string') throw new Error('Unavailable Slack read.');
               return output;
