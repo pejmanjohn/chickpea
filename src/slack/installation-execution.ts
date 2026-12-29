@@ -61,11 +61,16 @@ export interface SlackInstallationExecutionContext {
    */
   authorizeWebTurn?: (turn: WebTurnIdentity) => Promise<'allowed' | 'denied' | 'unavailable'>;
   /** Asked as a web turn's dispatch is sent: its generation is live, on the authority `authorizeWebTurn` allowed. */
-  confirmWebTurn?: () => Promise<boolean>;
+  confirmWebTurn?: (expected?: WebTurnIdentity & { agentId: string }) => Promise<boolean>;
 }
 
 /** Whose turn a web turn is: what its authorization reads of it. */
 export type WebTurnIdentity = Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'userId' | 'actorMembershipId'>;
+
+/** Only these fields cross from the job to the Web Chat confirmation. */
+export function webTurnSubject({ workspaceId, channelId, userId, actorMembershipId }: WebTurnIdentity, agentId: string) {
+  return actorMembershipId ? Object.freeze({ workspaceId, channelId, userId, actorMembershipId, agentId }) : undefined;
+}
 
 /** The Agent a run answers as, and the speaker its admission stored (absent on older rows). */
 export interface SlackRunSpeaker {

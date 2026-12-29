@@ -66,6 +66,17 @@ test('Antigravity records one unpriced interactive measurement for the requester
   assert.deepEqual(await store.getOperationByRunId(options.runId), detail);
 });
 
+test('an identified Gemini answer keeps the Antigravity route and the reported provider separately', async t => {
+  const { options, result, store } = fixture(t);
+  const recorder = new InteractiveUsageRecorder({ ...options, engine: 'antigravity' });
+  await recorder.admit();
+  await recorder.recordSuccess({ ...result, returnedModel: { provider: 'google', id: 'gemini-4-neon' } });
+  const row = (await store.getOperation(options.operationId))?.measurements[0];
+  assert(row);
+  assert.deepEqual([row.providerRoute, row.returnedProvider, row.returnedModel], ['antigravity', 'google', 'gemini-4-neon']);
+  assert.deepEqual([row.credentialRefId, row.estimateCompleteness, row.estimateAmountMicros], [null, 'not_priced', null]);
+});
+
 test('ordinary Gemini remains API priced and an existing Codex turn keeps its subscription attribution', async t => {
   for (const engine of [undefined, 'codex'] as const) {
     const { options, result, store } = fixture(t, engine ? 'openai/gpt-6.3-astra' : 'google/gemini-4-neon');

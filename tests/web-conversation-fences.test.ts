@@ -522,6 +522,12 @@ test('a web turn\'s dispatch is confirmed against the authority its preflight re
     assert.equal(await context.confirmWebTurn!(), false, 'never authorized, never confirmed');
     await verifySlackInstallationTurnAccess(context, turn);
     assert.equal(await context.confirmWebTurn!(), true);
+    const expected = { ...turn, agentId: 'agent_support' };
+    assert.equal(await context.confirmWebTurn!(expected), true);
+    for (const change of [
+      { workspaceId: 'T2' }, { channelId: 'Dweb_abcdefghijklmnop' }, { agentId: 'agent_other' },
+      { userId: 'U_OTHER' }, { actorMembershipId: 'other_membership' },
+    ]) assert.equal(await context.confirmWebTurn!({ ...expected, ...change }), false);
 
     await world.stores.config.updateAgent('agent_support', { instructions: 'Changed.' });
     assert.equal(await context.confirmWebTurn!(), false, 'the Agent changed since the rule was decided');

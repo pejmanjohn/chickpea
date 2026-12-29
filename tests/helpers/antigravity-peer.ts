@@ -3,11 +3,11 @@ import { PassThrough } from 'node:stream';
 import { runAntigravityTurn, type AcpChannel } from '../../src/sandbox/antigravity/acp.ts';
 import type { ReadBridge } from '../../src/sandbox/antigravity/read-bridge.ts';
 
-export function permission(toolCallId = 'call', name = 'get_shipment', order = 'P-481') {
+export function permission(toolCallId = 'call', name = 'get_shipment', order: string | Record<string, unknown> = 'P-481') {
   return {
     toolCall: {
       toolCallId, kind: 'execute', title: 'MCP Tool ' + name,
-      rawInput: { ServerName: 'chickpea', ToolName: name, Arguments: { order } },
+      rawInput: { ServerName: 'chickpea', ToolName: name, Arguments: typeof order === 'string' ? { order } : order },
     },
     options: [{ kind: 'allow_once', optionId: 'single' }, { kind: 'allow_always', optionId: 'always' }],
   };
@@ -21,7 +21,7 @@ export function post(bridge: Pick<ReadBridge, 'server'>, params: object, method 
 }
 export const valid = { name: 'get_shipment', arguments: { order: 'P-481' } };
 
-export function peer(fault = '', read?: ReadBridge, lookup = 'get_shipment') {
+export function peer(fault = '', read?: ReadBridge, lookup = 'get_shipment', args?: Record<string, unknown>) {
   const stdout = new PassThrough();
   const controller = new AbortController();
   const events: string[] = [];
@@ -57,7 +57,7 @@ export function peer(fault = '', read?: ReadBridge, lookup = 'get_shipment') {
   function requestOrder(id: string, order: string) {
     text('private draft');
     update({ sessionUpdate: 'tool_call', toolCallId: id });
-    call = permission(id, lookup, order);
+    call = permission(id, lookup, args ?? order);
     if (fault === 'disguised') Object.assign(call.toolCall.rawInput, { CommandLine: 'echo' });
     send({ id: 'approval-' + id, method: 'session/request_permission', params: { sessionId, ...call } });
   }
