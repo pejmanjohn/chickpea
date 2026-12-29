@@ -12,6 +12,7 @@ export interface ApprovedRead {
   value: string;
   signal: AbortSignal;
   authorize(): Promise<boolean>;
+  /** Honor cancellation promptly, including any in-flight connector I/O. */
   execute(signal: AbortSignal): Promise<{ output: string; expectedReply: string }>;
 }
 

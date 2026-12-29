@@ -1,3 +1,4 @@
+import { CoreError } from '../../core-error.ts';
 import type { WholeTurnAnswer } from '../../slack/whole-turn-driver.ts';
 import type { ReadBridge } from './read-bridge.ts';
 
@@ -8,7 +9,8 @@ export interface AcpChannel {
   stdout: AsyncIterable<Uint8Array>;
   write(line: string): void;
   /** End or destroy stdout, including pipes inherited by descendants.
-   * Bound shutdown time and kill the process group if it fails to exit. */
+   * Kill the process group if necessary. The four-second budget includes
+   * releasing inherited pipes and finishing the stdout iterator. */
   close(): Promise<void>;
 }
 
@@ -92,7 +94,7 @@ function confirm(options: unknown) {
   }
 }
 
-export class AntigravityCleanupFailure extends Error {
+export class AntigravityCleanupFailure extends CoreError {
   constructor() { super('Antigravity cleanup failed.'); }
 }
 
@@ -110,7 +112,7 @@ export async function boundedCleanup<T>(pending: Promise<T>, ms: number): Promis
 }
 
 type Failure = 'cancelled' | 'timeout' | 'initialize' | 'session' | 'selection' | 'prompt' | 'permission' | 'terminal';
-export class AntigravityTurnFailure extends Error {
+export class AntigravityTurnFailure extends CoreError {
   readonly kind: Failure;
   constructor(kind: Failure) {
     super(kind === 'cancelled' ? 'Antigravity turn cancelled.' : 'Antigravity turn unavailable.');
