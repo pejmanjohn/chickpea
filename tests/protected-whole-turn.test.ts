@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { expireProtectedTurn } from '../src/slack/protected-whole-turn.ts';
+import { expireProtectedTurn, stopProtectedTurn, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { protectedFixture } from './helpers/protected-whole-turn.ts';
 
@@ -21,7 +21,7 @@ test('a missing slot cannot launch or accept a Stop, and a foreign target cannot
   assert.throws(f.stop, { kind: 'unavailable' });
   assert.equal(f.row(), undefined);
   f.admit();
-  await assert.rejects(f.driver().stop({ ...f.target, digest: 'a'.repeat(64) }));
+  await assert.rejects(f.driver().stop({ ...f.target, digest: 'a'.repeat(64) }), { kind: 'unavailable' });
   assert.deepEqual(f.read().checkpoint, { kind: 'fresh' });
   f.stop();
   await assert.rejects(f.execute(), { kind: 'stopped' });
@@ -83,7 +83,9 @@ for (const operation of ['seal', 'open']) {
         if (fault === 'clock regression') f.flags.now--;
         if (fault === 'new revision') f.write({ ...f.read(), revision: f.read().revision + 1 });
       };
-      await assert.rejects(f.driver().execute({ ...f.input, onSettlementObserved: () => assert.fail() }));
+      const kind = fault === 'lease lost' ? 'unavailable'
+        : fault === 'expiry' || (fault === 'clock regression' && operation === 'seal') ? 'authority' : 'conflict';
+      await assert.rejects(f.driver().execute({ ...f.input, onSettlementObserved: () => assert.fail() }), { kind });
       assert.equal(f.read().checkpoint.kind, fault === 'Stop' ? 'stopped' : operation === 'seal' ? 'running' : 'sealed');
       assert.deepEqual(f.events, ['start', 'observe']);
     });
@@ -104,11 +106,11 @@ for (const fault of ['ciphertext', 'plaintext', 'receipt', 'expiry', 'missing bo
     if (fault === 'key ID') checkpoint.envelope.keyId = 'unknown';
     if (fault === 'fresh marker') slot.checkpoint = { kind: 'fresh' };
     f.write(slot);
-    await assert.rejects(f.execute());
+    await assert.rejects(f.execute(), { kind: fault === 'key ID' ? 'unavailable' : 'invalid' });
     f.flags.ring = undefined;
     f.flags.now += 90_000;
     f.flags.fence++;
-    await assert.rejects(f.driver().stop(f.target));
+    await assert.rejects(f.driver().stop(f.target), { kind: 'unavailable' });
     f.stop();
     assert.equal(f.read().checkpoint.kind, 'stopped');
     assert(!String(f.row()).includes('envelope'));
@@ -127,10 +129,10 @@ test('late receipt after independent Stop is cleanup evidence only', async t => 
     f.stop();
     return f.receipt;
   };
-  await assert.rejects(f.execute());
+  await assert.rejects(f.execute(), { kind: 'unavailable' });
   assert.deepEqual(f.read().checkpoint, { kind: 'stopped', receipt: f.receipt });
   f.flags.active = true;
-  await assert.rejects(f.host().recordReceipt(f.target, { ...f.receipt, receiptId: 'replacement' }));
+  await assert.rejects(f.host().recordReceipt(f.target, { ...f.receipt, receiptId: 'replacement' }), { kind: 'stopped' });
   assert.deepEqual(f.read().checkpoint, { kind: 'stopped', receipt: f.receipt });
   await assert.rejects(f.execute(), { kind: 'stopped' });
   assert.deepEqual(f.events, ['sent']);
@@ -157,7 +159,7 @@ test('missing protection at reservation costs no launch, and Stop before reserva
   await assert.rejects(f.execute(), { kind: 'unavailable' });
   assert.equal(f.read().checkpoint.kind, 'fresh');
   f.stop();
-  await assert.rejects(f.host().recordReceipt(f.target, f.receipt));
+  await assert.rejects(f.host().recordReceipt(f.target, f.receipt), { kind: 'stopped' });
   assert.deepEqual(f.read().checkpoint, { kind: 'stopped' });
   assert.deepEqual(f.events, []);
 });
@@ -237,8 +239,66 @@ test('competing terminal commits leave one immutable answer', async t => {
   assert.equal(accepted, both[0]!.status === 'fulfilled' ? 'first' : 'second');
   const slot = f.read();
   await host.settle(f.target, f.receipt, { ...answer, text: accepted });
-  await assert.rejects(host.settle(f.target, f.receipt, { ...answer, text: 'different' }));
-  await assert.rejects(host.reject(f.target, f.receipt));
+  await assert.rejects(host.settle(f.target, f.receipt, { ...answer, text: 'different' }), { kind: 'settlement_refused' });
+  await assert.rejects(host.reject(f.target, f.receipt), { kind: 'settlement_refused' });
   assert.deepEqual(f.read(), slot);
+  assert.deepEqual(f.events, []);
+});
+
+test('owner Stop can discard a damaged target only with the independently authenticated original', async t => {
+  const f = fixture(t);
+  await f.execute();
+  const slot = f.read();
+  slot.target.digest = 'a'.repeat(64);
+  f.write(slot);
+  f.flags.active = false;
+  f.flags.ring = undefined;
+  assert.throws(() => stopProtectedTurn(f.owner, slot.target), { kind: 'unavailable' });
+  assert.equal(f.read().checkpoint.kind, 'sealed');
+  f.stop();
+  assert.deepEqual(f.read().checkpoint, { kind: 'stopped' });
+});
+
+test('a missing deadline cannot preserve ciphertext past its independent expiry', async t => {
+  const f = fixture(t);
+  await f.execute();
+  const slot = f.read();
+  delete slot.deadline;
+  f.write(slot);
+  f.flags.now = slot.checkpoint.expiresAt;
+  assert.equal(expireProtectedTurn(f.owner, f.target), true);
+  assert.deepEqual(f.read().checkpoint, { kind: 'stopped', receipt: f.receipt });
+});
+
+for (const operation of ['open', 'seal']) {
+  test('a state owner reusing one object cannot hide a change during ' + operation, async t => {
+    const f = fixture(t);
+    if (operation === 'open') await f.execute();
+    const shared = {} as ProtectedTurnSlot;
+    const original = f.owner.transaction.bind(f.owner);
+    f.owner.transaction = (target, action, change) =>
+      original(target, action, (slot, now) => change(Object.assign(shared, slot), now));
+    f.flags.duringKeyRead = () => { if (f.flags.keyReads > 1) f.stop(); };
+    await assert.rejects(f.execute(), { kind: 'conflict' });
+    assert.deepEqual(f.read().checkpoint, { kind: 'stopped', receipt: f.receipt });
+  });
+}
+
+test('a failed late cleanup never replaces the original Stop', async t => {
+  const f = fixture(t);
+  await f.host().claim(f.target, async () => {});
+  f.stop();
+  f.flags.afterWrite = () => { throw new Error('private cleanup failure'); };
+  await assert.rejects(f.host().recordReceipt(f.target, f.receipt), { kind: 'stopped' });
+  assert.deepEqual(f.read().checkpoint, { kind: 'stopped', awaitingReceipt: true });
+  f.flags.afterWrite = () => {};
+  await assert.rejects(f.host().recordReceipt(f.target, f.receipt), { kind: 'stopped' });
+  assert.deepEqual(f.read().checkpoint, { kind: 'stopped', receipt: f.receipt });
+});
+
+test('the owner must acknowledge a synchronous commit before returning a result', async t => {
+  const f = fixture(t);
+  f.owner.transaction = (() => Promise.resolve(true)) as unknown as ProtectedTurnOwner['transaction'];
+  await assert.rejects(f.execute(), { kind: 'unavailable' });
   assert.deepEqual(f.events, []);
 });

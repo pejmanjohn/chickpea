@@ -44,10 +44,13 @@ export function protectedFixture(db: StateDb) {
       return db.transaction(() => {
         if (!row() || !flags.owner) throw new Error('private authority failure');
         const slot = read();
-        assert.deepEqual(slot.target, subject);
+        // The original admission, independent of the potentially damaged slot.
+        assert.deepEqual(subject, target);
+        if (operation !== 'owner_stop') assert.deepEqual(slot.target, subject);
         if (operation === 'execute') assert(flags.active);
         if (operation === 'execute' || operation === 'observer_stop') assert.equal(flags.fence, subject.fence);
         const { result, checkpoint } = change(slot, flags.now);
+        assert.equal(result, true, 'only the commit marker crosses the owner return path');
         if (checkpoint) {
           write({ ...slot, revision: slot.revision + 1, updatedAt: Math.max(slot.updatedAt, flags.now), checkpoint });
           flags.afterWrite();

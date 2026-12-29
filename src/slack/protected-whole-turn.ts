@@ -38,13 +38,16 @@ type Operation = 'execute' | 'observer_stop' | 'owner_stop' | 'cleanup_receipt';
 /** Disabled pilot. The installation owner authenticates each operation on
  * an existing slot, including independent Stop. Never create a missing slot.
  * Execute requires a live local grant and lease. Observer Stop requires its
- * current fence. Owner Stop and cleanup do not require a live lease or key.
- * Run change once synchronously on a detached snapshot. Apply a replacement
+ * current fence. Owner Stop requires the exact original target authenticated
+ * against the admission independently of potentially damaged slot contents.
+ * Owner Stop and cleanup do not require a live lease or key.
+ * Run change once synchronously. Apply a replacement
  * and advance revision and updatedAt in that same transaction. */
 export interface ProtectedTurnOwner {
   transaction<T>(target: WholeTurnTarget, operation: Operation,
     change: (slot: ProtectedTurnSlot, now: number) => Change<T>): T;
-  /** Resolve only the generation recorded in the owner's database. */
+  /** Plain, non-transactional read of the recorded generation. Reservation
+   * already holds the transaction and Node transactions cannot nest. */
   keys(generation: number): CredentialKeyring | undefined;
 }
 
@@ -56,17 +59,23 @@ function transact<T>(
   change: (slot: ProtectedTurnSlot, now: number) => Change<T>,
 ): T {
   try {
-    const result = owner.transaction(target, operation, (slot, now) => {
-      if (!isDeepStrictEqual(slot.target, target)) throw new WholeTurnFailure('conflict');
+    // Never put the answer in a transaction result that an owner may trace.
+    let output: { value: T } | undefined;
+    const committed = owner.transaction(target, operation, (slot, now) => {
+      if (output) return invalid();
+      if (!isDeepStrictEqual(slot.target, target) &&
+          (operation !== 'owner_stop' || slot.target?.key !== target.key)) throw new WholeTurnFailure('conflict');
       if (operation === 'execute') {
         if (!v.is(positive, slot.revision) || !v.is(positive, slot.keyGeneration) ||
             !v.is(positive, slot.deadline) || !v.is(positive, slot.updatedAt) || !v.is(positive, now) ||
             now < slot.updatedAt || now >= slot.deadline) throw new WholeTurnFailure('authority');
       }
-      return change(slot, now);
+      const { result, checkpoint } = change(slot, now);
+      output = { value: result };
+      return { result: true, ...(checkpoint && { checkpoint }) };
     });
-    if (result && typeof (result as { then?: unknown }).then === 'function') return unavailable();
-    return result;
+    if (committed !== true || !output) return unavailable();
+    return output.value;
   } catch (error) {
     if (error instanceof WholeTurnFailure) throw new WholeTurnFailure(error.kind);
     return unavailable();
@@ -124,9 +133,15 @@ function stop(
   return transact(owner, target, operation, (slot, now) => {
     if (expiredOnly) {
       const state = slot.checkpoint as Partial<Sealed> | undefined;
-      const cutoff = state?.kind === 'sealed' && v.is(positive, state.expiresAt)
-        ? Math.min(state.expiresAt, slot.deadline) : slot.deadline;
-      if (!v.is(positive, cutoff) || !v.is(positive, now) || now < cutoff) return { result: false };
+      const deadline = v.is(positive, slot.deadline) ? slot.deadline : Infinity;
+      const expires = state?.kind === 'sealed' && v.is(positive, state.expiresAt) ? state.expiresAt : Infinity;
+      if (!v.is(positive, now) || now < Math.min(deadline, expires)) return { result: false };
+    }
+    if (!isDeepStrictEqual(slot.target, target)) {
+      // The authenticated owner can discard a damaged slot. Nothing in it
+      // is reliable enough to become a cleanup receipt.
+      if (isDeepStrictEqual(slot.checkpoint, { kind: 'stopped' })) return { result: false };
+      return { result: true, checkpoint: { kind: 'stopped' } };
     }
     if (isDeepStrictEqual(slot.checkpoint, awaitingReceipt)) return { result: false };
     if (isDeepStrictEqual(slot.checkpoint, { kind: 'uncertain' })) return { result: true, checkpoint: awaitingReceipt };
@@ -164,14 +179,14 @@ export function protectedWholeTurnHost(
         | { kind: 'seal'; startedAt: number; slot: ProtectedTurnSlot; state: Extract<Checkpoint, { kind: 'settled' }>; expiresAt: number; result: T };
       const pending = transact<Pending>(owner, target, 'execute', (slot, now) => {
         const state = read(slot, now);
-        if (state.kind === 'sealed') return { result: { kind: 'open', startedAt: now, slot, state } };
+        if (state.kind === 'sealed') return { result: { kind: 'open', startedAt: now, slot: structuredClone(slot), state } };
         const { result, entry } = change(state.kind === 'fresh' ? undefined : record(slot.target, state));
         const next = entry?.checkpoint;
         // Refuse to spend a launch when the current protection key is already unavailable.
         if (next?.kind === 'uncertain') ring(owner, slot);
         if (next?.kind === 'settled') {
           const expiresAt = Math.min(slot.deadline, now + lifetimeMs);
-          return { result: { kind: 'seal', startedAt: now, slot, state: next, expiresAt, result } };
+          return { result: { kind: 'seal', startedAt: now, slot: structuredClone(slot), state: next, expiresAt, result } };
         }
         return { result: { kind: 'done', result }, ...(next && { checkpoint: next }) };
       });
@@ -237,11 +252,13 @@ export function protectedWholeTurnHost(
       catch (error) {
         // Acknowledgement may arrive after Stop and lease expiry. It may
         // supply missing cleanup evidence, never reopen the execution.
-        transact(owner, target, 'cleanup_receipt', slot => {
-          if (!isDeepStrictEqual(slot.checkpoint, awaitingReceipt)) return { result: undefined };
-          const receipt = verifiedReceipt(slot.target, value);
-          return { result: undefined, checkpoint: { kind: 'stopped', receipt } };
-        });
+        try {
+          transact(owner, target, 'cleanup_receipt', slot => {
+            if (!isDeepStrictEqual(slot.checkpoint, awaitingReceipt)) return { result: undefined };
+            const receipt = verifiedReceipt(slot.target, value);
+            return { result: undefined, checkpoint: { kind: 'stopped', receipt } };
+          });
+        } catch { /* The original refusal still governs the observer. */ }
         throw error;
       }
     },
