@@ -67,6 +67,7 @@ async function orders(t: TestContext, fault: Fault) {
         assert.deepEqual(reads.map(read => read.name), [NATIVE_READ]);
         const [read] = reads;
         assert(read);
+        assert.match(read.description, /refund_order/);
         if (fault === 'none') await usePracticeKey('second');
         const bridge = await openReadBridge({
           name: 'get_shipment', description: 'Look up this shipment.', field: 'order', value: order, signal, authorize,
@@ -114,7 +115,7 @@ async function orders(t: TestContext, fault: Fault) {
         assert.equal(approved, 1);
         assert.deepEqual(replies.map(reply => reply.status), [200]);
       } else {
-        await assert.rejects(attempt);
+        await assert.rejects(attempt, { message: 'Antigravity turn unavailable.' });
         assert.deepEqual(server.calls, fault === 'before' ? [] : [MCP_TOOLS.read]);
         assert.equal(approved, 0);
         // Reflection and size are rejected by the shared read port, before the fixture projection.
@@ -130,9 +131,9 @@ async function orders(t: TestContext, fault: Fault) {
 test('a private ACP read uses the same Orders grant as Flue and resolves a rotated key at call time',
   t => orders(t, 'none'));
 for (const [fault, reason] of [
-  ['before', 'the account is disconnected before dispatch'],
+  ['before', 'the bridge gate sees a disconnected account before dispatch'],
   ['during', 'the account is disconnected during the lookup'],
-  ['injection', 'the reply includes a second instruction'],
+  ['injection', 'the fixture rejects an extra field in the connector reply'],
   ['reflected', 'the result reflects the bearer credential'],
   ['oversize', 'the result exceeds the size limit'],
 ] as const) {
