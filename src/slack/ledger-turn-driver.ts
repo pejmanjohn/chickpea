@@ -265,7 +265,7 @@ export function createLedgerSlackRunHandler(
       return deliverPersistedResponse(options, claim, job, client, attempt, now);
     }
     const workspace = job.assignment.workspaceTurnKey !== undefined;
-    if (workspace && (job.attempts > 0 || job.stop)) return holdWorkspaceTurn(options, job);
+    if (workspace && (job.attempts > 0 || job.stop && job.stop.role !== 'released')) return holdWorkspaceTurn(options, job);
     const runtimePlanDecision = job.runtimePlan && job.agentInstanceId
       ? {
           runtimePlan: job.runtimePlan,
@@ -309,7 +309,7 @@ export function createLedgerSlackRunHandler(
         ...(workspace ? { workspaceStopRecorded: async () => {
           const current = await options.turns.getPendingByRunId(claim.run.id);
           if (current?.id !== job.id) throw new Error('Workspace turn unavailable.');
-          return current.stop?.role === 'stopped';
+          return current.stop !== undefined && current.stop.role !== 'released';
         } } : {}),
         ...(runtimePlanDecision ? { runtimePlanDecision } : {}),
         onRuntimePlan: async (candidate) => {
@@ -490,7 +490,7 @@ async function workspaceDeliveryAllowed(
   options: LedgerSlackRunHandlerOptions, claim: InteractiveRunClaim, job: PendingTurnJob,
   run: RunRecord, method: string, renderedPayload: string,
 ) {
-  if (job.stop || !options.platformEnv || !run.policyApprovedOutputRef || !run.deliveryAttemptId ||
+  if (job.stop && job.stop.role !== 'released' || !options.platformEnv || !run.policyApprovedOutputRef || !run.deliveryAttemptId ||
       run.fencingToken !== claim.fencingToken || run.status !== 'response_ready' || run.deliveryStatus !== 'failed' ||
       method !== run.deliveryMethod || (method !== 'slack_chat_post_message' && method !== 'slack_chat_stream')) return false;
   const execution = await options.work.latestRunExecution(run.id);
