@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil-works/pi-ai';
 import * as v from 'valibot';
 
+import { nativeToolName } from './native-tool-name.ts';
 import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode, rejectedToolName } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
@@ -187,7 +188,6 @@ function confirmedSave(completed: readonly CompletedSlackTool[], write: Complete
   return { previous: before.output.body, body: write.args.body, receipt };
 }
 
-// Codex reserves mcp__ and message_user. Reserve cp_ for generated aliases.
 function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?: string) {
   const { tools: selection, reserved = /^(mcp__|cp_|message_user$)/ } = submission;
   // Keep the replacement launch restricted even though Flue retains the full catalog.
@@ -196,9 +196,7 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   const mounted = getCurrentTools(messages).filter(tool => !repairing || (FILE_REPAIR_TOOLS.has(tool.name) &&
     (submission.exportOnlyRepair !== 'schedule' || tool.name !== SLACK_PRESENT_TABLE_TOOL_NAME)));
   const bindings = selection === 'mounted' ? mounted.map(({ name }, index) => ({
-    name,
-    alias: /^[A-Za-z0-9_-]{1,64}$/.test(name) && !reserved.test(name)
-      ? name : ('cp_' + index + '_' + name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64),
+    name, alias: nativeToolName(name, index, reserved),
   })) : selection;
   const tools = new Map<string, string>();
   const reads = bindings.map(({ name, alias }) => {

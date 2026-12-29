@@ -6,6 +6,7 @@ import { requireConnectorDetails } from '../connections/catalog/index.ts';
 import { createAttachFileToConnectionTool, ATTACH_FILE_TO_CONNECTION_TOOL_NAME } from '../connections/file-upload-tool.ts';
 import { createManagedConnectionTools, MANAGED_CONNECTION_RESULT_INSTRUCTION, managedResourceHandleInstruction } from '../connections/managed-tools.ts';
 import { connectionChoiceInstructions, personalAuthorizationInstruction, personalAuthorizationTool } from '../connections/slack-authorization.ts';
+import { nativeToolName } from './native-tool-name.ts';
 import { engineSettings } from './engine-settings.ts';
 import { pinnedDeclaration } from './pinned-tools.ts';
 import { specs } from '../sandbox/native/engine-spec.ts';
@@ -245,8 +246,10 @@ export function renderSubmission(input: RenderInputs): Submission {
   ].filter(Boolean).join('\n\n');
   return {
     instructions, user: userSignal(delivery),
-    tools: tools.map((tool, index) => /^[A-Za-z0-9_-]{1,64}$/.test(tool.name) && !specs[route.engine].reserved.test(tool.name)
-      ? tool : { ...tool, name: ('cp_' + index + '_' + tool.name.replace(/[^A-Za-z0-9_-]/g, '_')).slice(0, 64) }),
+    tools: tools.map((tool, index) => {
+      const name = nativeToolName(tool.name, index, specs[route.engine].reserved);
+      return name === tool.name ? tool : { ...tool, name };
+    }),
     // Compare the start command. The driver default belongs to the wire test.
     signals: { harness: route.engine, model: plan.model, ...engineSettings(plan, route.engine, input.env) },
   };
