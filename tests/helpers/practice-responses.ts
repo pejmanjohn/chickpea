@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 export const body = { model: 'gpt-5.4', stream: true, store: false, reasoning: { effort: 'medium', summary: 'auto' } };
 export const context = ['Fixture skills', 'Fixture permissions'];
@@ -38,7 +38,8 @@ export function rehearseResponses(n: number, date: string, read: { name: string;
     summary: [{ type: 'summary_text', text: 'Checking shipping.' }], encrypted_content: 'c3ludGhldGlj' },
     n === 1 ? call : message];
   const generated = cutoff ? 16 : 29;
-  const response = { id: 'resp_' + randomUUID(), model: 'gpt-5.4-2026-03-05', status: cutoff ? 'incomplete' : 'completed', output,
+  // Codex keeps only IDs of OpenAI's own shape as the next request's predecessor.
+  const response = { id: 'resp_' + randomBytes(24).toString('hex'), model: 'gpt-5.4-2026-03-05', status: cutoff ? 'incomplete' : 'completed', output,
     incomplete_details: cutoff ? { reason: 'max_output_tokens' } : null,
     usage: { input_tokens: 100 * n, output_tokens: generated, total_tokens: 100 * n + generated,
       input_tokens_details: { cached_tokens: 10 }, output_tokens_details: { reasoning_tokens: 12 } } };
