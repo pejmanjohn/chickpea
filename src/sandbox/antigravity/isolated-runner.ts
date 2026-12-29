@@ -6,6 +6,11 @@ import { assignedRunner, type AntigravityAssignment } from './assignment.ts';
 import type { ApprovedReadCatalog } from './read-catalog.ts';
 import { createReadSession } from './read-session.ts';
 
+export interface IsolatedTurnRequest {
+  message: string;
+  descriptor: ReturnType<typeof createReadSession>['descriptor'];
+}
+
 export interface IsolatedTurnAccess {
   signal: AbortSignal;
   authorize(): Promise<boolean>;
@@ -20,9 +25,7 @@ interface IsolatedAssignment extends AntigravityAssignment {
    * separately from the begin, read and review exchanges. Cancel on loss
    * and resolve only after confirmed teardown. Quarantine an unconfirmed
    * runtime and report AntigravityCleanupFailure. */
-  execute(request: {
-    message: string; descriptor: ReturnType<typeof createReadSession>['descriptor'];
-  }, access: IsolatedTurnAccess): Promise<unknown>;
+  execute(request: IsolatedTurnRequest, access: IsolatedTurnAccess): Promise<unknown>;
 }
 
 const begin = v.strictObject({ version: v.literal(1), kind: v.literal('begin'), digest: v.string() });
