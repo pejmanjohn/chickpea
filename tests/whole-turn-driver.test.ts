@@ -32,6 +32,7 @@ function fixture(t: TestContext) {
   const save = db.prepare('INSERT OR REPLACE INTO records VALUES (?, ?)');
   const active = {
     fence: 1, linked: true,
+    duringLookup: async () => {},
     identity: { target: wholeTurnTarget(request()), actorId: 'member', ownerId: 'member', conversationKey: 'dm', turnId: 'turn', route: request().route },
   };
   const events: string[] = [];
@@ -65,10 +66,13 @@ function fixture(t: TestContext) {
     async observe() { events.push('observe'); return terminal; },
     async stop() { events.push('stop'); },
   };
-  const host = () => wholeTurnHost(journal, async target =>
-    active.linked && target.fence === active.fence
+  const host = () => wholeTurnHost(journal, async target => {
+    const live = active.linked && target.fence === active.fence
       ? { ...active.identity, target: { ...active.identity.target, fence: active.fence } }
-      : undefined);
+      : undefined;
+    await active.duringLookup();
+    return live;
+  });
   // Each invocation gets a fresh coordinator. Only SQLite and the host survive.
   const driver = () => createWholeTurnDriver(host(), runner);
   return { driver, runner, terminal, active, events, host, read, save };
@@ -100,7 +104,7 @@ test('an unknown lookup, conflicting input or unsupported record cannot start ag
   const f = fixture(t);
   const input = request();
   const key = wholeTurnTarget(input).key;
-  await f.host().claim(wholeTurnTarget(input));
+  await f.host().claim(wholeTurnTarget(input), async () => {});
   f.runner.lookup = async () => { f.events.push('unknown'); return undefined; };
   await assert.rejects(f.driver().execute(input), /unknown/);
   await assert.rejects(f.driver().execute({ ...input, message: 'changed' }), /conflict/);
@@ -135,12 +139,12 @@ test('a stopped key refuses a late receipt, result and any later start', async t
     const input = request();
     const stop = () => f.driver().stop(wholeTurnTarget(input));
     if (phase === 'before') await stop();
-    if (phase === 'sending') f.runner.start = async target => { await stop(); return receipt(target); };
+    if (phase === 'sending') f.runner.start = async target => { f.events.push('start'); await stop(); return receipt(target); };
     if (phase === 'reading') f.runner.observe = async () => { await stop(); return f.terminal; };
     await assert.rejects(f.driver().execute(input), /stopped|refused/);
     await assert.rejects(f.driver().execute(input), /stopped/);
     assert.equal(f.events.at(-1), 'stop');
-    assert.equal(f.events.filter(e => e === 'start').length, phase === 'reading' ? 1 : 0);
+    assert.equal(f.events.filter(e => e === 'start').length, phase === 'before' ? 0 : 1);
   }
 });
 
@@ -224,16 +228,15 @@ test('a Stop during the final authority read withholds both a fresh and a replay
     const input = request();
     if (replay) await f.driver().execute(input);
     const host = f.host();
-    const current = host.current;
     let claimed = false;
     const claim = host.claim;
-    host.claim = async target => {
+    host.claim = async (target, prepare) => {
       claimed = true;
-      return claim(target);
+      return claim(target, prepare);
     };
-    host.current = async target => {
+    f.active.duringLookup = async () => {
+      const target = wholeTurnTarget(input);
       if (claimed && String(f.read.get(target.key)?.body).includes('"settled"')) await f.driver().stop(target);
-      return current(target);
     };
     const driver = createWholeTurnDriver(host, f.runner);
     await assert.rejects(driver.execute({ ...input, onSettlementObserved: () => assert.fail() }), /stopped/);
@@ -305,4 +308,66 @@ test('the request and callbacks are captured before the first authority lookup',
   input.onDispatchSent = () => assert.fail();
   assert.equal((await flight).reportedUsage?.inputTokens, 4);
   assert.deepEqual(f.events, ['dispatched', 'attached', 'observe', 'settled']);
+});
+
+test('an unstaged dispatch or early observation yield is retryable without an uncertain send', async t => {
+  for (const reason of ['unstaged', 'yield']) {
+    const f = fixture(t);
+    const controller = new AbortController();
+    const input = request();
+    const attempt = f.driver().execute({
+      ...input, observationSignal: controller.signal,
+      dispatchAllowed: async () => {
+        if (reason === 'yield') controller.abort();
+        return reason !== 'unstaged';
+      },
+    });
+    await assert.rejects(attempt, reason === 'yield' ? { name: 'AbortError' } : { kind: 'refused' });
+    assert.equal(f.read.get(wholeTurnTarget(input).key), undefined);
+    assert.deepEqual(f.events, []);
+    const answer = await f.driver().execute(input);
+    assert.deepEqual(await f.driver().execute({ ...input, dispatchAllowed: async () => assert.fail() }), answer);
+    assert.deepEqual(f.events, ['start', 'observe']);
+  }
+});
+
+test('driver and host independently reject altered input even with a permissive journal', async t => {
+  const f = fixture(t);
+  let previous: unknown;
+  const journal: WholeTurnJournal = {
+    async edit(_target, apply) {
+      const { entry, result } = apply(previous);
+      if (entry) previous = entry;
+      return result;
+    },
+  };
+  const host = wholeTurnHost(journal, async () => f.active.identity);
+  const driver = createWholeTurnDriver(host, f.runner);
+  const changed = { ...request(), message: 'substitution' };
+  await assert.rejects(driver.execute(changed), { kind: 'authority' });
+  assert.equal(previous, undefined);
+  await host.claim(wholeTurnTarget(request()), async () => {});
+  await assert.rejects(host.claim(wholeTurnTarget(changed), async () => assert.fail()), { kind: 'conflict' });
+  assert.deepEqual(f.events, []);
+});
+
+test('concurrent receipt and settlement writes converge only on identical data', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  const target = wholeTurnTarget(request());
+  const accepted = receipt(target);
+  const foreign = { ...accepted, receiptId: 'different' };
+  await host.claim(target, async () => {});
+  await host.recordReceipt(target, accepted);
+  await host.recordReceipt(target, accepted);
+  await assert.rejects(host.recordReceipt(target, foreign), { kind: 'receipt_refused' });
+  await assert.rejects(host.settle(target, foreign, f.terminal), { kind: 'settlement_refused' });
+  await host.settle(target, accepted, f.terminal);
+  await host.settle(target, accepted, f.terminal);
+  await assert.rejects(host.settle(target, accepted, { ...f.terminal, text: 'other' }), { kind: 'settlement_refused' });
+  await host.revoke(target);
+  await host.revoke(target);
+  const row = JSON.parse(String(f.read.get(target.key)?.body));
+  assert.deepEqual(row.checkpoint, { kind: 'stopped', receipt: accepted });
+  await assert.rejects(f.driver().execute(request()), { kind: 'stopped' });
 });

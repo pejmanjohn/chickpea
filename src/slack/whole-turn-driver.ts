@@ -64,7 +64,7 @@ export interface WholeTurnHost {
   /** Atomic and durable. Return reserved only to the one caller creating
    * this key. Never accept a different digest, a stale fence or a stopped key.
    * A reserved key without a receipt is uncertain on every subsequent read. */
-  claim(target: WholeTurnTarget): Promise<Claim>;
+  claim(target: WholeTurnTarget, beforeReserve: () => Promise<void>): Promise<Claim>;
   /** All mutations recheck the fence, Stop and binding at commit. */
   recordReceipt(target: WholeTurnTarget, value: WholeTurnReceipt): Promise<void>;
   settle(target: WholeTurnTarget, value: WholeTurnReceipt, result: WholeTurnAnswer): Promise<void>;
@@ -79,13 +79,37 @@ export interface WholeTurnRunner {
   lookup(target: WholeTurnTarget): Promise<WholeTurnReceipt | undefined>;
   /** Wait for a normal terminal answer. A yield detaches only this observer. */
   observe(target: WholeTurnTarget, value: WholeTurnReceipt, signal?: AbortSignal): Promise<WholeTurnAnswer>;
-  /** Idempotent. Reject stale fences and never use a thread-wide abort. */
+  /** Idempotent, including before start. Tombstone the key so a delayed
+   * start cannot run, reject stale fences and never abort a whole thread. */
   stop(target: WholeTurnTarget): Promise<void>;
+}
+
+const failures = {
+  invalid: 'Invalid whole-turn record.',
+  model: 'Whole-turn model changed.',
+  receipt: 'Whole-turn receipt mismatch.',
+  unavailable: 'Whole-turn runner unavailable.',
+  authority: 'Whole-turn authority unavailable.',
+  refused: 'Whole-turn dispatch refused.',
+  unknown: 'Whole-turn outcome unknown.',
+  unsupported: 'Unsupported whole-turn checkpoint.',
+  conflict: 'Whole-turn execution conflict.',
+  stopped: 'Whole turn stopped.',
+  receipt_refused: 'Whole-turn receipt refused.',
+  settlement_refused: 'Whole-turn settlement refused.',
+};
+
+export class WholeTurnFailure extends Error {
+  readonly kind: keyof typeof failures;
+  constructor(kind: keyof typeof failures) {
+    super(failures[kind]);
+    this.kind = kind;
+  }
 }
 
 function checked<S extends v.GenericSchema>(schema: S, value: unknown): v.InferOutput<S> {
   const result = v.safeParse(schema, value);
-  if (!result.success) throw new Error('Invalid whole-turn record.');
+  if (!result.success) throw new WholeTurnFailure('invalid');
   return result.output;
 }
 
@@ -99,7 +123,7 @@ function bind(input: WholeTurnInput) {
   const conversationKey = checked(id, input.conversationKey);
   const turnId = checked(id, input.turnId);
   const message = checked(v.pipe(v.string(), v.maxLength(64_000), v.check(s => !!s.trim())), input.message);
-  if (input.requestedModel !== plan.model) throw new Error('Whole-turn model changed.');
+  if (input.requestedModel !== plan.model) throw new WholeTurnFailure('model');
   const key = digest(['whole-turn', 1, plan.installationId, runId, executionId]);
   const target = Object.freeze(checked(targetSchema, {
     key, digest: digest([key, plan, turnId, conversationKey, message]), fence,
@@ -116,7 +140,7 @@ function matchingReceipt(target: WholeTurnTarget, value: unknown) {
   const parsed = checked(receipt, value);
   if (parsed.key !== target.key || parsed.digest !== target.digest ||
     parsed.runnerId !== target.runnerId || parsed.profileGeneration !== target.profileGeneration) {
-    throw new Error('Whole-turn receipt mismatch.');
+    throw new WholeTurnFailure('receipt');
   }
   return Object.freeze(parsed);
 }
@@ -127,7 +151,7 @@ async function invoke<T>(operation: () => Promise<T>, signal?: AbortSignal): Pro
     return await operation();
   } catch {
     signal?.throwIfAborted();
-    throw new Error('Whole-turn runner unavailable.');
+    throw new WholeTurnFailure('unavailable');
   }
 }
 
@@ -154,12 +178,16 @@ export function createWholeTurnDriver(
             JSON.stringify(checked(targetSchema, live.target)) !== JSON.stringify(target) ||
             live.conversationKey !== conversationKey || live.turnId !== turnId ||
             JSON.stringify(checked(route, live.route)) !== JSON.stringify(plan)) {
-          throw new Error('Whole-turn authority unavailable.');
+          throw new WholeTurnFailure('authority');
         }
       }
       observationSignal?.throwIfAborted();
       await authorize();
-      const claim = await host.claim(target);
+      const claim = await host.claim(target, async () => {
+        if (dispatchAllowed && await dispatchAllowed() !== true) throw new WholeTurnFailure('refused');
+        await authorize();
+        observationSignal?.throwIfAborted();
+      });
       if (claim.kind === 'settled') {
         matchingReceipt(target, claim.receipt);
         const saved = checked(answer, claim.answer);
@@ -171,16 +199,15 @@ export function createWholeTurnDriver(
       let accepted: WholeTurnReceipt;
       switch (claim.kind) {
         case 'reserved':
-          if (dispatchAllowed && await dispatchAllowed() !== true) throw new Error('Whole-turn dispatch refused.');
-          await authorize();
-          observationSignal?.throwIfAborted();
+          // After reservation a yield only detaches observation. The runner
+          // still checks the live grant atomically with consuming its key.
           onDispatchSent?.();
           accepted = matchingReceipt(target, await invoke(() => runner.start(target, message)));
           break;
         case 'uncertain': {
           await authorize();
           const found = await invoke(() => runner.lookup(target));
-          if (!found) throw new Error('Whole-turn outcome unknown.');
+          if (!found) throw new WholeTurnFailure('unknown');
           accepted = matchingReceipt(target, found);
           break;
         }
@@ -188,7 +215,7 @@ export function createWholeTurnDriver(
           accepted = matchingReceipt(target, claim.receipt);
           break;
         default:
-          throw new Error('Unsupported whole-turn checkpoint.');
+          throw new WholeTurnFailure('unsupported');
       }
       if (claim.kind !== 'running') await host.recordReceipt(target, accepted);
       await authorize();
@@ -200,6 +227,7 @@ export function createWholeTurnDriver(
       await host.settle(target, accepted, terminal);
       await authorize();
       observationSignal?.throwIfAborted();
+      // Only a durable, still authorized answer can trigger publication.
       onSettlementObserved?.(result(plan, structuredClone(terminal)));
       return result(plan, terminal);
     },
@@ -217,7 +245,7 @@ const checkpoint = v.variant('kind', [
   v.strictObject({ kind: v.literal('uncertain') }),
   v.strictObject({ kind: v.literal('running'), receipt }),
   v.strictObject({ kind: v.literal('settled'), receipt, answer }),
-  v.strictObject({ kind: v.literal('stopped') }),
+  v.strictObject({ kind: v.literal('stopped'), receipt: v.exactOptional(receipt) }),
 ]);
 const record = v.strictObject({ version: v.literal(1), address, checkpoint });
 type Entry = v.InferOutput<typeof record>;
@@ -242,7 +270,7 @@ export function wholeTurnHost(
     return journal.edit(target, previous => {
       const prior = previous === undefined ? undefined : checked(record, previous);
       if (prior && JSON.stringify(prior.address) !== JSON.stringify(expected)) {
-        throw new Error('Whole-turn execution conflict.');
+        throw new WholeTurnFailure('conflict');
       }
       if (prior && 'receipt' in prior.checkpoint) matchingReceipt(target, prior.checkpoint.receipt);
       const { checkpoint, result } = apply(prior?.checkpoint);
@@ -257,30 +285,49 @@ export function wholeTurnHost(
       // Stop can arrive while the authority lookup is in flight, including
       // between settlement and replay. Read the tombstone after that lookup.
       return edit(target, state => {
-        if (state?.kind === 'stopped') throw new Error('Whole turn stopped.');
+        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
         return { result: live };
       });
     },
-    claim: target => edit<Claim>(target, state => {
-      if (state?.kind === 'stopped') throw new Error('Whole turn stopped.');
-      if (state) return { result: state };
-      return { checkpoint: { kind: 'uncertain' }, result: { kind: 'reserved' } };
-    }),
+    async claim(target, beforeReserve) {
+      // Run the asynchronous dispatch guard only for new work. A refusal
+      // leaves no ambiguous send. Re-read atomically after that guard, since
+      // another observer or Stop can have won while it was running.
+      const existing = await edit(target, state => {
+        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+        return { result: state };
+      });
+      if (existing) return existing;
+      await beforeReserve();
+      return edit<Claim>(target, state => {
+        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+        if (state) return { result: state };
+        return { checkpoint: { kind: 'uncertain' }, result: { kind: 'reserved' } };
+      });
+    },
     recordReceipt: (target, value) => edit(target, state => {
       const receipt = matchingReceipt(target, value);
       if (state?.kind === 'running' && state.receipt.receiptId === receipt.receiptId) {
         return { checkpoint: state, result: undefined };
       }
-      if (state?.kind !== 'uncertain') throw new Error('Whole-turn receipt refused.');
+      if (state?.kind !== 'uncertain') throw new WholeTurnFailure('receipt_refused');
       return { checkpoint: { kind: 'running', receipt }, result: undefined };
     }),
     settle: (target, value, terminal) => edit(target, state => {
       const receipt = matchingReceipt(target, value);
+      const saved = checked(answer, terminal);
+      if (state?.kind === 'settled' && state.receipt.receiptId === receipt.receiptId &&
+          JSON.stringify(state.answer) === JSON.stringify(saved)) return { result: undefined };
       if (state?.kind !== 'running' || state.receipt.receiptId !== receipt.receiptId) {
-        throw new Error('Whole-turn settlement refused.');
+        throw new WholeTurnFailure('settlement_refused');
       }
-      return { checkpoint: { kind: 'settled', receipt, answer: checked(answer, terminal) }, result: undefined };
+      return { checkpoint: { kind: 'settled', receipt, answer: saved }, result: undefined };
     }),
-    revoke: target => edit(target, () => ({ checkpoint: { kind: 'stopped' }, result: undefined })),
+    // Revocation blocks publication even after settlement. Retain the opaque
+    // receipt for cleanup, but never return a reply from a stopped key.
+    revoke: target => edit(target, state => ({
+      checkpoint: { kind: 'stopped', ...(state && 'receipt' in state ? { receipt: state.receipt } : {}) },
+      result: undefined,
+    })),
   };
 }
