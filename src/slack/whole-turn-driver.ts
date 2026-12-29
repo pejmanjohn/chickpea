@@ -140,8 +140,13 @@ export function wholeTurnReplyText(value: string) {
   return { approvedOutput, text };
 }
 
+/** Validate the original runner report before any normalization for Slack. */
+export function parseWholeTurnAnswer(value: unknown): WholeTurnAnswer {
+  return checked(answer, value);
+}
+
 function terminalAnswer(value: unknown, source: 'runner' | 'checkpoint'): WholeTurnAnswer {
-  const parsed = checked(answer, value);
+  const parsed = parseWholeTurnAnswer(value);
   const { approvedOutput } = wholeTurnReplyText(parsed.text);
   if (source === 'checkpoint' && approvedOutput !== parsed.text) throw new WholeTurnFailure('settlement_refused');
   return { ...parsed, text: approvedOutput };
