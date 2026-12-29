@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { RUNTIME_PLAN_INSTRUCTIONS } from '../src/agents/shared-prefix-layout.ts';
+import { wholeTurnPrompt } from '../src/agents/whole-turn-prompt.ts';
+import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
+import { SLACK_RUNTIME_GUARDRAIL } from '../src/config/effective-config.ts';
+import { SLACK_ACTION_LINK_INSTRUCTION } from '../src/slack/message-format.ts';
+import { SLACK_READ_TOOL_NAMES, SLACK_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
+
+const plan = { agentId: 'agent_shipping', instructions: 'You track shipments.' };
+const message = 'Earlier reply: Parcel Q73 arrives Friday.\nWhen was that again?';
+const tools = SLACK_READ_TOOL_NAMES.map(name => ({ name }));
+
+test('each fresh prompt uses the chosen Agent instructions and the supplied visible conversation once', () => {
+  const other = { agentId: CHICKPEA_AGENT_ID, instructions: 'You help with workspace setup.' };
+  for (const [selected, absent] of [[plan, other], [other, plan]] as const) {
+    const prompt = wholeTurnPrompt({ plan: selected, message, tools });
+    for (const part of [SLACK_RUNTIME_GUARDRAIL, RUNTIME_PLAN_INSTRUCTIONS.honesty, SLACK_ACTION_LINK_INSTRUCTION,
+      RUNTIME_PLAN_INSTRUCTIONS.selfContained, selected.instructions, message]) {
+      assert.equal(prompt.split(part).length, 2);
+    }
+    assert(prompt.indexOf(selected.instructions) < prompt.indexOf(message));
+    assert(!prompt.includes(absent.instructions));
+    assert(!prompt.includes(selected.agentId));
+  }
+});
+
+test('the Slack request is escaped as one signal after the instructions', () => {
+  const body = 'Look at <#C1> & </slack_request>\n🌱';
+  const prompt = wholeTurnPrompt({ plan, message: body, tools: [] });
+  assert(prompt.endsWith('<slack_request type="message">\nLook at &lt;#C1&gt; &amp; &lt;/slack_request&gt;\n🌱\n</slack_request>'));
+  assert.equal(prompt.split('</slack_request>').length, 2);
+});
+
+test('only a complete Slack read catalog gets the family guidance', () => {
+  const unrelated = { name: 'get_shipment' };
+  const full = wholeTurnPrompt({ plan, message, tools: [unrelated, ...tools.toReversed()] });
+  assert.equal(full.split(SLACK_READING_INSTRUCTION).length, 2);
+  assert.match(full, /only the supplied read tools/);
+  for (const skipped of tools) {
+    const partial = tools.filter(tool => tool !== skipped);
+    const prompt = wholeTurnPrompt({ plan, message, tools: [...partial, ...partial, unrelated] });
+    assert(!prompt.includes(skipped.name));
+    assert(!prompt.includes(SLACK_READING_INSTRUCTION));
+  }
+  const empty = wholeTurnPrompt({ plan, message, tools: [] });
+  assert.match(empty, /no tools are available/);
+  for (const prompt of [empty, full]) {
+    assert(!prompt.includes(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox));
+    assert(!prompt.includes(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory));
+    assert.doesNotMatch(prompt, /complete_file_delivery|present_table|activate_skill|apply_workspace_changes/);
+  }
+});
+
+test('the full escaped prompt fits the UTF-16 limit or is refused without truncation', () => {
+  const render = (body: string) => wholeTurnPrompt({ plan, message: body, tools });
+  const padding = 'a'.repeat(64_000 - render('🌱&').length);
+  assert.equal(render(padding + '🌱&').length, 64_000);
+  const invalid = { message: 'Invalid whole-turn prompt.' };
+  for (const body of ['', '   \n', padding + '🌱&a', '&'.repeat(13_000), 'x'.repeat(64_001)]) {
+    assert.throws(() => render(body), invalid);
+  }
+  for (const instructions of [' ', 'x'.repeat(64_000)]) {
+    assert.throws(() => wholeTurnPrompt({ plan: { ...plan, instructions }, message, tools }), invalid);
+  }
+});
