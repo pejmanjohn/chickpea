@@ -1,6 +1,7 @@
 import { AntigravityCleanupFailure, boundedCleanup, type AcpChannel } from './acp.ts';
 import { readHostFrame, writeGuestFrame } from './isolated-frames.ts';
 import { runIsolatedAntigravityTurn } from './isolated-turn.ts';
+import { ENDPOINT_CLOSE_MS } from './turn-limits.ts';
 
 type GuestBody = Parameters<typeof writeGuestFrame>[2];
 
@@ -20,6 +21,7 @@ export function createIsolatedEndpoint(input: {
   let sequence = 0;
   let output: PromiseWithResolvers<GuestBody> | undefined;
   let callback: PromiseWithResolvers<unknown> | undefined;
+  let queued = Promise.resolve();
   let done = Promise.resolve();
   let closing: Promise<void> | undefined;
 
@@ -27,7 +29,7 @@ export function createIsolatedEndpoint(input: {
     if (!closing) {
       // Allow ACP's one-second cancellation and four-second cleanup
       // within the connection's 5.5-second shutdown budget.
-      closing = boundedCleanup(done, 5_250);
+      closing = boundedCleanup(done, ENDPOINT_CLOSE_MS);
       signal.removeEventListener('abort', revoke);
       stop.abort();
       callback?.reject(failure());
@@ -42,7 +44,16 @@ export function createIsolatedEndpoint(input: {
   }
   signal.addEventListener('abort', revoke, { once: true });
 
-  async function ask(body: GuestBody, active: AbortSignal) {
+  // The CLI can ping or refresh MCP tools while ACP is waiting on a
+  // read. Keep one wire request outstanding and check each caller in
+  // arrival order. Both the bridge and the turn bound the total work.
+  function ask(body: GuestBody, active: AbortSignal) {
+    const result = queued.then(() => exchange(body, active));
+    queued = result.then(() => undefined, revoke);
+    return result;
+  }
+
+  async function exchange(body: GuestBody, active: AbortSignal) {
     if (!output || callback || signal.aborted || active.aborted) {
       revoke();
       throw failure();
@@ -66,7 +77,10 @@ export function createIsolatedEndpoint(input: {
         async authorize() { return await ask({ kind: 'authorize' }, signal) === true; },
         exchange(message, active) { return ask({ kind: 'exchange', message }, active); },
       });
-      output?.resolve({ kind: 'complete', answer });
+      // ACP has closed the bridge. Finish any already accepted checks
+      // before using the final response slot.
+      await queued;
+      if (!signal.aborted) output?.resolve({ kind: 'complete', answer });
     } catch (error) {
       if (error instanceof AntigravityCleanupFailure) {
         output?.resolve({ kind: 'cleanup_failed' });
@@ -86,7 +100,6 @@ export function createIsolatedEndpoint(input: {
       const slot = output = Promise.withResolvers<GuestBody>();
       // Install the response slot before starting or resuming the guest.
       if (frame.kind === 'execute') {
-        if (id !== undefined) throw failure();
         id = frame.id;
         done = Promise.resolve().then(() => run(frame.request));
         void done.catch(() => undefined);

@@ -1,6 +1,12 @@
 // The host and the runner share a turn limit without loading the runner's
 // loopback server into the host.
 export const MAX_READS = 12;
+
+// Allow another call, list refresh, ping and probe per additional read.
+export function bridgeRequestLimit(maxReads: number) {
+  return 32 + 4 * (maxReads - 1);
+}
+
 type Data = Record<string, unknown>;
 
 /** Check the complete terminal answer with the host, without performing more work. */

@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { AntigravityCleanupFailure } from '../src/sandbox/antigravity/acp.ts';
 import { executeIsolatedTurn } from '../src/sandbox/antigravity/isolated-connection.ts';
 import { createIsolatedEndpoint } from '../src/sandbox/antigravity/isolated-endpoint.ts';
 import { isolatedAntigravityRunner } from '../src/sandbox/antigravity/isolated-runner.ts';
-import { peer } from './helpers/antigravity-peer.ts';
+import type { ReadBridge } from '../src/sandbox/antigravity/read-bridge.ts';
+import { peer, post } from './helpers/antigravity-peer.ts';
 
 const target = { key: 'a'.repeat(64), digest: 'b'.repeat(64), runnerId: 'runner', profileGeneration: 'g1', fence: 1 };
 const question = 'When does the replacement for P-481 arrive?';
 const tool = { name: 'get_shipment', description: 'Find the delivery date.', inputSchema: { type: 'object' } };
 
-function fixture(mode: 'context' | 'follow' | 'withdraw' | 'wait' | 'cleanup') {
+function fixture(
+  mode: 'context' | 'follow' | 'withdraw' | 'wait' | 'cleanup' | 'rpc', duringRead?: () => Promise<void>,
+) {
   const local = peer(mode === 'cleanup' ? 'context' : mode);
   const events: string[] = [], replies: string[] = [], callbacks: string[] = [];
   if (mode === 'cleanup') {
@@ -39,7 +44,10 @@ function fixture(mode: 'context' | 'follow' | 'withdraw' | 'wait' | 'cleanup') {
         if (name !== tool.name || (order !== 'P-481' && order !== 'R-663')) return;
         return async () => {
           events.push(order);
-          if (order === 'P-481') return { output: '{"replacement":"R-663"}', more: true };
+          if (order === 'P-481') {
+            await duringRead?.();
+            return { output: '{"replacement":"R-663"}', more: true };
+          }
           return {
             output: '{"date":"2031-09-06","code":"Q73"}',
             reviewReply(text) { events.push('review'); return text === '2031-09-06 Q73'; },
@@ -91,6 +99,58 @@ test('each guest check reaches the host and a reviewed reply waits for teardown'
     assert.equal(f.callbacks.filter(kind => kind === 'exchange').length, orders.length + 2);
     assert.deepEqual(f.local.events.filter(e => e === 'session/prompt' || e === 'close'), ['session/prompt', 'close']);
   }
+});
+
+test('overlapping MCP checks wait for the host read and each gets its own authorization', async () => {
+  let server: ReadBridge['server'];
+  const checks: Promise<number>[] = [];
+  let before = 0, waiting = 0;
+  const f = fixture('follow', async () => {
+    before = f.callbacks.length;
+    // Hold the read until the actual loopback server has consumed both bodies.
+    const arrived = Promise.withResolvers<void>();
+    const responses: ServerResponse[] = [];
+    const requests = channel('http.server.request.start');
+    const observe = (message: unknown) => {
+      const { request, response } = message as { request: IncomingMessage; response: ServerResponse };
+      if (request.url === new URL(server.url).pathname) request.once('end', () => {
+        if (responses.push(response) === 2) arrived.resolve();
+      });
+    };
+    requests.subscribe(observe);
+    try {
+      for (const method of ['ping', 'tools/list']) {
+        checks.push(post({ server }, {}, method).then(async reply => {
+          await reply.text();
+          return reply.status;
+        }).catch(() => 0));
+      }
+      await Promise.race([arrived.promise, ...checks]);
+      await setImmediate();
+      waiting = responses.filter(response => !response.headersSent).length;
+      assert.equal(f.callbacks.length, before);
+    } finally { requests.unsubscribe(observe); }
+  });
+  const write = f.local.channel.write;
+  f.local.channel.write = line => {
+    const frame = JSON.parse(line);
+    if (frame.method === 'session/new') server = frame.params.mcpServers[0];
+    write(line);
+  };
+  assert.equal((await f.run()).text, '2031-09-06 Q73');
+  assert.equal(waiting, 2);
+  assert.deepEqual(await Promise.all(checks), [200, 200]);
+  // Both checks, release of the first read, then permission and access for the second.
+  assert.deepEqual(f.callbacks.slice(before, f.callbacks.indexOf('exchange', before)), Array(5).fill('authorize'));
+  assert.deepEqual(f.events, ['claim', 'launch', 'P-481', 'R-663', 'review', 'closing', 'closed']);
+});
+
+test('an ACP error returns a failed guest response and closes without publishing', async () => {
+  const f = fixture('rpc');
+  await assert.rejects(f.run(), { message: 'Isolated Antigravity execution unavailable.' });
+  assert.equal(f.replies.at(-1), 'failed');
+  assert.deepEqual(f.events, ['claim', 'launch', 'closing', 'closed']);
+  assert.deepEqual(f.local.events.slice(-2), ['session/prompt', 'close']);
 });
 
 test('withdrawal after session creation reaches the guest before the prompt', async () => {

@@ -5,6 +5,7 @@ import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
 import { assignedRunner, type AntigravityAssignment } from './assignment.ts';
 import type { ApprovedReadCatalog } from './read-catalog.ts';
 import { createReadSession } from './read-session.ts';
+import { ASSIGNMENT_STOP_MS } from './turn-limits.ts';
 
 export interface IsolatedTurnRequest {
   message: string;
@@ -93,7 +94,7 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
 
     try {
       // Leave the supervisor the same six-second cleanup window as Stop.
-      return await boundedCleanup(execute(), 126_000);
+      return await boundedCleanup(execute(), 120_000 + ASSIGNMENT_STOP_MS);
     } catch (error) {
       if (error instanceof AntigravityCleanupFailure) throw error;
       return unavailable();

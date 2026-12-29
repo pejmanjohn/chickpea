@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 
 import { bindNativeTools } from '../../agents/native-tool-name.ts';
-import { MAX_READS, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply } from './read-catalog.ts';
+import { bridgeRequestLimit, MAX_READS, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply } from './read-catalog.ts';
 
 export type { ApprovedReadCatalog } from './read-catalog.ts';
 
@@ -81,9 +81,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
         tool.inputSchema.type !== 'object' || Object.hasOwn(record(tool.inputSchema.properties) ?? {}, 'toolSummary'))) {
     throw new Error('Unavailable read.');
   }
-  // A fixed assignment already has its CLI name. Allow each additional
-  // read a call, a list refresh, a ping and a transport probe.
-  const maxRequests = 32 + 4 * (maxReads - 1);
+  const maxRequests = bridgeRequestLimit(maxReads);
   const reserved = maxReads === 1 ? /^$/ : /^(mcp__|cp_)/;
   const bindings = bindNativeTools(tools, reserved, tool => structuredClone(tool.inputSchema));
   if (!bindings) throw new Error('Unavailable read.');
@@ -174,7 +172,11 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       // A call whose body started before authorization cannot inherit it.
       const permitted = stage === 'permitted' ? pending : undefined;
       const rpc = await body(req);
-      if (!rpc || rpc.jsonrpc !== '2.0' || !await allowed() || res.destroyed) return refuse();
+      if (!rpc || rpc.jsonrpc !== '2.0') return refuse();
+      // Even a ping can wait behind a connector on a remote host. The
+      // body is complete. The turn deadline now bounds the authorization.
+      req.socket.setTimeout(0);
+      if (!await allowed() || res.destroyed) return refuse();
       const { method, id } = rpc;
       if (typeof method === 'string' && method.startsWith('notifications/') && id === undefined) {
         return res.writeHead(202).end();
@@ -200,9 +202,6 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       if (!permitted || permitted !== pending || stage !== 'permitted' || params?.name !== permitted.alias ||
           !isDeepStrictEqual(argumentsOf(params.arguments), permitted.args)) return refuse();
       stage = 'reading';
-      // The request is complete. The connector runs under the turn's abort
-      // signal and deadline, outside the socket's slow-upload timeout.
-      req.socket.setTimeout(0);
       const result = await permitted.execute(signal);
       const { output, expectedReply, reviewReply } = result;
       if (result.more === true) {

@@ -1,11 +1,14 @@
 import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
 import { MAX_TURN_FRAMES, readGuestFrame, writeHostFrame } from './isolated-frames.ts';
 import type { IsolatedTurnAccess, IsolatedTurnRequest } from './isolated-runner.ts';
+import { CONNECTION_CLOSE_MS } from './turn-limits.ts';
 
 /** A fresh authenticated connection bound to this assignment. No retries
  * or redirects. Limit each response to MAX_CALLBACK_BYTES while reading.
  * On close, interrupt outstanding I/O and verify termination of the whole
- * runtime. Quarantine an unconfirmed runtime and reject close. */
+ * runtime within CONNECTION_CLOSE_MS. Stop the process independently if a
+ * graceful close would exhaust that budget. Quarantine an unconfirmed
+ * runtime and reject close. */
 export interface IsolatedConnection {
   send(frame: Uint8Array, signal: AbortSignal): Promise<Uint8Array>;
   close(): Promise<void>;
@@ -26,7 +29,7 @@ export async function executeIsolatedTurn(
     if (signal.aborted || await access.authorize() !== true || signal.aborted) return unavailable();
     const { id } = request.descriptor;
     let next = writeHostFrame(id, 0, { kind: 'execute', request });
-    for (let sequence = 0; sequence < MAX_TURN_FRAMES; sequence++) {
+    for (let sequence = 0; ; sequence++) {
       if (signal.aborted) return unavailable();
       const bytes = await connection.send(next, signal);
       if (signal.aborted) return unavailable();
@@ -37,10 +40,9 @@ export async function executeIsolatedTurn(
       const value = reply.kind === 'authorize'
         ? await access.authorize()
         : await access.exchange(reply.message, signal);
-      if (signal.aborted || value === false) return unavailable();
+      if (signal.aborted || (reply.kind === 'authorize' && value !== true)) return unavailable();
       next = writeHostFrame(id, sequence + 1, { kind: 'respond', value });
     }
-    return unavailable();
   }
 
   // An assignment can end while waiting on transport or host I/O. Start
@@ -56,7 +58,7 @@ export async function executeIsolatedTurn(
   } finally {
     signal.removeEventListener('abort', cancel);
     try {
-      await boundedCleanup(connection.close(), 5_500);
+      await boundedCleanup(connection.close(), CONNECTION_CLOSE_MS);
     } catch {
       throw new AntigravityCleanupFailure();
     }

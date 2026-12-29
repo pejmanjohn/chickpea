@@ -1,10 +1,13 @@
 import * as v from 'valibot';
+import { bridgeRequestLimit, MAX_READS } from './read-catalog.ts';
 
 // The transport must stop reading at these limits, before allocating an
 // entire body. Only the dispatch carries a prompt and tool declarations.
 export const MAX_DISPATCH_BYTES = 1_048_576;
 export const MAX_CALLBACK_BYTES = 163_840;
-export const MAX_TURN_FRAMES = 128;
+// One check per MCP request, plus permission, execution and result
+// checks per read. Leave room for setup, review and the terminal report.
+export const MAX_TURN_FRAMES = bridgeRequestLimit(MAX_READS) + 3 * MAX_READS + 16;
 
 const id = v.pipe(v.string(), v.uuid());
 const header = {
@@ -44,8 +47,9 @@ function decode<S extends v.GenericSchema>(frame: Uint8Array, limit: number, sch
   return invalid();
 }
 
-function encode(value: unknown, limit: number) {
+function encode(value: unknown, limit: number, schema: v.GenericSchema) {
   try {
+    if (!v.is(schema, value)) return invalid();
     const bytes = new TextEncoder().encode(JSON.stringify(value));
     if (bytes.byteLength <= limit) return bytes;
   } catch { /* Do not include serialization details in errors. */ }
@@ -57,7 +61,8 @@ type GuestBody = { kind: 'authorize' | 'failed' | 'cleanup_failed' } |
   { kind: 'exchange'; message: unknown } | { kind: 'complete'; answer: unknown };
 
 export function writeHostFrame(id: string, sequence: number, body: HostBody) {
-  return encode({ version: 1, id, sequence, ...body }, sequence === 0 ? MAX_DISPATCH_BYTES : MAX_CALLBACK_BYTES);
+  return encode({ version: 1, id, sequence, ...body }, sequence === 0 ? MAX_DISPATCH_BYTES : MAX_CALLBACK_BYTES,
+    sequence === 0 ? dispatch : response);
 }
 
 export function readHostFrame(bytes: Uint8Array, sequence: number) {
@@ -72,7 +77,7 @@ export function readHostFrame(bytes: Uint8Array, sequence: number) {
 }
 
 export function writeGuestFrame(id: string, sequence: number, body: GuestBody) {
-  return encode({ version: 1, id, sequence, ...body }, MAX_CALLBACK_BYTES);
+  return encode({ version: 1, id, sequence, ...body }, MAX_CALLBACK_BYTES, guest);
 }
 
 export function readGuestFrame(bytes: Uint8Array, id: string, sequence: number) {

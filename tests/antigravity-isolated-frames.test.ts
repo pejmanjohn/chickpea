@@ -41,6 +41,8 @@ test('the dispatch preserves the descriptor and binds the first request to its s
 });
 
 test('frame limits apply to encoded bytes on both ends before JSON parsing', () => {
+  assert.throws(() => writeHostFrame(id, 1, { kind: 'respond', value: 'not a decision' }));
+  assert.throws(() => writeGuestFrame(id, 1, { kind: 'exchange', message: false }));
   const large = '🌱'.repeat(MAX_CALLBACK_BYTES / 4);
   assert.throws(() => writeGuestFrame(id, 0, { kind: 'complete', answer: { text: large } }));
   assert.throws(() => writeHostFrame(id, 1, { kind: 'respond', value: { output: large } }));
@@ -95,13 +97,18 @@ test('each authorization needs a fresh decision and the caller cannot exceed the
 });
 
 test('revocation closes a stalled send or callback and ignores a delayed response', async () => {
-  for (const stage of ['send', 'authorize']) {
+  for (const stage of ['send', 'authorize', 'exchange']) {
     const controller = new AbortController();
     const pending = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     let sent = 0, closed = 0, called = 0;
     const result = executeIsolatedTurn(request, {
       ...access, signal: controller.signal,
+      async exchange() {
+        entered.resolve();
+        await pending.promise;
+        return true;
+      },
       async authorize() {
         if (++called === 1) return true;
         entered.resolve();
@@ -113,6 +120,7 @@ test('revocation closes a stalled send or callback and ignores a delayed respons
         assert.equal(signal, controller.signal);
         sent++;
         if (stage === 'send') { entered.resolve(); await pending.promise; }
+        if (stage === 'exchange') return writeGuestFrame(id, 0, { kind: 'exchange', message: {} });
         return writeGuestFrame(id, 0, { kind: 'authorize' });
       },
       async close() { closed++; },
@@ -122,7 +130,7 @@ test('revocation closes a stalled send or callback and ignores a delayed respons
     await assert.rejects(result);
     pending.resolve();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual([sent, closed, called], [1, 1, stage === 'send' ? 1 : 2]);
+    assert.deepEqual([sent, closed, called], [1, 1, stage === 'authorize' ? 2 : 1]);
   }
 });
 
