@@ -5,6 +5,12 @@ import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
 import { assignedRunner, type AntigravityAssignment } from './assignment.ts';
 import type { ApprovedReadCatalog } from './read-catalog.ts';
 import { createReadSession } from './read-session.ts';
+import { ASSIGNMENT_STOP_MS } from './turn-limits.ts';
+
+export interface IsolatedTurnRequest {
+  message: string;
+  descriptor: ReturnType<typeof createReadSession>['descriptor'];
+}
 
 export interface IsolatedTurnAccess {
   signal: AbortSignal;
@@ -20,9 +26,7 @@ interface IsolatedAssignment extends AntigravityAssignment {
    * separately from the begin, read and review exchanges. Cancel on loss
    * and resolve only after confirmed teardown. Quarantine an unconfirmed
    * runtime and report AntigravityCleanupFailure. */
-  execute(request: {
-    message: string; descriptor: ReturnType<typeof createReadSession>['descriptor'];
-  }, access: IsolatedTurnAccess): Promise<unknown>;
+  execute(request: IsolatedTurnRequest, access: IsolatedTurnAccess): Promise<unknown>;
 }
 
 const begin = v.strictObject({ version: v.literal(1), kind: v.literal('begin'), digest: v.string() });
@@ -90,7 +94,7 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
 
     try {
       // Leave the supervisor the same six-second cleanup window as Stop.
-      return await boundedCleanup(execute(), 126_000);
+      return await boundedCleanup(execute(), 120_000 + ASSIGNMENT_STOP_MS);
     } catch (error) {
       if (error instanceof AntigravityCleanupFailure) throw error;
       return unavailable();

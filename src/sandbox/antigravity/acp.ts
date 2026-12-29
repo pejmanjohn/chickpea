@@ -1,6 +1,7 @@
 import { CoreError } from '../../core-error.ts';
 import type { WholeTurnAnswer } from '../../slack/whole-turn-driver.ts';
 import type { ReadBridge } from './read-bridge.ts';
+import { ACP_CANCEL_MS, ACP_CLOSE_MS } from './turn-limits.ts';
 
 /** A fresh, isolated agy acp process. The launcher owns profile verification,
  * quota checks, strict permissions, network isolation and process cleanup.
@@ -148,7 +149,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
         write({ method: 'session/cancel', params: { sessionId } });
         // Give the agent time to end the outstanding prompt before EOF.
         // Tool access is already revoked. Never accept an answer during Stop.
-        grace = setTimeout(end, 1_000);
+        grace = setTimeout(end, ACP_CANCEL_MS);
         return;
       } catch { /* still close if the process already exited */ }
     }
@@ -302,7 +303,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
       incoming.return(undefined),
       Promise.resolve().then(() => channel.close()),
       read?.close(),
-    ]), 4_000);
+    ]), ACP_CLOSE_MS);
     if (cleanup.some(step => step.status === 'rejected')) throw new AntigravityCleanupFailure();
   }
 }

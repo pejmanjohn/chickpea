@@ -3,6 +3,7 @@ import type {
   WholeTurnAnswer, WholeTurnReceipt, WholeTurnRunner, WholeTurnTarget,
 } from '../../slack/whole-turn-driver.ts';
 import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
+import { ASSIGNMENT_STOP_MS } from './turn-limits.ts';
 
 /** The host creates one assignment per execution. It has to outlive the
  * observer. A replacement runner cannot infer the absence of a prior send. */
@@ -91,7 +92,7 @@ export function assignedRunner(
       // The supervisor also verifies process teardown independently.
       if (pending) await boundedCleanup(pending.catch(error => {
         if (error instanceof AntigravityCleanupFailure) throw error;
-      }), 6_000);
+      }), ASSIGNMENT_STOP_MS);
     },
   };
 }

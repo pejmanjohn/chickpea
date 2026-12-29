@@ -234,17 +234,31 @@ test('a supervisor cleanup failure cannot be mistaken for a settled answer', asy
   await assert.rejects(local.run(), { message: 'Antigravity cleanup failed.' });
 });
 
-test('a read that outlasts the request upload timeout can still return its screened result', async t => {
+test('a slow read and a ping waiting on its authorization outlive the upload timeout', async t => {
   const { read, state } = readFixture();
   const execute = read.execute;
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<void>();
+  let inFlight = false;
+  read.authorize = async () => {
+    if (inFlight) await done.promise;
+    return state.current;
+  };
   read.execute = async signal => {
-    await new Promise(resolve => setTimeout(resolve, 5_200));
+    inFlight = true;
+    started.resolve();
+    await new Promise(resolve => setTimeout(resolve, 5_300));
+    done.resolve();
     return execute(signal);
   };
   const bridge = await openReadBridge(read);
   t.after(() => bridge.close());
   assert.equal(bridge.permission(permission(), 'call'), 'single');
-  assert.equal((await post(bridge, valid)).status, 200);
+  const result = post(bridge, valid);
+  await started.promise;
+  const [answer, ping] = await Promise.all([result, post(bridge, {}, 'ping')]);
+  assert.equal(answer.status, 200);
+  assert.equal(ping.status, 200);
   assert.equal(state.reads, 1);
   assert(bridge.released());
 });
