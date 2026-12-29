@@ -672,6 +672,74 @@ test('a continuing turn keeps other Agents\' new replies and drops only its own'
     ['theirs', 'build failed', 'now']);
 });
 
+test('a returning transcript sees the intervening whole-turn replies once, within the visible thread', async () => {
+  await withStore(async (store) => {
+    const ordinary = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall' } as const;
+    const workspace = { ...ordinary, workspaceTurnKey: 'synthetic-selection' };
+    const request = turn({ userId: 'U_CAROL', text: 'When is the next delivery?' });
+    const record = (messageTs: string, text: string) =>
+      recordDeliveredSlackAgentMessage(store, request, workspace, { messageTs, text });
+    await record('1001.000100', 'Before the previous request');
+    await recordDeliveredSlackAgentMessage(store, request, ordinary, { messageTs: '1003.000100', text: 'Already in Flue' });
+    await recordAcceptedSlackHumanMessage(store, turn({ messageTs: '1004.000100', text: 'And the other two?' }), workspace);
+    await record('1005.000100', 'Monday');
+    await record('1006.000100', 'Tuesday');
+    await record('1007.000100', 'Withdrawn');
+    await store.deleteSlackPublicContextMessage('T1', 'C1', ROOT, '1007.000100');
+    await record('1007.000100', 'Withdrawn');
+    await record('1011.000100', 'After the current request');
+    const assemble = (limits = {}) => assembleRetainedSlackContext({
+      mode: 'thread', truncated: false, degradations: [], messages: [],
+    }, request, { store, agentId: ordinary.agentId, ...limits });
+    const context = await assemble();
+    const since = (watermark: string, source = context) => slackContextSinceWatermark(source, watermark, ordinary.agentId);
+    const prompt = since('1002.000100');
+    assert.deepEqual(prompt.messages.map(row => row.text), ['And the other two?', 'Monday', 'Tuesday', request.text]);
+    assert.doesNotMatch(assembleSlackPrompt(request, prompt), /wholeTurn|synthetic-selection/);
+    assert.deepEqual(since('1008.000100').messages.map(row => row.text), [request.text]);
+    for (const limits of [{ visibilityBarrierAt: 1_006_000 }, { maxMessages: 1 }]) {
+      assert.deepEqual(since('1002.000100', await assemble(limits)).messages.map(row => row.text), ['Tuesday', request.text]);
+    }
+  });
+});
+
+test('a DM continues with its own whole-turn reply across roots and a later update of the same post', async () => {
+  await withStore(async store => {
+    const request = turn({ channelId: 'D1', channelType: 'im', source: 'dm_message', contextMode: 'dm_history' });
+    const previous = { ...request, threadTs: '1002.000100' };
+    const ordinary = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall' } as const;
+    const workspace = { ...ordinary, workspaceTurnKey: 'synthetic' };
+    const messageTs = '1005.000100';
+    await recordDeliveredSlackAgentMessage(store, previous, workspace, { messageTs, text: 'First answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, ordinary, { messageTs, text: 'Updated answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, ordinary, { messageTs: '1006.000100', text: 'Ordinary answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, { ...workspace, agentId: 'agent_other' },
+      { messageTs: '1007.000100', text: 'Other Agent' });
+    const context = await assembleRetainedSlackContext({
+      mode: 'dm_history', truncated: false, degradations: [], messages: [],
+    }, request, { store, agentId: ordinary.agentId });
+    const delta = slackContextSinceWatermark(context, '1004.000100', ordinary.agentId);
+    assert.deepEqual(delta.messages.map(row => row.text), ['Updated answer', request.text]);
+    assert.equal(delta.messages[0]?.rootTs, previous.threadTs);
+  });
+});
+
+test('a newer Slack edit keeps the provenance of a whole-turn answer', async () => {
+  await withStore(async (store) => {
+    const assignment = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall', workspaceTurnKey: 'synthetic' } as const;
+    const ts = '1005.000100';
+    await recordDeliveredSlackAgentMessage(store, turn(), assignment, { messageTs: ts, text: 'Monday' });
+    const context = await assembleRetainedSlackContext({
+      mode: 'thread', truncated: false, degradations: [],
+      messages: [{ userId: 'B_CHICKPEA', role: 'app', ts, text: 'Friday', isTrigger: false, contentVersionTs: '1007.000100' }],
+    }, turn(), { store, agentId: assignment.agentId });
+    const delta = slackContextSinceWatermark(context, '1006.000100', assignment.agentId);
+    assert.deepEqual(delta.messages.map(row => row.text), ['Friday', turn().text]);
+    assert.equal(delta.messages[0]?.agentId, assignment.agentId);
+    assert.equal(slackContextSinceWatermark(context, '1007.000100', assignment.agentId).messages.length, 1);
+  });
+});
+
 test('a List link in an app post or another Agent\'s reply does not admit that List', () => {
   const link = (id: string) => `https://acme.slack.com/lists/T1/${id}`;
   const ids = collectAdmittedSlackListIds({

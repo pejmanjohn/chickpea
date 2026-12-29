@@ -8,20 +8,21 @@ import type { NormalizedSlackTurn } from './types.ts';
  * A thread's Flue instance already holds every prompt and answer it gave, so
  * a continuing turn sends only the Slack rows that arrived after the previous
  * turn's trigger (the watermark): other people's messages that did not
- * trigger a turn, and edits made since. The Agent's own replies are already
- * in the transcript. The trigger row is always kept.
+ * trigger a turn, edits made since and replies this Agent delivered through
+ * a whole-turn harness. The trigger row is always kept.
  */
 export function slackContextSinceWatermark(
   context: SlackTurnContext,
   watermarkTs: string,
-  /** This Agent: its own replies are in the transcript. Other Agents' are not. */
+  /** Only this Agent's own Flue replies are already in the transcript. */
   agentId?: string,
 ): SlackTurnContext {
   return {
     ...context,
     messages: context.messages.filter((message) => {
       if (message.isTrigger) return true;
-      if (message.role === 'agent' && (agentId === undefined || message.agentId === agentId)) return false;
+      if (message.role === 'agent' && !message.wholeTurn &&
+          (agentId === undefined || message.agentId === agentId)) return false;
       const newRow = !atOrBeforeSlackWatermark(message.ts, watermarkTs);
       const editedSince = message.contentVersionTs !== undefined &&
         !atOrBeforeSlackWatermark(message.contentVersionTs, watermarkTs);

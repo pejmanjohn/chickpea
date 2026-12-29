@@ -340,6 +340,7 @@ interface SlackPublicContextRow {
   images_json?: string | null;
   file_refs_json?: string | null;
   gap_before_ts?: string | null;
+  whole_turn?: number | null;
   updated_at: number;
 }
 
@@ -755,6 +756,7 @@ export class ConfigStoreLogic {
       // Existing installs already carry the extension marker. Their column
       // upgrades must run after the marker-guarded table creation path too.
       addColumnIfMissing(this.db, 'config_slack_public_context', 'content_version_ts', 'TEXT');
+      addColumnIfMissing(this.db, 'config_slack_public_context', 'whole_turn', 'INTEGER');
       this.installSlackPublicContextDeletions();
       // Thread-record authorship: additive and nullable, so older code that
       // never reads them keeps working (an app row reads as a human row there).
@@ -1996,8 +1998,8 @@ export class ConfigStoreLogic {
     const write = this.db.run(
       `INSERT INTO config_slack_public_context (
         workspace_id, channel_id, root_ts, message_ts, role, text, agent_id, content_version_ts,
-        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        author_kind, author_id, author_name, files_json, images_json, file_refs_json, gap_before_ts, updated_at, whole_turn
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       WHERE NOT EXISTS (
         SELECT 1 FROM config_slack_public_context_deletions
         WHERE workspace_id = ? AND channel_id = ? AND root_ts = ? AND message_ts = ?
@@ -2006,6 +2008,9 @@ export class ConfigStoreLogic {
         role = excluded.role,
         text = excluded.text,
         agent_id = excluded.agent_id,
+        whole_turn = CASE WHEN excluded.agent_id = config_slack_public_context.agent_id
+          THEN COALESCE(excluded.whole_turn, config_slack_public_context.whole_turn)
+          ELSE excluded.whole_turn END,
         content_version_ts = excluded.content_version_ts,
         author_kind = COALESCE(excluded.author_kind, config_slack_public_context.author_kind),
         author_id = COALESCE(excluded.author_id, config_slack_public_context.author_id),
@@ -2021,6 +2026,7 @@ export class ConfigStoreLogic {
           CAST(excluded.content_version_ts AS REAL) >= CAST(config_slack_public_context.content_version_ts AS REAL)))`,
       ...slackPublicContextValues(input, row),
       now,
+      input.wholeTurn === true ? 1 : null,
       input.workspaceId, input.channelId, input.rootTs, input.messageTs,
     );
     if (!write.changes) {
@@ -4004,6 +4010,7 @@ export class ConfigStoreLogic {
         file_refs_json TEXT,
         gap_before_ts TEXT,
         updated_at INTEGER NOT NULL,
+        whole_turn INTEGER,
         PRIMARY KEY (workspace_id, channel_id, root_ts, message_ts)
       )`,
     );
@@ -4657,6 +4664,7 @@ function rowToSlackPublicContext(row: SlackPublicContextRow): SlackPublicContext
     role: row.role === 'agent' ? 'agent' : row.author_kind === 'app' ? 'app' : 'human',
     text: row.text,
     ...(row.agent_id ? { agentId: row.agent_id } : {}),
+    ...(row.role === 'agent' && row.whole_turn === 1 ? { wholeTurn: true } : {}),
     ...(row.author_id ? { authorId: row.author_id } : {}),
     ...(row.author_name ? { authorName: row.author_name } : {}),
     ...(files.length ? { files } : {}),
@@ -4687,6 +4695,9 @@ function validatedSlackPublicContextRow(
   if (!input.text.trim() && files.length === 0) throw new Error('Slack public context text is required');
   if ((input.role === 'agent') !== Boolean(input.agentId)) {
     throw new Error('Slack public Agent context requires exactly one Agent identity');
+  }
+  if (input.wholeTurn !== undefined && (input.role !== 'agent' || input.wholeTurn !== true)) {
+    throw new Error('Only an Agent delivery can be a whole-turn reply');
   }
   if (input.role === 'app' && !input.authorName?.trim() && !input.authorId?.trim()) {
     throw new Error('Slack public app context requires an author');

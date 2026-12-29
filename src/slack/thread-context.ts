@@ -32,6 +32,8 @@ export interface SlackContextMessage {
   authorName?: string;
   /** The Chickpea Agent that wrote an `agent` row, when the host knows it. */
   agentId?: string;
+  /** Host-only provenance for transcript continuity, from the retained delivery. */
+  wholeTurn?: true;
   /** Slack root that owns this message. Top-level DM roots equal their message ts. */
   rootTs?: string;
   contentVersionTs?: string;

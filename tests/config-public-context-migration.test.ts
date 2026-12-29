@@ -119,6 +119,32 @@ for (const legacy of [false, true]) test(`reinstall removes a replay after an ${
   }
 });
 
+test('existing deliveries keep their meaning when the whole-turn marker is added', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const open = () => new ConfigStoreLogic(db, agentRoutineDeletion, { agents: [] });
+  const first = open();
+  const { id } = first.createAgent({ id: 'agent_example', name: 'Example', enabled: true, instructions: 'Answer.',
+    skills: [], mcpServers: [], apiConnections: [], repositories: [] });
+  const original = first.putSlackPublicContext({ ...reply, role: 'agent', agentId: id });
+  db.exec('ALTER TABLE config_slack_public_context DROP COLUMN whole_turn');
+  const next = open();
+  const column = db.all('PRAGMA table_info(config_slack_public_context)').find(row => row.name === 'whole_turn');
+  assert.deepEqual([column?.type, column?.notnull, column?.dflt_value], ['INTEGER', 0, null]);
+  const list = () => open().listSlackPublicContext(reply.workspaceId, reply.channelId, reply.rootTs);
+  assert.deepEqual(list(), [original]);
+  const newer = { ...reply, messageTs: '102.1', wholeTurn: true as const };
+  assert.throws(() => next.putSlackPublicContext(newer), /Agent delivery/);
+  assert.equal(next.seedSlackPublicContext([newer, { ...newer, role: 'agent', agentId: id }]), 0);
+  const saved = next.putSlackPublicContext({ ...newer, role: 'agent', agentId: id });
+  assert.equal(saved.wholeTurn, true);
+  next.putSlackPublicContext({ ...reply, messageTs: newer.messageTs, role: 'app', authorId: 'B_APP' });
+  assert.deepEqual(list(), [original, saved]);
+  assert.equal(next.listRecentSlackPublicContext({
+    workspaceId: newer.workspaceId, channelId: newer.channelId, agentId: id, beforeMessageTs: '103.1', limit: 2,
+  })[0]?.wholeTurn, true);
+});
+
 test('an Agent delivery cannot restore its own deleted message', t => {
   const db = openStateDb(':memory:');
   t.after(() => db.close());

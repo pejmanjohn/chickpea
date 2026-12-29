@@ -811,6 +811,8 @@ export interface SlackPublicContextEntry {
   role: SlackPublicContextRole;
   text: string;
   agentId?: string;
+  /** A confirmed reply from a whole-turn job, outside the Agent's Flue transcript. */
+  wholeTurn?: true;
   /** Slack user id of a person, or the bot/app id of an app. */
   authorId?: string;
   /** Posting name of an app or Agent row. People's names are resolved at read time. */
