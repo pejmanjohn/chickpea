@@ -136,6 +136,7 @@ import {
   effectiveTurnSlackInstallationId,
   resolveSlackInstallationExecutionContext,
   SlackInstallationUnavailableError,
+  webTurnSubject,
   type SlackInstallationExecutionContext,
 } from './installation-execution.ts';
 import type {
@@ -1370,8 +1371,7 @@ async function runTurnAttempt(
   };
   const checkWorkspaceNotice = async () => {
     if (assignment.workspaceTurnKey === undefined || !isWebConversationId(turn.channelId)) return;
-    const { workspaceId, channelId, userId, actorMembershipId } = turn;
-    if (!actorMembershipId || !await confirmWorkspaceChat({ workspaceId, channelId, userId, actorMembershipId, agentId: assignment.agentId })) {
+    if (!await confirmWorkspaceChat(webTurnSubject(turn, assignment.agentId))) {
       throw new AgentPromptFailure('agent', 500, true);
     }
   };
@@ -2151,6 +2151,7 @@ async function runTurnAttempt(
       // status cleared, and a terminal delivery outcome.
       logMemoryLeaseFailure('before_run', assignment.agentId, preparedMemory.quarantined === true);
       await statusTurn.prepareFinal();
+      await checkWorkspaceNotice();
       await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed', 'failed', () => failureLog.end({ stage: 'authorization', cause: 'access_denied' }, 'posted'));
@@ -3047,6 +3048,7 @@ async function runTurnAttempt(
     if (preparedMemory?.ownerBound && !leaseValid && !recoveredText) {
       logMemoryLeaseFailure('after_run', assignment.agentId, preparedMemory.quarantined === true);
       await statusTurn.prepareFinal();
+      await checkWorkspaceNotice();
       await presenter.deliverFinal(failureFinalText(turn, agentFailureTextIn(turn.channelId)), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed', 'failed', () => failureLog.end({ stage: 'authorization', cause: 'access_denied' }, 'posted'));
@@ -3098,7 +3100,10 @@ async function runTurnAttempt(
         await endStopped(facts, true);
         return;
       }
-      await workspace.confirmDelivery();
+      await workspace.confirmDelivery().catch(error => {
+        if (chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
+        throw error;
+      });
     }
     await presenter.deliverFinal(
       text,

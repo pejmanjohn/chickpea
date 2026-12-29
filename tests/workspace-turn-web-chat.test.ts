@@ -1,28 +1,62 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
+import { IdentityStoreLogic } from '../src/identity/store.ts';
+import { generateCredentialKeyring, workerCredentialKeySlot } from '../src/slack/credential-keyring.ts';
+import { GatewayDeploymentClient } from '../src/slack/gateway/client.ts';
+import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
+import type { WebChatRequest } from '../src/web-chat/types.ts';
 import { antigravityRunner } from '../src/sandbox/antigravity/runner.ts';
 import { verifySlackInstallationTurnAccess } from '../src/slack/installation-execution.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
 import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
-import { configureWorkspaceTurnHost } from '../src/slack/workspace-turn-host.ts';
+import { configureWorkspaceTurnHost, confirmWorkspaceRedelivery } from '../src/slack/workspace-turn-host.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { WorkStoreLogic } from '../src/work/store.ts';
 import type { RunId } from '../src/work/types.ts';
 import { peer } from './helpers/antigravity-peer.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
-import { withWorld } from './helpers/web-chat-world.ts';
+import { withWorld, type World } from './helpers/web-chat-world.ts';
+
+// Let the mounted reader resolve a real web-bound client through the
+// installation stores. Substitute only the Worker and gateway transports.
+function readerBindings(t: TestContext, world: World, work: WorkStoreLogic) {
+  const db = attachStateDb(world.db);
+  const rows = new TurnJobStoreLogic(db);
+  const identity = new IdentityStoreLogic(db);
+  const keys = generateCredentialKeyring('fixture');
+  const ok = async (value: unknown) => ({ ok: true, value: (await value) ?? null });
+  const rpc = {
+    threadRunnerTurn: ({ id }: { id: string }) => ok(rows.runnerView(id)),
+    workExecute: (req: Parameters<typeof work.execute>[0]) => ok(work.execute(req)),
+    identityExecute: (req: Parameters<typeof identity.execute>[0]) => ok(identity.execute(req)),
+    slackTurnReadThrough: (id: string) => ok(rows.readThrough(id)),
+    configGetWorkspaceInstallation: (id: string) => ok(world.stores.config.getWorkspaceInstallation(id)),
+    configGetAgent: (id: string) => ok(world.stores.config.getAgent(id)),
+    webChatExecute: (req: WebChatRequest) => ok(world.logic.execute(req)),
+  };
+  t.mock.method(GatewayDeploymentClient.prototype, 'loadBinding', () => world.gateway.loadBinding());
+  t.mock.method(GatewayDeploymentClient.prototype, 'call', async (op: string) => {
+    assert.equal(op, 'auth.test');
+    return { user_id: 'UBOT', team_id: 'T1' };
+  });
+  return {
+    CHICKPEA_GATEWAY_URL: 'https://fixture.invalid',
+    CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: keys.currentKeyId,
+    [workerCredentialKeySlot(keys.currentKeyId)]: keys.keys[keys.currentKeyId],
+    TAG_STATE: { getByName: () => rpc },
+  };
+}
 
 for (const scenario of [
-  'ordinary', 'no preflight', 'unavailable chat', 'suspended during failed selection',
+  'ordinary', 'thread lookup', 'no preflight', 'unavailable chat', 'suspended during failed selection',
   'suspended before launch', 'new chat before reply',
 ]) {
   test('a workspace subscription stays in the authorized Web Chat, ' + scenario, async t => {
     const scope = { installationId: 'installation_a', workspaceId: 'T1' };
-    const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, scope);
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
       ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
@@ -36,9 +70,18 @@ for (const scenario of [
     await withWorld(async world => {
       const { stores, membershipId, channelId } = world;
       const work = new WorkStoreLogic(attachStateDb(world.db), { env: {} });
+      const lookup = scenario === 'thread lookup';
+      const env = scopeInstallationEnv({
+        CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1',
+        ...(lookup && readerBindings(t, world, work)),
+      }, scope);
       const agent = await stores.config.getAgent('agent_support');
       await stores.config.updateAgent(agent.id, { model: antigravityModel }, agent.revision);
-      const launch = t.mock.fn(async () => peer('context').channel);
+      const launch = t.mock.fn(async () => lookup
+        ? peer('single', undefined, 'read_slack_thread', { channel: channelId, ts: world.enqueued[0]!.turn.threadTs }).channel
+        : peer('context').channel);
+      const read = t.mock.fn();
+      const redelivery = t.mock.fn(async () => true);
       let checkpoint: unknown;
       let changed = false;
       let admitted = false;
@@ -61,8 +104,21 @@ for (const scenario of [
             selectionRevision: 's1', runnerId: 'r1', policyRevision: 'p1', catalogRevision: 'c1',
           };
         },
+        confirmRedelivery: redelivery,
         catalog: async ctx => ctx.slackReaders({
-          authorized: ctx.current, execute: async () => assert.fail(), reviewWithoutRead: text => text === 'ok 🌱',
+          authorized: ctx.current,
+          reviewWithoutRead: text => !lookup && text === 'ok 🌱',
+          async execute(operation) {
+            assert(lookup);
+            assert.equal(operation.name, 'read_slack_thread');
+            const data = JSON.parse(await operation.read());
+            assert.equal(data.status, 'ok');
+            assert.equal(data.conversation.id, channelId);
+            assert.equal(data.threadTs, ctx.turn.threadTs);
+            assert(data.messages.some((m: { text: string }) => m.text.includes('acknowledge the update')));
+            read();
+            return { output: JSON.stringify({ date: 'Update', code: 'received.' }), expectedReply: 'Update received.' };
+          },
         }),
         async connect(ctx, input, target, catalog) {
           assert.equal(ctx.route.memberId, membershipId);
@@ -112,7 +168,7 @@ for (const scenario of [
           return undefined;
         },
       });
-      if (scenario === 'ordinary') {
+      if (scenario === 'ordinary' || lookup) {
         await running;
         assert.equal(launch.mock.callCount(), 1);
         assert.equal(work.getRun(runId)?.deliveryStatus, 'delivered');
@@ -120,9 +176,16 @@ for (const scenario of [
         assert.equal(usage?.operation.requesterMembershipId, membershipId);
         assert.deepEqual(usage?.measurements.map(row => row.providerRoute), ['antigravity']);
         assert.equal(world.messages().length, 2);
-        assert.match(world.messages()[1]!.text, /ok 🌱/);
+        assert.match(world.messages()[1]!.text, lookup ? /Update received\./ : /ok 🌱/);
+        const execution = work.latestRunExecution(runId)!;
+        assert.equal(await confirmWorkspaceRedelivery({
+          env, turn: job.turn, assignment: job.assignment, turnId: job.id,
+          execution: { runId, executionId: execution.id, fence: execution.fencingToken },
+          approvedOutput: world.messages()[1]!.text, renderedPayload: '{}',
+        }), false);
+        assert.equal(redelivery.mock.callCount(), 0);
       } else {
-        await assert.rejects(running, scenario === 'new chat before reply' ? { kind: 'authority' } : { recoveryRequired: true });
+        await assert.rejects(running, { recoveryRequired: true });
         assert.equal(launch.mock.callCount(), scenario === 'new chat before reply' ? 1 : 0);
         assert.equal(changed, scenario.startsWith('suspended') || scenario === 'new chat before reply');
         assert.equal(world.messages().length, scenario === 'new chat before reply' ? 0 : 1);
@@ -131,7 +194,8 @@ for (const scenario of [
           assert.deepEqual(world.messages(replacement), []);
         }
       }
-      assert.deepEqual(world.slack.asked.filter(name => /^(chat|files|reactions|assistant)\./.test(name)), []);
+      assert.equal(read.mock.callCount(), lookup ? 1 : 0);
+      assert.deepEqual(world.slack.asked.filter(name => /^(chat|files|reactions|assistant|conversations)\./.test(name)), []);
     });
   });
 }

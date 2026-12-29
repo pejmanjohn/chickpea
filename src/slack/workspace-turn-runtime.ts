@@ -4,7 +4,7 @@ import {
   WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver, confirmWorkspaceReply,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
-import type { SlackInstallationExecutionContext } from './installation-execution.ts';
+import { webTurnSubject, type SlackInstallationExecutionContext } from './installation-execution.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
 import { workspaceSlackReaders, type WorkspaceReadPolicy } from './workspace-turn-readers.ts';
@@ -80,11 +80,8 @@ export async function resumeWorkspaceTurn(
 ) {
   // Subscription selection is workspace-wide. The chat stays with the
   // person, Agent and generation the executor's web client authorized.
-  const { workspaceId, channelId, userId, actorMembershipId } = turn;
-  const web = isWebConversationId(channelId);
-  const chat = web && actorMembershipId
-    ? Object.freeze({ workspaceId, channelId, userId, actorMembershipId, agentId: assignment.agentId })
-    : undefined;
+  const web = isWebConversationId(turn.channelId);
+  const chat = web ? webTurnSubject(turn, assignment.agentId) : undefined;
   const chatCurrent = async () => !!chat && await confirmWebTurn?.(chat) === true;
   if (web && !await chatCurrent()) throw new WholeTurnFailure('authority');
   const { host, selected, plain } = await pinnedSelection(binding, { env, assignment, turn });
