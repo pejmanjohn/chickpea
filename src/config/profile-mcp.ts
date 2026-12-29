@@ -56,6 +56,9 @@ import {
 } from './mcp-secrets.ts';
 import { boundMcpCredentialRef } from './connection-credential-binding.ts';
 import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
+import {
+  assertInstallationOwnership, parseInstallationOwnership, type InstallationOwnership,
+} from './installation-scope.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 import {
   getConfigStore,
@@ -216,6 +219,9 @@ export function resolveRuntimePlanMcpConnections(
     readsOnly?: boolean;
     /** sendToServer supplies the bearer. Private reads never follow redirects or trigger a 401 health check. */
     privateRead?: {
+      /** A host outside Flue supplies the scoped Worker bindings and the
+       * separately admitted installation. Never accepted from tool input. */
+      hosted?: { env: PlatformEnv; installation: InstallationOwnership };
       authorize(): Promise<void>;
       screen(sent: SentCredential): Promise<void>;
     };
@@ -233,6 +239,9 @@ export function resolveRuntimePlanMcpConnections(
 ): McpConnectionDefinition[] {
   const { privateRead } = options;
   if (privateRead && (!accountContext || !options.readsOnly)) throw new Error('Private reads need a read-only account.');
+  const resolveEnv = privateRead && 'hosted' in privateRead
+    ? hostedPrivateReadEnv(privateRead.hosted)
+    : resolveCurrentMcpEnv;
   const onCredentialRejected = privateRead ? undefined : options.onCredentialRejected ?? (accountContext
     ? async (connectionAccountId: string, env: PlatformEnv | undefined) =>
       (await import('../connections/connection-health.ts')).noteForRejectedCredential(
@@ -275,7 +284,7 @@ export function resolveRuntimePlanMcpConnections(
       /** The connection account behind an account-backed server, as this read saw it. */
       account?: ConnectionAccount;
     }> => {
-      const env = await resolveCurrentMcpEnv();
+      const env = await resolveEnv();
       const config = getConfigStore(env);
       let server: McpConnectionConfig | undefined;
       let account: ConnectionAccount | undefined;
@@ -586,6 +595,20 @@ function runtimeMcpDeclarationStillAllowed(
     JSON.stringify([...server.headerNames].map((name) => name.toLowerCase()).sort()) ===
       JSON.stringify([...declaration.headerNames].sort()) &&
     declaration.allowedTools.every((tool) => server.allowedTools.includes(tool));
+}
+
+// Bind once per execution. A missing or invalid explicit scope may never
+// fall through to an ambient Flue context or the local Node singleton.
+function hostedPrivateReadEnv(hosted: { env: PlatformEnv; installation: InstallationOwnership } | undefined) {
+  const env = hosted?.env;
+  const installation = parseInstallationOwnership(hosted?.installation);
+  const current = () => {
+    if (!isCloudflareTarget() || !env) throw new McpConnectionChangedError('Hosted read unavailable.');
+    assertInstallationOwnership(installation, env);
+    return env;
+  };
+  current();
+  return current;
 }
 
 async function resolveCurrentMcpEnv(): Promise<PlatformEnv | undefined> {
