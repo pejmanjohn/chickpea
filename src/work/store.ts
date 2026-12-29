@@ -1075,11 +1075,24 @@ export class WorkStoreLogic {
   }
 
   markRunExecutionInvoked(input: MarkRunExecutionInvokedInput): RunExecutionRecord {
+    return requiredExecution(this.recordInvocation(input));
+  }
+
+  /** Local state owner only. A fresh launch needs the one ready-to-invoked
+   * transition. An idempotent acknowledgement cannot authorize another send.
+   * Read all local authority in this transaction, without yielding. */
+  claimRunExecutionInvocation(input: MarkRunExecutionInvokedInput, authorized: () => boolean): boolean {
+    return typeof authorized === 'function' && this.recordInvocation(input, authorized) !== undefined;
+  }
+
+  private recordInvocation(input: MarkRunExecutionInvokedInput, authorized?: () => boolean) {
     validateMarkExecutionInvoked(input);
     return this.db.transaction(() => {
       const execution = requiredExecution(this.getRunExecution(input.executionId));
       const run = requiredRun(this.getRun(execution.runId));
       requireCurrentFence(run, execution, input.fencingToken);
+      if (authorized && (execution.modelInvocationStatus !== 'ready' || execution.outcome !== 'pending' ||
+          run.status !== 'executing' || authorized() !== true)) return undefined;
       if (execution.modelInvocationStatus === 'invoked') return execution;
       if (execution.modelInvocationStatus !== 'ready') {
         throw workError('work_transition_invalid', 'Execution route must be ready before invocation.');

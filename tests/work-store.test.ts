@@ -562,8 +562,14 @@ test('RunExecution keeps route evidence immutable and rejects internal or secret
       (error: unknown) =>
         error instanceof WorkStateError && error.code === 'work_route_conflict',
     );
+    // A launch claim is exclusive on Node SQLite as well as DO storage.
+    const invocation = { executionId, fencingToken: 1, invokedAt: NOW + 1 };
+    assert.equal(store.claimRunExecutionInvocation(invocation, () => false), false);
+    assert.equal(store.getRunExecution(executionId)?.modelInvocationStatus, 'ready');
+    assert.equal(store.claimRunExecutionInvocation(invocation, () => true), true);
+    assert.equal(store.claimRunExecutionInvocation(invocation, () => true), false);
+    assert.equal(store.markRunExecutionInvoked(invocation).modelInvocationStatus, 'invoked');
     // A settled invoked execution still answers the identical route idempotently.
-    store.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: NOW + 1 });
     store.settleRunExecution({
       executionId, fencingToken: 1, outcome: 'succeeded', modelInvocationStatus: 'invoked',
       rawSettlementRef: 'settlement_route', rawSettlementStatus: 'completed', finishedAt: NOW + 1,
