@@ -184,12 +184,15 @@ async function invoke<T>(operation: () => Promise<T>, signal?: AbortSignal): Pro
 }
 
 function result(plan: WholeTurnRoute, { text, returnedModel, usage }: WholeTurnAnswer): AgentDispatchResult {
-  const counts = [usage?.inputTokens, usage?.outputTokens, usage?.totalTokens];
   const reported = usage && Object.values(usage).some(value => value != null && value > 0);
+  // Usage completeness describes input, output and total. Cache counts
+  // can be recorded independently, even when all three are missing.
+  const counts = reported ? [usage.inputTokens, usage.outputTokens, usage.totalTokens] : [];
+  const known = counts.filter(value => value !== null).length;
   return {
     text, requestedModel: plan.model, returnedModel: returnedModel && { provider: 'google', id: returnedModel },
     reportedUsage: reported ? usage : null,
-    usageCompleteness: !reported ? 'not_reported' : counts.includes(null) ? 'partial' : 'complete',
+    usageCompleteness: known === 0 ? 'not_reported' : known === 3 ? 'complete' : 'partial',
   };
 }
 
