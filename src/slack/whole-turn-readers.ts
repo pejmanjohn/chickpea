@@ -6,6 +6,7 @@ import { resolveSlackReadTarget } from './reading/links.ts';
 import type { SlackReadingService } from './reading/service.ts';
 import { createSlackReadingTools } from './reading/tools.ts';
 import { SLACK_USER_ID } from './ui/text.ts';
+import { wholeTurnCanvas, type CanvasReader } from './whole-turn-canvas.ts';
 
 // The ACP read bridge counts UTF-16 code units in each tool result.
 const MAX_READ_CHARS = 16_384;
@@ -17,6 +18,7 @@ type ReaderSchema = v.GenericSchema<Record<string, unknown>, ReaderData>;
 
 interface ReaderHost extends Pick<ApprovedReadCatalog, 'reviewWithoutRead'> {
   service(): Promise<SlackReadingService>;
+  canvas?: CanvasReader;
   /** Apply the ordinary host policy and fees to the original tool name.
    * Only the host's screened output goes back to the harness. */
   execute(operation: {
@@ -26,6 +28,30 @@ interface ReaderHost extends Pick<ApprovedReadCatalog, 'reviewWithoutRead'> {
     signal: AbortSignal;
     read(onStarted?: () => void): Promise<string>;
   }): ReturnType<PreparedRead>;
+}
+
+function approvedRead(
+  host: ReaderHost, name: string, call: Parameters<ApprovedReadCatalog['prepare']>[2],
+  run: (signal: AbortSignal) => Promise<string>,
+): PreparedRead {
+  return async signal => {
+    signal.throwIfAborted();
+    let available = true;
+    try {
+      return await host.execute({
+        name, callId: call.callId, remainingAfter: call.remainingAfter, signal,
+        async read(onStarted) {
+          signal.throwIfAborted();
+          if (!available) throw new Error('Unavailable Slack read.');
+          available = false;
+          onStarted?.();
+          return run(signal);
+        },
+      });
+    } finally {
+      available = false;
+    }
+  };
 }
 
 /** Bind one catalog to one turn. Share the Slack service's request limits
@@ -38,13 +64,17 @@ export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
       service = undefined;
       throw error;
     }), MAX_READ_CHARS);
+  const canvas = host.canvas && wholeTurnCanvas(host.canvas, MAX_READ_CHARS);
+  const tools = canvas ? [...mounted, canvas.tool] : mounted;
   return {
     ...(host.reviewWithoutRead === undefined ? {} : { reviewWithoutRead: host.reviewWithoutRead }),
-    tools: mounted.map(({ name, description, input }) => {
+    tools: tools.map(({ name, description, input }) => {
       const { $schema: _, ...inputSchema } = toJsonSchema(input, { errorMode: 'ignore' });
       return { name, description, inputSchema };
     }),
-    prepare(name, args, { callId, remainingAfter }) {
+    prepare(name, args, call) {
+      if (canvas?.tool.name === name) return canvas.prepare(args, call, run => approvedRead(host, name, call, run));
+      if (canvas?.continuing()) return;
       const tool = mounted.find(reader => reader.name === name);
       if (!tool) return;
       const parsed = v.safeParse(tool.input, args);
@@ -63,26 +93,11 @@ export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
           if (name === 'read_slack_thread' && !target.ts) return;
         } catch { return; }
       }
-      return async signal => {
-        signal.throwIfAborted();
-        let available = true;
-        try {
-          return await host.execute({
-            name, callId, remainingAfter, signal,
-            async read(onStarted) {
-              signal.throwIfAborted();
-              if (!available) throw new Error('Unavailable Slack read.');
-              available = false;
-              onStarted?.();
-              const output = await tool.run({ data, signal, toolCallId: callId, log: { info() {}, warn() {}, error() {} } });
-              if (typeof output !== 'string') throw new Error('Unavailable Slack read.');
-              return output;
-            },
-          });
-        } finally {
-          available = false;
-        }
-      };
+      return approvedRead(host, name, call, async signal => {
+        const output = await tool.run({ data, signal, toolCallId: call.callId, log: { info() {}, warn() {}, error() {} } });
+        if (typeof output !== 'string') throw new Error('Unavailable Slack read.');
+        return output;
+      });
     },
   };
 }

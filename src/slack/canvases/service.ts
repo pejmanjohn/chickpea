@@ -10,12 +10,11 @@ import {
   type SlackReadAuthorityPorts,
 } from '../reading/authority.ts';
 import { SlackReadError } from '../reading/errors.ts';
-import { resolveSlackReadTarget } from '../reading/links.ts';
 import { byteLength, MAX_SLACK_READ_RESULT_BYTES, SLACK_READ_NOTICE } from '../reading/service.ts';
 import { SlackTransportError } from '../transport/types.ts';
 import { SLACK_CHANNEL_ID } from '../ui/text.ts';
 import { CANVAS_ID, SlackCanvasError, type JsonObject, type SlackCanvasesCall, type SlackCanvasOperation } from './types.ts';
-import { parseSlackCanvasUrl, verifiedCanvasPermalink } from './urls.ts';
+import { canvasChannelTarget, parseSlackCanvasUrl, verifiedCanvasPermalink } from './urls.ts';
 
 export function createSlackCanvasesCall(client: Pick<WebClient, 'apiCall'>): SlackCanvasesCall {
   return async (method, input) => {
@@ -76,13 +75,19 @@ export class SlackCanvasService {
     return this.options.hosted === true;
   }
 
-  async read(input: { canvasUrl?: string | undefined; channel?: string | undefined; offset?: number | undefined }): Promise<JsonObject> {
+  async read(
+    input: { canvasUrl?: string | undefined; channel?: string | undefined; offset?: number | undefined },
+    observeDocument?: (canvasId: string, content: string) => void,
+  ): Promise<JsonObject> {
     const offset = input.offset ?? 0;
     const { canvasId, conversation, file } = await this.readable(input);
     const content = await this.content(canvasId);
     if (offset > 0 && offset >= content.length) {
       throw new SlackCanvasError('invalid_offset', 'That offset is past the end of the canvas. Read again from the start.');
     }
+    // A paged reader can compare successive authorized responses without
+    // another Slack request or putting the full document in a tool result.
+    observeDocument?.(canvasId, content);
     const end = pageEnd(content, offset);
     return {
       status: 'read',
@@ -184,7 +189,7 @@ export class SlackCanvasService {
       throw new SlackCanvasError('invalid_target', 'Pass a canvas link or a channel, not both.');
     }
     if (input.canvasUrl === undefined) {
-      const channelId = input.channel === undefined ? ports.current.channelId : channelTarget(input.channel);
+      const channelId = input.channel === undefined ? ports.current.channelId : canvasChannelTarget(input.channel);
       const conversation = await authorizeSlackRead(ports, channelId);
       const place = conversation.current ? 'This conversation' : 'That channel';
       const canvasId = await this.onlyCanvas((await ports.conversation(channelId))?.canvasIds ?? [], place, `${place} has no canvas.`);
@@ -372,12 +377,6 @@ function pageEnd(content: string, offset: number): number {
 
 function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
-}
-
-function channelTarget(value: string): string {
-  const target = /^<?https:/.test(value.trim()) ? resolveSlackReadTarget({ link: value }) : resolveSlackReadTarget({ channel: value });
-  if (target.ts) throw new SlackCanvasError('invalid_target', 'Pass a channel, not a message.');
-  return target.channelId;
 }
 
 function notAvailable(error: unknown): unknown {

@@ -106,8 +106,29 @@ test('ordinary selections, other providers and unconfigured hosts leave standard
   });
 });
 
-for (const authority of ['legacy', 'ledger'] as const) {
-  test('workspace Slack reads follow the active job and execution under ' + authority + ' authority', async t => {
+test('the optional canvas read is limited to Slack channel turns', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    for (const index of [0, 1]) {
+      const request = await job(lane, index);
+      const assignment = await admitWorkspaceTurn(request.assignment, env);
+      assert(assignment?.workspaceTurnKey);
+      const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
+      for (const includeCanvas of [false, true]) {
+        const readers = workspaceSlackReaders({
+          env, assignment, turn: request.turn, plan, route, current, turnId: request.turn.eventId,
+          execution: { runId: 'unused', executionId: 'unused', fence: 1 },
+        }, { includeCanvas, authorized: async () => assert.fail(), execute: async () => assert.fail() });
+        const enabled = index === 1 && includeCanvas;
+        assert.equal(readers.tools.some(t => t.name === 'read_slack_canvas'), enabled);
+        assert.equal(!!readers.prepare('read_slack_canvas', {}, { callId: 'first', remainingAfter: 11 }), enabled);
+      }
+    }
+  });
+});
+
+for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read_slack_channel', 'read_slack_canvas']) {
+  test(name + ' follows the active job and execution under ' + authority + ' authority', async t => {
     setup(t);
     await withRunPlanLane(async lane => {
       const { work, identity, slackState } = lane.stores;
@@ -148,6 +169,7 @@ for (const authority of ['legacy', 'ledger'] as const) {
       const catalog = workspaceSlackReaders({
         env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 },
       }, {
+        includeCanvas: name === 'read_slack_canvas',
         authorized: async () => allowed,
         async execute({ read }) {
           admitted();
@@ -161,7 +183,7 @@ for (const authority of ['legacy', 'ledger'] as const) {
         },
       });
       const invoke = async () => {
-        const read = catalog.prepare('read_slack_channel', { channel: turn.channelId }, { callId: 'call', remainingAfter: 1 });
+        const read = catalog.prepare(name, { channel: turn.channelId }, { callId: 'call', remainingAfter: 1 });
         assert(read);
         const result = await read(new AbortController().signal);
         released(result.output);
