@@ -256,6 +256,19 @@ const checkpoint = v.variant('kind', [
 const record = v.strictObject({ version: v.literal(1), address, checkpoint });
 type Entry = v.InferOutput<typeof record>;
 
+function addressOf({ key, digest, runnerId, profileGeneration }: WholeTurnTarget) {
+  return { key, digest, runnerId, profileGeneration };
+}
+
+/** The execution observer and delivery owner must validate the same record. */
+export function wholeTurnCheckpoint(target: WholeTurnTarget, previous: unknown) {
+  if (previous === undefined) return undefined;
+  const prior = checked(record, previous);
+  if (JSON.stringify(prior.address) !== JSON.stringify(addressOf(target))) throw new WholeTurnFailure('conflict');
+  if ('receipt' in prior.checkpoint) matchingReceipt(target, prior.checkpoint.receipt);
+  return prior.checkpoint;
+}
+
 export interface WholeTurnJournal {
   /** Inside the turn owner's transaction, verify the admitted key, digest,
    * runner, profile generation and current fence even on the first edit.
@@ -271,17 +284,10 @@ export function wholeTurnHost(
   function edit<T>(target: WholeTurnTarget, apply: (state: Entry['checkpoint'] | undefined) => {
     checkpoint?: Entry['checkpoint']; result: T;
   }) {
-    const { key, digest, runnerId, profileGeneration } = target;
-    const expected = { key, digest, runnerId, profileGeneration };
     return journal.edit(target, previous => {
-      const prior = previous === undefined ? undefined : checked(record, previous);
-      if (prior && JSON.stringify(prior.address) !== JSON.stringify(expected)) {
-        throw new WholeTurnFailure('conflict');
-      }
-      if (prior && 'receipt' in prior.checkpoint) matchingReceipt(target, prior.checkpoint.receipt);
-      const { checkpoint, result } = apply(prior?.checkpoint);
+      const { checkpoint, result } = apply(wholeTurnCheckpoint(target, previous));
       if (!checkpoint) return { result };
-      return { entry: { version: 1, address: expected, checkpoint }, result };
+      return { entry: { version: 1, address: addressOf(target), checkpoint }, result };
     });
   }
   return {

@@ -1268,10 +1268,22 @@ export class WorkStoreLogic {
   }
 
   startRunDelivery(input: StartRunDeliveryInput): RunRecord {
+    return requiredRun(this.recordDeliveryStart(input));
+  }
+
+  /** Local owner only. Read authority synchronously in the transition to
+   * pending. Replaying an acknowledgement cannot release a second post. */
+  claimRunDelivery(input: StartRunDeliveryInput, authorized: (run: RunRecord) => boolean): boolean {
+    return typeof authorized === 'function' && this.recordDeliveryStart(input, authorized) !== undefined;
+  }
+
+  private recordDeliveryStart(input: StartRunDeliveryInput, authorized?: (run: RunRecord) => boolean) {
     validateStartDelivery(input);
     return this.db.transaction(() => {
       const run = requiredRun(this.getRun(input.runId));
       requireRunFence(run, input.fencingToken);
+      if (authorized && (run.status !== 'response_ready' || !['not_ready', 'failed'].includes(run.deliveryStatus) ||
+          run.deliveryAttemptId === input.attemptId || authorized(run) !== true)) return undefined;
       if (run.deliveryStatus === 'pending' && run.deliveryAttemptId === input.attemptId) {
         if (run.deliveryMethod === input.method) return run;
         throw workError('work_delivery_conflict', 'Delivery attempt method changed.');
