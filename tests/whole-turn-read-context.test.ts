@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { installationOwnershipOf, installationObjectName } from '../src/config/installation-scope.ts';
+import { saveConnectionAccountSecret } from '../src/config/connector-secrets.ts';
+import { configureInstallationAdmission, InstallationNotAdmittedError } from '../src/config/installation-admission.ts';
+import { InstallationContextError, installationOwnershipOf, installationObjectName } from '../src/config/installation-scope.ts';
 import { createMcpGuardedFetch } from '../src/config/mcp-url.ts';
 import { resolveRuntimePlanMcpConnections } from '../src/config/profile-mcp.ts';
 import type { PlatformEnv } from '../src/config/state-backend.ts';
-import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { generateCredentialKeyring } from '../src/slack/credential-keyring.ts';
+import { localGatewayAppStores, localSettingsPort } from '../src/state/tag-state-stores.ts';
 import { withCloudflareUserAgent } from './helpers/cloudflare-target.ts';
 import { hostedInstallation, type HostedInstallation } from './helpers/installation-objects.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -14,12 +17,18 @@ type Scope = { env: PlatformEnv; installation: NonNullable<ReturnType<typeof ins
 
 function pair() {
   const names = new Map<string, HostedInstallation>();
+  const ring = generateCredentialKeyring('fixture');
   const platform = {
+    CHICKPEA_CREDENTIAL_KEY_CURRENT_ID: ring.currentKeyId,
+    CHICKPEA_CREDENTIAL_KEY_FIXTURE: ring.keys.fixture,
     CHICKPEA_TENANCY: 'installation',
     TAG_STATE: {
       getByName(name: string) {
-        const { identity, config } = names.get(name)!.stores;
+        const { identity, config, settings } = names.get(name)!.stores;
         return {
+          settingGet: async (key: string) => ({ ok: true, value: settings.getSetting(key) ?? null }),
+          encryptedCredentialGet: async (key: string) =>
+            ({ ok: true, value: settings.getEncryptedCredentialRevision(key) ?? null }),
           identityExecute: async (request: Parameters<typeof identity.execute>[0]) =>
             ({ ok: true, value: identity.execute(request) }),
           configListConnectionAccounts: async (id: string) => ({ ok: true, value: config.listConnectionAccounts(id) }),
@@ -36,7 +45,7 @@ function pair() {
   return { a: make('installation_a'), b: make('installation_b'), platform };
 }
 
-async function seed(installation: HostedInstallation) {
+async function seed(installation: HostedInstallation, key?: string) {
   const { stores, organizationId } = installation;
   const owner = await createSlackOwner(localGatewayAppStores(stores).identity, {
     teamId: WORKSPACE, userId: SLACK_USER, organizationId,
@@ -48,7 +57,7 @@ async function seed(installation: HostedInstallation) {
     id: MCP_ACCOUNT, providerId: 'orders-mcp', label: 'Orders', workspaceId: WORKSPACE,
     createdByMembershipId: actorMembershipId, ownerKind: 'team', lifecycle: 'ready', secretRefId: 'fixture_orders',
     policy: {
-      kind: 'mcp', url: MCP_URL, transport: 'streamable-http', authMode: 'none', headerNames: [],
+      kind: 'mcp', url: MCP_URL, transport: 'streamable-http', authMode: key ? 'bearer' : 'none', headerNames: [],
       discoveredTools: [{ name: MCP_TOOLS.read }], allowedTools: [MCP_TOOLS.read],
       toolPolicies: { [MCP_TOOLS.read]: { effect: 'read' } },
     },
@@ -56,23 +65,35 @@ async function seed(installation: HostedInstallation) {
   config.putAgentConnectionBinding({
     agentId: AGENT.id, connectionAccountId: MCP_ACCOUNT, providerId: 'orders-mcp', enabled: true, allowedCapabilities: [],
   });
+  if (key) await saveConnectionAccountSecret('fixture_orders', key, installation.env, localSettingsPort(stores));
   return { actorMembershipId, workspaceId: WORKSPACE };
 }
 
-// Exercise the shared definition outside any Flue request. Only the final
-// transport is synthetic. The actual policy and installation RPCs run.
-function orders(actor: Awaited<ReturnType<typeof seed>>, scope: Scope, sent: string[], authorize = async () => {}) {
+// Use real policy and credential custody with simulated Worker RPC and an intercepted transport.
+function orders(actor: Awaited<ReturnType<typeof seed>>, scope: Scope, sent: string[], authorize = async () => {},
+  expectedKey?: () => string) {
+  let screened = false;
   const [definition] = resolveRuntimePlanMcpConnections(AGENT.id, [{
-    id: MCP_ACCOUNT, url: MCP_URL, transport: 'streamable-http', authMode: 'none', headerNames: [],
+    id: MCP_ACCOUNT, url: MCP_URL, transport: 'streamable-http', authMode: expectedKey ? 'bearer' : 'none', headerNames: [],
     readOnlyTools: [MCP_TOOLS.read], allowedTools: [MCP_TOOLS.read], optional: false,
   }], undefined, actor, {
-    readsOnly: true, privateRead: { hosted: scope, authorize, async screen() { assert.fail('unexpected key'); } },
+    readsOnly: true,
+    privateRead: {
+      context: scope, authorize,
+      async screen({ headers }) {
+        assert(expectedKey);
+        assert.deepEqual(headers, { Authorization: 'Bearer ' + expectedKey() });
+        screened = true;
+      },
+    },
     createGuardedFetch: options => createMcpGuardedFetch({
       ...options,
       fetch: async input => {
         const request = new Request(input);
         assert.equal(request.url, MCP_URL);
-        assert.equal(request.headers.has('authorization'), false);
+        assert.equal(screened, !!expectedKey);
+        screened = false;
+        assert.equal(request.headers.get('authorization'), expectedKey ? 'Bearer ' + expectedKey() : null);
         const rpc = await request.json() as { params: { name: string } };
         sent.push(rpc.params.name);
         return Response.json({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'Tuesday' }] } });
@@ -92,6 +113,8 @@ function orders(actor: Awaited<ReturnType<typeof seed>>, scope: Scope, sent: str
 test('the private read uses only the admitted installation and its current account without a Flue request', async t => {
   const { a, b } = pair();
   t.after(() => { a.storage.database.close(); b.storage.database.close(); });
+  configureInstallationAdmission(async () => 'admitted');
+  t.after(() => configureInstallationAdmission(undefined));
   const sent: string[] = [];
   await withCloudflareUserAgent(async () => {
     const actor = await seed(a);
@@ -103,16 +126,42 @@ test('the private read uses only the admitted installation and its current accou
     assert.equal(await read(), 'Tuesday');
     assert.equal(await otherRead(), 'Tuesday');
     assert.deepEqual(sent, [MCP_TOOLS.read, MCP_TOOLS.read]);
+    Object.assign(first, second);
+    assert.equal(await read(), 'Tuesday');
     const account = a.stores.config.listConnectionAccounts(WORKSPACE).find(x => x.id === MCP_ACCOUNT)!;
     a.stores.config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
-    Object.assign(first, second);
     await assert.rejects(read());
     assert.equal(await otherRead(), 'Tuesday');
-    assert.deepEqual(sent, [MCP_TOOLS.read, MCP_TOOLS.read, MCP_TOOLS.read]);
+    assert.deepEqual(sent, Array(4).fill(MCP_TOOLS.read));
     await assert.rejects(otherRead(MCP_TOOLS.write));
     await assert.rejects(orders({ ...other, actorMembershipId: 'unknown' }, second, sent)());
     await assert.rejects(orders(other, second, sent, async () => { throw new Error('owner revoked'); })());
-    assert.equal(sent.length, 3);
+    assert.equal(sent.length, 4);
+  });
+});
+
+test('a hosted read screens and sends only its installation’s current bearer and stops on suspension', async t => {
+  const { a, b } = pair();
+  t.after(() => { a.storage.database.close(); b.storage.database.close(); });
+  configureInstallationAdmission(async () => 'admitted');
+  t.after(() => configureInstallationAdmission(undefined));
+  const sent: string[] = [];
+  await withCloudflareUserAgent(async () => {
+    let key = 'fixture-only-orders-first';
+    const otherKey = 'fixture-only-orders-second';
+    const read = orders(await seed(a, key), { env: a.env, installation: installationOwnershipOf(a.env)! },
+      sent, undefined, () => key);
+    const otherRead = orders(await seed(b, otherKey), { env: b.env, installation: installationOwnershipOf(b.env)! },
+      sent, undefined, () => otherKey);
+    assert.equal(await read(), 'Tuesday');
+    assert.equal(await otherRead(), 'Tuesday');
+    key = 'fixture-only-orders-rotated';
+    await saveConnectionAccountSecret('fixture_orders', key, a.env, localSettingsPort(a.stores));
+    assert.equal(await read(), 'Tuesday');
+    configureInstallationAdmission(async id => id === a.installationId ? 'refused' : 'admitted');
+    await assert.rejects(read(), InstallationNotAdmittedError);
+    assert.equal(await otherRead(), 'Tuesday');
+    assert.equal(sent.length, 4);
   });
 });
 
@@ -121,11 +170,17 @@ test('a private hosted read cannot use missing, unscoped, mismatched, malformed 
   t.after(() => { a.storage.database.close(); b.storage.database.close(); });
   const actor = { workspaceId: WORKSPACE, actorMembershipId: 'actor' };
   const installation = installationOwnershipOf(a.env)!;
-  assert.throws(() => orders(actor, { env: a.env, installation }, []), /Hosted read unavailable/);
+  const refuses = (scope: unknown, code: InstallationContextError['code']) =>
+    assert.throws(() => orders(actor, scope as Scope, []),
+      error => error instanceof InstallationContextError && error.code === code);
+  refuses({ env: a.env, installation }, 'installation_context_missing');
   await withCloudflareUserAgent(async () => {
-    for (const scope of [
-      undefined, {}, { env: {} }, { env: {}, installation }, { env: platform, installation },
-      { env: b.env, installation }, { env: a.env, installation: { ...installation, version: 2 } },
-    ]) assert.throws(() => orders(actor, scope as Scope, []));
+    refuses(undefined, 'installation_context_missing');
+    refuses({}, 'installation_context_missing');
+    refuses({ env: {} }, 'installation_context_invalid');
+    refuses({ env: {}, installation }, 'installation_context_mismatch');
+    refuses({ env: platform, installation }, 'installation_context_missing');
+    refuses({ env: b.env, installation }, 'installation_context_mismatch');
+    refuses({ env: a.env, installation: { ...installation, version: 2 } }, 'installation_context_invalid');
   });
 });
