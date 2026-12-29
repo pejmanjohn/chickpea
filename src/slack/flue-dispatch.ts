@@ -1,18 +1,25 @@
+import type {
+  AgentDispatchResult,
+  AgentReportedUsage,
+  AgentReturnedModel,
+  AgentUsageCompleteness,
+  TurnDriver,
+  TurnDriverInput,
+} from './turn-driver.ts';
 import { CoreError } from '../core-error.ts';
 import type { RuntimePlanFrontDeskV1 } from '../agents/runtime-plan.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
-import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk, type FrontDeskHandoff } from './front-desk.ts';
+import { SLACK_FRONT_DESK_HANDOFF_DATA_NAME, decideFrontDesk } from './front-desk.ts';
 import { parseFrontDeskHandoff } from './front-desk-tool.ts';
-import { SLACK_MEMORY_UPDATE_DATA_NAME, parseSlackMemoryUpdate, type SlackMemoryUpdate } from './memory-update-terminal.ts';
+import { SLACK_MEMORY_UPDATE_DATA_NAME, parseSlackMemoryUpdate } from './memory-update-terminal.ts';
 import { SLACK_INTERACTIVE_QUESTION_DATA_NAME } from './ui/interactive-tools.ts';
 import { parseDisplayComponents, SLACK_DISPLAY_COMPONENTS_DATA_NAME } from './ui/display-tools.ts';
-import { KEY_SETUP_TOOL_DATA_NAME, keySetupToolRanFromReplyData, type DisplaySurfaceSpec } from './ui/surface.ts';
+import { KEY_SETUP_TOOL_DATA_NAME, keySetupToolRanFromReplyData } from './ui/surface.ts';
 import {
   CODING_WORKER_RUN_DATA_NAME,
   CODING_WORKER_USAGE_DATA_NAME,
   parseCodingWorkerRunModel,
   parseCodingWorkerUsage,
-  type CodingWorkerUsageRecord,
   WORKSPACE_MILESTONE_DATA_NAME,
   type WorkspaceMilestoneRecord,
 } from './coding-worker-run.ts';
@@ -66,17 +73,14 @@ import type { SlackProgressiveReadRelay } from './progressive-relay.ts';
 import {
   parseSlackTablePresentations,
   SLACK_TABLE_PRESENTATION_DATA_NAME,
-  type SlackTablePresentation,
 } from './table-presentation.ts';
 import {
   parseSlackArtifactReceipts,
   SLACK_ARTIFACT_RECEIPTS_DATA_NAME,
-  type SlackArtifactReceipt,
 } from './artifact-receipts.ts';
 import {
   parseSlackAgentCreationTerminalIntents,
   SLACK_AGENT_CREATION_TERMINAL_DATA_NAME,
-  type SlackAgentCreationTerminalIntent,
 } from './agent-creation-terminal.ts';
 import { fundingRefusalText } from './credits-ask.ts';
 import {
@@ -102,59 +106,7 @@ import {
 } from './web-client-presenter.ts';
 
 
-type AgentUsageCompleteness = 'complete' | 'partial' | 'not_reported';
-
-interface AgentReportedUsage {
-  inputTokens: number | null;
-  outputTokens: number | null;
-  cacheReadTokens?: number | null;
-  cacheWriteTokens?: number | null;
-  cacheWrite1hTokens?: number | null;
-  totalTokens: number | null;
-}
-
-interface AgentReturnedModel {
-  provider: string;
-  id: string;
-}
-
-export interface AgentDispatchResult {
-  text: string;
-  tablePresentations?: SlackTablePresentation[];
-  /**
-   * Display components from this attempt's reply. Never in the settlement
-   * checkpoint (its parse is strict across versions); the executor stores them
-   * with the turn's surfaces before delivery, and a replay reads them there.
-   */
-  displayComponents?: DisplaySurfaceSpec[];
-  /** Host-staged files to publish with the final reply; never model-authored. */
-  artifacts?: SlackArtifactReceipt[];
-  agentCreationTerminal?: SlackAgentCreationTerminalIntent;
-  memoryUpdate?: SlackMemoryUpdate;
-  /** The front desk handed the person's message on; `text` is then the host's line for it. */
-  frontDeskHandoff?: FrontDeskHandoff;
-  /** The coding model a coding worker ran on this response; names it in the footer. */
-  codingModel?: string;
-  /** Each coding worker's own model usage this response, recorded beside the Agent's. */
-  codingWorkerUsage?: CodingWorkerUsageRecord[];
-  requestedModel: string | null;
-  returnedModel: AgentReturnedModel | null;
-  reportedUsage: AgentReportedUsage | null;
-  usageCompleteness: AgentUsageCompleteness;
-  flueSubmissionRef?: string | null;
-  /**
-   * Whether the Agent opened a coding workspace, read from this attempt's own
-   * reply. Never persisted with the settlement, so a replayed settlement
-   * leaves it undefined (unknown).
-   */
-  codingWorkspaceOpened?: boolean;
-  /**
-   * Whether a management tool that can ask for a key ran, read from this
-   * attempt's own reply. Never persisted with the settlement, so a replayed
-   * settlement leaves it undefined (unknown).
-   */
-  keySetupToolRan?: boolean;
-}
+export type { AgentDispatchResult } from './turn-driver.ts';
 
 export class AgentPromptFailure extends CoreError {
   /** Tools the settled submission called, as this attempt observed them; a replayed settlement has none. */
@@ -299,14 +251,10 @@ export interface SlackFlueDispatchState {
   stageTurnInput?(json: string): void | Promise<void>;
 }
 
-export interface PromptSlackAgentInput {
+export interface PromptSlackAgentInput extends TurnDriverInput {
   firstStart?: import('../agents/early-submission.ts').FirstStartFacts;
   pendingStart?: { cancel(): Promise<void>; finish(): void };
-  message: string;
   state: SlackFlueDispatchState;
-  turnId: string;
-  conversationKey: string;
-  requestedModel: string | null;
   /**
    * The turn's frozen plan. Besides revision evidence for the observation, it
    * is staged beside the thread instance before dispatch: a continuing
@@ -323,10 +271,6 @@ export interface PromptSlackAgentInput {
    */
   timeline?: import('../observability/turn-timeline.ts').TurnTimeline;
   onAgentStaged?: (ms: number) => void;
-  /** A web turn's last fence, asked as its dispatch is sent, a saved envelope's too. False sends nothing. */
-  dispatchAllowed?: () => Promise<boolean>;
-  /** The turn's first dispatch is about to be sent: its model starts. Must not throw. */
-  onDispatchSent?: () => void;
   /**
    * The model work the reply's observation has seen for its submission,
    * after each chunk that changes it. Must not throw.
@@ -375,18 +319,6 @@ export interface PromptSlackAgentInput {
     record: WorkspaceMilestoneRecord,
     target: { instanceId: string; submissionId: string },
   ) => Promise<void>;
-  /**
-   * Ends observation of the dispatched reply without settling it. An abort
-   * surfaces as AgentObservationYield; the receipt stays for reattachment.
-   */
-  observationSignal?: AbortSignal;
-  /** Called once the durable receipt exists and observation is about to begin. */
-  onObservationStarted?: () => void;
-  /**
-   * Called once the reply is seen completed, with its result, as its
-   * settlement record starts and before this call returns. Must not throw.
-   */
-  onSettlementObserved?: (result: AgentDispatchResult) => void;
   /**
    * Every chunk the reply's observation reads, in stream order, beside the
    * dispatched submission. A saved settlement observes nothing. Must not throw.
@@ -437,6 +369,13 @@ export async function abortSlackThreadAgent(
   const handle = handleFor ? handleFor(target) : slackThreadAgentHandle(await slackThreadAgent(), target);
   await handle.abort();
 }
+
+// Every existing route, including subscription-backed model steps, runs here.
+// Keep dispatch and Stop paired even when a different isolate receives Stop.
+export const flueTurnDriver: TurnDriver<PromptSlackAgentInput, SlackThreadAgentTarget> = {
+  execute: promptSlackThreadAgent,
+  stop: abortSlackThreadAgent,
+};
 
 /**
  * Durable Flue 2 dispatch/read adapter. Admission, receipt, and settlement are

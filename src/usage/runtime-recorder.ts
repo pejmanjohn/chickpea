@@ -1,7 +1,7 @@
 import { errorKind } from '../observability/error-facts.ts';
 import { engineSpec as knownEngine } from '../sandbox/native/engine-spec.ts';
 import type { NativeEngineId } from '../sandbox/native/engine-config.ts';
-import type { AgentDispatchResult } from '../slack/flue-dispatch.ts';
+import type { AgentDispatchResult } from '../slack/turn-driver.ts';
 import type { CodingWorkerUsageRecord } from '../slack/coding-worker-run.ts';
 import { slackTurnSurface } from '../slack/thread-key.ts';
 import { slackTimestampMs } from '../slack/timestamp.ts';

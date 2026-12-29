@@ -206,6 +206,7 @@ function threadRunner(env: Record<string, unknown> = HOLD_ENV) {
     withAgentAppExecution: (resolve: unknown) => resolve,
     cacheSlackInstallationExecutionContexts: (resolve: unknown) => resolve,
     withWebConversationBinding,
+    flueTurnDriver: { stop: () => assert.fail('unexpected Stop') },
     RunnerStops: class {},
     runnerTurnJobsPort: () => ({}),
     runnerSlackPort: () => ({}),

@@ -1649,9 +1649,11 @@ function stopOutboxHarness(input: {
     receiveAlarmExecutorStop,
     boundedStopCall,
     STOP_NOTICE_DELIVERY_TIMEOUT_MS: input.deliveryTimeoutMs ?? STOP_NOTICE_DELIVERY_TIMEOUT_MS,
-    abortSlackThreadAgent: async (target: object) => {
-      aborts.push(target);
-      await input.abort?.(target);
+    flueTurnDriver: {
+      stop: async (target: object) => {
+        aborts.push(target);
+        await input.abort?.(target);
+      },
     },
     threadRunnerStub: () => ({
       stop: (notice: TurnStopNotice) => {

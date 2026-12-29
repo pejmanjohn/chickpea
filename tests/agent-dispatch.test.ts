@@ -7,6 +7,8 @@ import {
   AgentPromptFailure,
   AgentReplyReadInterrupted,
   classifyAgentPromptFailure,
+  flueTurnDriver,
+  WebTurnUnstaged,
   promptSlackThreadAgent,
   StateStoreUnavailable,
   type SlackFlueDispatchState,
@@ -405,9 +407,46 @@ test('a missing expected instance enters recovery without fabricating a settleme
   assert.equal(settlements, 0);
 });
 
+test('the Flue driver cancels a refused early start and never sends the prepared envelope', async () => {
+  const calls: string[] = [];
+  await assert.rejects(flueTurnDriver.execute({
+    ...promptInput(state({ dispatchEnvelope: ENVELOPE }), handle({
+      dispatch: async () => assert.fail('no dispatch after refusal'),
+    })),
+    dispatchAllowed: async () => { calls.push('check'); return false; },
+    onDispatchSent: () => calls.push('sent'),
+    pendingStart: {
+      cancel: async () => { calls.push('cancel'); },
+      finish: () => calls.push('finish'),
+    },
+  }), WebTurnUnstaged);
+  assert.deepEqual(calls, ['check', 'cancel', 'finish']);
+});
+
+test('the Flue driver transfers responsibility to the receipt before observation', async () => {
+  const calls: string[] = [];
+  const checkpoints = state({
+    recordReceipt: async receipt => { calls.push('receipt'); return receipt; },
+    recordSettlement: async settlement => { calls.push('commit'); return settlement; },
+  });
+  await flueTurnDriver.execute({
+    ...promptInput(checkpoints, handle({})),
+    dispatchAllowed: async () => { calls.push('check'); return true; },
+    onDispatchSent: () => calls.push('sent'),
+    onObservationStarted: () => calls.push('observe'),
+    onSettlementObserved: () => calls.push('settled'),
+    pendingStart: {
+      cancel: async () => { calls.push('cancel'); },
+      finish: () => calls.push('finish'),
+    },
+  });
+  assert.deepEqual(calls, ['check', 'sent', 'receipt', 'observe', 'settled', 'commit', 'finish']);
+  assert.equal(checkpoints.flueSettlement?.outcome, 'completed');
+});
+
 test('saved receipt reattaches with read and saved settlement skips Flue entirely', async () => {
   let reads = 0;
-  const result = await promptSlackThreadAgent(promptInput(state({
+  const result = await flueTurnDriver.execute(promptInput(state({
     dispatchEnvelope: ENVELOPE,
     dispatchReceipt: RECEIPT,
   }), handle({
@@ -438,7 +477,7 @@ test('saved receipt reattaches with read and saved settlement skips Flue entirel
     result,
   };
   let beforeResult = 0;
-  const replay = await promptSlackThreadAgent({ ...promptInput(state({
+  const replay = await flueTurnDriver.execute({ ...promptInput(state({
     dispatchEnvelope: ENVELOPE,
     dispatchReceipt: RECEIPT,
     flueSettlement: settlement,

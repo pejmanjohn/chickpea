@@ -47,7 +47,7 @@ import {
 } from './web-conversation-support.ts';
 import { withWebConversationBinding } from './web-conversation-binding.ts';
 import { resolveSlackPublicUrl } from './credentials.ts';
-import { abortSlackThreadAgent } from './flue-dispatch.ts';
+import { flueTurnDriver } from './flue-dispatch.ts';
 import { parseMidRunReplyRequest, type MidRunReplyOutcome, type MidRunReplyRequest } from './midrun-reply.ts';
 import { drainSlackPresentationRepairs, slackPresentationRepairFailureCode } from './presentation-repair.ts';
 import {
@@ -193,7 +193,7 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
     const env = this.env as PlatformEnv;
     this.stopHandling ??= new RunnerStops({
       jobs: this.store(),
-      abortHost: (target) => abortSlackThreadAgent(target),
+      abortHost: flueTurnDriver.stop,
       ...(env.SANDBOX ?? env.Sandbox
         ? {
             stopCodingTasks: async (notice: TurnStopNotice) => {

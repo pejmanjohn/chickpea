@@ -3,7 +3,7 @@ import { init } from '@flue/runtime';
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { RoutinePersistenceTelemetrySink } from '../routines/telemetry.ts';
 import type { RoutineAdmissionAttempt, RoutineRun } from '../routines/types.ts';
-import { abortSlackThreadAgent, type SlackThreadAgentTarget } from '../slack/flue-dispatch.ts';
+import { flueTurnDriver, type SlackThreadAgentTarget } from '../slack/flue-dispatch.ts';
 import type { UsageStore } from '../usage/types.ts';
 import type { WorkStore } from '../work/types.ts';
 import type { TagStateStores } from './tag-state-stores.ts';
@@ -161,7 +161,7 @@ function bounded(work: Promise<void>, timeoutMs: number): Promise<void> {
 
 async function abortCancelledAgent(agent: AgentStopTarget): Promise<void> {
   if (agent.kind === 'slack_agent') {
-    await abortSlackThreadAgent(agent.target);
+    await flueTurnDriver.stop(agent.target);
     return;
   }
   // Loaded only here, as routine execution does: it carries the whole turn runtime.

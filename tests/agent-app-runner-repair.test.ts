@@ -166,6 +166,7 @@ async function runnerRepair(storage: FakeObjectStorage, stub: object): Promise<{
       },
       getSettingsStore: () => ({}), getConfigStore: () => ({}), createPlatformProductTelemetry: () => ({}), sandboxTurnReaders: () => ({}),
       runnerTurnJobsPort: () => ({}), runnerSlackPort: () => ({}),
+      flueTurnDriver: { stop: () => assert.fail('unexpected Stop') },
       RunnerStops: class {},
       runTurn: () => undefined, startEarlyJudgment: () => undefined,
       MAX_TURN_DRAIN_BATCH: 10,
