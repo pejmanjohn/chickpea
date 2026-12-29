@@ -503,3 +503,32 @@ test('replay refuses an unapproved body without reattaching and Stop still works
   assert.equal(JSON.parse(String(f.read.get(target.key)?.body)).checkpoint.kind, 'stopped');
   assert.deepEqual(f.events, ['start', 'observe', 'stop']);
 });
+
+test('detachment or lost authority before the terminal write leaves the original receipt running', async t => {
+  for (const valid of [true, false]) {
+    for (const fault of ['detached', 'detached during authorization', 'lost authority']) {
+      const f = fixture(t);
+      const input = request();
+      const controller = new AbortController();
+      const observe = f.runner.observe;
+      if (!valid) f.terminal.text = '&'.repeat(801);
+      f.runner.observe = async (...args) => {
+        if (fault === 'detached') controller.abort();
+        if (fault === 'detached during authorization') f.active.duringLookup = async () => controller.abort();
+        if (fault === 'lost authority') f.active.linked = false;
+        return observe(...args);
+      };
+      await assert.rejects(f.driver().execute({ ...input, observationSignal: controller.signal }),
+        fault === 'lost authority' ? { kind: 'authority' } : { name: 'AbortError' });
+      const target = wholeTurnTarget(input);
+      const saved = JSON.parse(String(f.read.get(target.key)?.body));
+      assert.deepEqual(saved.checkpoint, { kind: 'running', receipt: receipt(target) });
+      f.active.linked = true;
+      f.active.duringLookup = async () => {};
+      f.runner.observe = observe;
+      if (valid) assert.equal((await f.driver().execute(input)).text, f.terminal.text);
+      else await assert.rejects(f.driver().execute(input), { kind: 'unsupported' });
+      assert.deepEqual(f.events, ['start', 'observe', 'observe']);
+    }
+  }
+});

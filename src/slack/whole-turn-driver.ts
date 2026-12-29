@@ -255,11 +255,16 @@ export function createWholeTurnDriver(
       // A failed observation can reattach. Only an actual terminal value
       // can lead to a permanent rejection, with no answer in the journal.
       const observed = await invoke(() => runner.observe(target, accepted, observationSignal), observationSignal);
+      async function authorizeCommit() {
+        observationSignal?.throwIfAborted();
+        await authorize();
+        observationSignal?.throwIfAborted();
+      }
       let terminal: WholeTurnAnswer;
       try {
         terminal = terminalAnswer(observed, 'runner');
       } catch (error) {
-        await authorize();
+        await authorizeCommit();
         try { await host.reject(target, accepted); }
         catch (failure) {
           if (failure instanceof WholeTurnFailure &&
@@ -271,8 +276,7 @@ export function createWholeTurnDriver(
         const unsupported = error instanceof WholeTurnFailure && error.kind === 'unsupported';
         throw new WholeTurnFailure(unsupported ? 'unsupported' : 'invalid');
       }
-      observationSignal?.throwIfAborted();
-      await authorize();
+      await authorizeCommit();
       await host.settle(target, accepted, terminal);
       await authorize();
       observationSignal?.throwIfAborted();
