@@ -113,7 +113,7 @@ export async function practiceSession(
     lifetime.abort(error instanceof McpConnectionChangedError ? error : undefined));
   const definitions = resolveRuntimePlanMcpConnections(plan.agentId, plan.mcpConnections, undefined, {
     workspaceId: plan.conversation.workspaceId, actorMembershipId,
-  }, { readsOnly: true, privateRead: { authorize: requireAuthority, screen: (sent) => session.screen(sent) } });
+  }, { readsOnly: true, privateRead: { context: 'flue', authorize: requireAuthority, screen: (sent) => session.screen(sent) } });
   if (authenticated && definitions.length !== 1) throw new Error('Missing practice connection.');
   let text: string;
   try {

@@ -56,6 +56,10 @@ import {
 } from './mcp-secrets.ts';
 import { boundMcpCredentialRef } from './connection-credential-binding.ts';
 import { createMcpGuardedFetch, sameMcpServerUrl, validateMcpUrl } from './mcp-url.ts';
+import {
+  assertInstallationOwnership, InstallationContextError, parseInstallationOwnership, type InstallationOwnership,
+} from './installation-scope.ts';
+import { requireInstallationAdmitted } from './installation-admission.ts';
 import { isCloudflareTarget } from './runtime-target.ts';
 import {
   getConfigStore,
@@ -196,7 +200,8 @@ export function resolveProfileMcpConnections(
 
 /**
  * Materialize a frozen RuntimePlanV2 MCP declaration without capturing a
- * token, request, or Cloudflare invocation context. Each request re-reads the
+ * token or request. Only a hosted private read binds a Worker env, for
+ * that execution alone. Each request re-reads the
  * current profile row, requires it to remain within the frozen declaration,
  * and resolves credentials from the trusted settings seam. With `readsOnly`
  * (a test run), every tool must also still be declared a read.
@@ -216,6 +221,9 @@ export function resolveRuntimePlanMcpConnections(
     readsOnly?: boolean;
     /** sendToServer supplies the bearer. Private reads never follow redirects or trigger a 401 health check. */
     privateRead?: {
+      /** Practice uses Flue. A separate host supplies scoped Worker bindings
+       * and ownership from the saved job, never from tool input. */
+      context: 'flue' | { env: PlatformEnv; installation: InstallationOwnership };
       authorize(): Promise<void>;
       screen(sent: SentCredential): Promise<void>;
     };
@@ -233,6 +241,9 @@ export function resolveRuntimePlanMcpConnections(
 ): McpConnectionDefinition[] {
   const { privateRead } = options;
   if (privateRead && (!accountContext || !options.readsOnly)) throw new Error('Private reads need a read-only account.');
+  const resolveEnv = privateRead && privateRead.context !== 'flue'
+    ? hostedPrivateReadEnv(privateRead.context)
+    : resolveCurrentMcpEnv;
   const onCredentialRejected = privateRead ? undefined : options.onCredentialRejected ?? (accountContext
     ? async (connectionAccountId: string, env: PlatformEnv | undefined) =>
       (await import('../connections/connection-health.ts')).noteForRejectedCredential(
@@ -275,7 +286,7 @@ export function resolveRuntimePlanMcpConnections(
       /** The connection account behind an account-backed server, as this read saw it. */
       account?: ConnectionAccount;
     }> => {
-      const env = await resolveCurrentMcpEnv();
+      const env = await resolveEnv();
       const config = getConfigStore(env);
       let server: McpConnectionConfig | undefined;
       let account: ConnectionAccount | undefined;
@@ -586,6 +597,26 @@ function runtimeMcpDeclarationStillAllowed(
     JSON.stringify([...server.headerNames].map((name) => name.toLowerCase()).sort()) ===
       JSON.stringify([...declaration.headerNames].sort()) &&
     declaration.allowedTools.every((tool) => server.allowedTools.includes(tool));
+}
+
+// Bind once per execution. A missing or invalid explicit scope may never
+// fall through to an ambient Flue context or the local Node singleton.
+function hostedPrivateReadEnv(hosted: { env: PlatformEnv; installation: InstallationOwnership } | undefined) {
+  const env = hosted?.env;
+  const worker = () => {
+    if (!env || !isCloudflareTarget()) {
+      throw new InstallationContextError('installation_context_missing', 'Hosted reads require scoped Worker bindings.');
+    }
+    return env;
+  };
+  const scoped = worker();
+  const installation = parseInstallationOwnership(hosted?.installation);
+  assertInstallationOwnership(installation, scoped);
+  return async () => {
+    assertInstallationOwnership(installation, worker());
+    await requireInstallationAdmitted(installation.installationId);
+    return worker();
+  };
 }
 
 async function resolveCurrentMcpEnv(): Promise<PlatformEnv | undefined> {
