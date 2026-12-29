@@ -272,7 +272,7 @@ import {
   STOP_NOTICE_DELIVERY_TIMEOUT_MS,
   StopAbortFence,
 } from './slack/runner-stops.ts';
-import { abortSlackThreadAgent } from './slack/flue-dispatch.ts';
+import { flueTurnDriver } from './slack/flue-dispatch.ts';
 import {
   runnerPrefetchedSettings,
   threadRunnerStub,
@@ -2603,7 +2603,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
           if (notice.executor !== 'runner') {
             return this.stopAborts.run(notice.runnerKey, () => receiveAlarmExecutorStop(
               stores.turnJobs.runnerView(notice.turnJobId),
-              (target) => abortSlackThreadAgent(target),
+              flueTurnDriver.stop,
               () => stores.turnJobs.runnerView(notice.turnJobId),
             ));
           }

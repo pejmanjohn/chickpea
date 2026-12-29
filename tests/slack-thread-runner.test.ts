@@ -389,7 +389,7 @@ test("the runner's stop RPC persists the stop first, leaves slow work to its ala
   // the cascade reads the host turn's records on the Sandbox the notice
   // names: a guest's own, else the thread's. No row read: the row may be
   // delivered or parked by the time a cascade runs.
-  assert.match(runner, /abortHost: \(target\) => abortSlackThreadAgent\(target\)/);
+  assert.match(runner, /abortHost: flueTurnDriver\.stop/);
   assert.match(runner, /turnSandboxKey: notice\.guestSandboxKey \?\? sandboxThreadKey\(notice\.runnerKey\),\s*hostTurnId: notice\.turnJobId,\s*workers: cloudflareCodingWorkerStopClient\(env\)/);
   assert.doesNotMatch(runner, /stateStore\(\)\.view\(notice/);
   assert.match(runner, /env\.SANDBOX \?\? env\.Sandbox\s*\?\s*\{\s*stopCodingTasks:/,
@@ -405,7 +405,7 @@ test("the runner's stop RPC persists the stop first, leaves slow work to its ala
   const entry = readFileSync(new URL('../src/cloudflare.ts', import.meta.url), 'utf8');
   assert.match(entry, /const taken = await boundedStopCall\(runner\.stop\(notice\), STOP_NOTICE_DELIVERY_TIMEOUT_MS\);\s*return taken\.acknowledged === true;/);
   assert.doesNotMatch(entry, /Partial<TurnStopNoticeReceiver>/);
-  assert.match(entry, /this\.stopAborts\.run\(notice\.runnerKey, \(\) => receiveAlarmExecutorStop\(\s*stores\.turnJobs\.runnerView\(notice\.turnJobId\),\s*\(target\) => abortSlackThreadAgent\(target\),\s*\(\) => stores\.turnJobs\.runnerView\(notice\.turnJobId\),\s*\)\)/,
+  assert.match(entry, /this\.stopAborts\.run\(notice\.runnerKey, \(\) => receiveAlarmExecutorStop\(\s*stores\.turnJobs\.runnerView\(notice\.turnJobId\),\s*flueTurnDriver\.stop,\s*\(\) => stores\.turnJobs\.runnerView\(notice\.turnJobId\),\s*\)\)/,
     "the alarm executor's own turns are aborted in-process, inside their thread's fence");
   assert.match(entry, /await this\.stopAborts\.clear\(threadKeyOf\(job\)\);\s*const jobStartedAt = Date\.now\(\);/,
     'the alarm starts no turn of a thread while its stop abort is out');

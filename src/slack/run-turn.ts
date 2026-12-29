@@ -88,10 +88,10 @@ import {
   AgentRunAborted,
   StateStoreUnavailable,
   AgentPromptFailure,
-  promptSlackThreadAgent,
-  type AgentDispatchResult,
+  flueTurnDriver,
   type SlackFlueDispatchState,
 } from './flue-dispatch.ts';
+import type { AgentDispatchResult } from './turn-driver.ts';
 import { resolveSlackCredentials, resolveSlackPublicUrl } from './credentials.ts';
 import { agentAvatarInstallation, agentAvatarUrlForPresentation } from './agent-presence/avatar-assets.ts';
 import type { SlackStatusUpdate } from './replies.ts';
@@ -285,7 +285,7 @@ export interface RunTurnOptions {
   /** Current non-secret identity execution context resolved by the relay. */
   installationContext?: SlackInstallationExecutionContext;
   /** Focused-test override for proving replay and delivery lifecycle behavior. */
-  agentPrompt?: typeof promptSlackThreadAgent;
+  agentPrompt?: typeof flueTurnDriver.execute;
   /** Focused seam; production wakes the thread's agent object on Cloudflare only. */
   wakeAgentObject?: (instanceId: string) => Promise<void>;
   /**
@@ -2541,7 +2541,7 @@ async function runTurnAttempt(
           throw new Error('Durable Flue dispatch state is unavailable.');
         }
         let prepareProgressiveRelay:
-          | NonNullable<Parameters<typeof promptSlackThreadAgent>[0]['prepareProgressiveRelay']>
+          | NonNullable<Parameters<typeof flueTurnDriver.execute>[0]['prepareProgressiveRelay']>
           | undefined;
         if (
           progressiveRelayFactory &&
@@ -2580,7 +2580,7 @@ async function runTurnAttempt(
         const reviewSession = review.session;
         const stepsTracking = await stepsModule;
         try {
-          agentResult = await (options.agentPrompt ?? promptSlackThreadAgent)({
+          agentResult = await (options.agentPrompt ?? flueTurnDriver.execute)({
             message: executionPrompt,
             state: options.flueDispatch!,
             ...(engineRoute?.source === 'native_engine' ? { firstStart: {

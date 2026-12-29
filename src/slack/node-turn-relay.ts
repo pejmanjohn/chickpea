@@ -39,7 +39,7 @@ import {
   type SlackStopEnding,
 } from './run-turn.ts';
 import {
-  abortSlackThreadAgent,
+  flueTurnDriver,
   AgentPromptFailure,
   WebTurnUnstaged,
   type SlackThreadAgentTarget,
@@ -285,7 +285,7 @@ async function deliverNodeStopNotices(options: NodeTurnRelayDrainOptions): Promi
     const state = options.state ?? getSlackStateStore(options.env);
     if (!state.deliverStopNotices || !state.turnJobView) return;
     const turnJobView = state.turnJobView.bind(state);
-    const abortAgent = options.abortAgent ?? ((target) => abortSlackThreadAgent(target));
+    const abortAgent = options.abortAgent ?? flueTurnDriver.stop;
     const nextDueAt = await state.deliverStopNotices((notice) =>
       stopAborts.run(notice.runnerKey, async () => receiveAlarmExecutorStop(
         await turnJobView(notice.turnJobId),

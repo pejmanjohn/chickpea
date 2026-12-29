@@ -20,7 +20,7 @@ import {
   type ClefManagementOutcome,
   type ClefOutcome,
 } from './clef-intent.ts';
-import type { AgentDispatchResult } from './flue-dispatch.ts';
+import type { AgentDispatchResult } from './turn-driver.ts';
 import {
   stripResolvedSlackCommandAddress,
   type SlackCommandAddress,
