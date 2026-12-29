@@ -13,6 +13,7 @@ import { promptMemoryText } from '../src/slack/web-client-context.ts';
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
 import { bindCurrentRequestConversation, memoryToolPolicyInterceptor, serializeCurrentRequestEnvelope } from '../src/memory/tool-policy.ts';
 import type { RestoredFileCheck } from '../src/sandbox/native/daemon-protocol.ts';
+import { specs } from '../src/sandbox/native/engine-spec.ts';
 import { PracticeWorker, type LinkProgress, type LinkRequest } from '../src/sandbox/native/practice-worker.ts';
 import { SLACK_STREAM_ANSWER_ACKNOWLEDGEMENT } from '../src/slack/presentation-intent.ts';
 
@@ -408,6 +409,27 @@ test('a mounted tool keeps its Flue name across reserved names, collisions and t
   await turn.step([...messages, reply, { ...result, toolName: names[0]! }], signal);
   await turn.close();
   assert.deepEqual(sent[2], { kind: 'result', seq: 2, output: 'blue' });
+});
+
+test('the same mounted catalog uses each native engine’s tool names at the 64-character limit', async () => {
+  const full = 'a'.repeat(64);
+  const names = ['mcp__shop__lookup_order', 'cp_0_mcp__shop__lookup_order', full, full + 'x', full + 'y', 'order.info'];
+  const messages = [{ ...system, toolsAdded: names.map(name => ({ ...tool, name })) }, question];
+  for (const engine of ['codex', 'claude-code'] as const) {
+    const alias = engine === 'codex' ? 'cp_0_mcp__shop__lookup_order' : names[0]!;
+    const { turn, sent } = harness([
+      { kind: 'model', seq: 1 }, { ...read, name: alias },
+    ], undefined, undefined, 'mounted', { media: engine === 'claude-code' }, specs[engine].reserved);
+    try {
+      const step = await turn.step(messages, signal);
+      assert.ok(step.kind === 'tool');
+      assert.equal(step.name, names[0]);
+      assert.ok(sent[0]?.kind === 'start');
+      assert.deepEqual(sent[0].turn.reads.map(t => t.name), [
+        alias, 'cp_1_cp_0_mcp__shop__lookup_order', full, 'cp_3_' + 'a'.repeat(59), 'cp_4_' + 'a'.repeat(59), 'cp_5_order_info',
+      ]);
+    } finally { await turn.close(); }
+  }
 });
 
 const rejectedRead = { ...read, name: 'cp_rejected_tool', args: {} };
