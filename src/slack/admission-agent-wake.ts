@@ -34,7 +34,7 @@ export interface AdmissionAgentFacts {
  * installation's bot, which a command may address.
  */
 export function handedOverTurnDispatches(job: HandedOverTurn, botUserId: string | undefined): boolean {
-  if (turnJobGate(job) !== 'run') return false;
+  if (turnJobGate(job) !== 'run' || job.assignment.modelUnavailable) return false;
   if (job.runtimePlan || job.agentInstanceId || job.dispatchReceipt || job.flueSettlement) return false;
   if ((job.turn.interactionIntent ?? job.progress.interactionIntent)?.disposition === 'react_only') return false;
   if (job.assignment.runtimeContract === 'chickpea-v1' && !job.assignment.model) return false;

@@ -1299,6 +1299,8 @@ export interface ResolvedAssignment {
   modelCredential?: ModelCredentialAttribution;
   modelRoute?: import('./model-routing.ts').FrozenModelRoute;
   modelUnavailable?: true;
+  /** A queued Slack job's opaque whole-turn selection. Ordinary model preparation stays unavailable. */
+  workspaceTurnKey?: string;
   /** Closed cause of a model policy refusal, absent on older turns. */
   modelProblem?: typeof import('../observability/run-failure.ts').modelProblems[number];
 }

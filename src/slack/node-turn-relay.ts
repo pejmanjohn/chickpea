@@ -1,3 +1,4 @@
+import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureLog } from './turn-failure.ts';
 import { attemptFailureFacts, errorFacts, errorKind } from '../observability/error-facts.ts';
 import type { WebClient } from '@slack/web-api';
@@ -586,12 +587,19 @@ function createNodeThreadDrain(
           return refusedWebTurn;
         }
       }
+      const workspace = job.assignment.workspaceTurnKey !== undefined && !stoppedBeforeDispatch;
       const attempt = job.attempts + 1;
       let deferredTerminal = false;
       let terminalDelivered = false;
       let activeWorkKey = job.turn.interactionIntent?.disposition === 'work'
         ? slackAgentThreadKey(job.turn, job.assignment)
         : undefined;
+      const holdWorkspaceTurn = async () => {
+        await markTurnRecoveryRequired(job.id, workspaceTurnRecovery);
+        if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
+        return false;
+      };
+      if (workspace && job.attempts > 0) return holdWorkspaceTurn();
       await recordTurnAttempt(job.id, attempt);
       // A stop recorded after this row was read: dispatch preparation refused it.
       let stopRefused = false;
@@ -841,6 +849,7 @@ function createNodeThreadDrain(
         if (activeWorkKey) await state.setActiveWork(activeWorkKey, job.id, false);
         return true;
       } catch (error) {
+        if (workspace) return terminalDelivered || holdWorkspaceTurn();
         // A web turn whose authorization was not confirmed as its dispatch was to be sent, as in executeTurnJob.
         const unstaged = error instanceof WebTurnUnstaged && webWaitOpen(job, Date.now());
         if (stopRefused || unstaged) {

@@ -1,3 +1,4 @@
+import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureLog } from './turn-failure.ts';
 import type { WebClient } from '@slack/web-api';
 
@@ -263,6 +264,13 @@ export function createLedgerSlackRunHandler(
     if (claim.phase === 'delivery') {
       return deliverPersistedResponse(options, claim, job, client, attempt, now);
     }
+    const holdWorkspaceTurn = async (): Promise<RunDriverHandlerResult> => {
+      await options.turns.markRecoveryRequired(job.id, workspaceTurnRecovery);
+      await clearActiveWork(options, job);
+      return { kind: 'recovery_required', reasonCode: workspaceTurnRecovery };
+    };
+    const workspace = job.assignment.workspaceTurnKey !== undefined;
+    if (workspace && job.attempts > 0) return holdWorkspaceTurn();
     const runtimePlanDecision = job.runtimePlan && job.agentInstanceId
       ? {
           runtimePlan: job.runtimePlan,
@@ -369,6 +377,7 @@ export function createLedgerSlackRunHandler(
         },
       });
     } catch (error) {
+      if (workspace) return holdWorkspaceTurn();
       if (error instanceof AgentPromptFailure && error.recoveryRequired) {
         return deliverDurableRecoveryFailure(
           options, claim, job, client, installationContext,

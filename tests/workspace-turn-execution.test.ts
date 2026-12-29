@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { WebClient } from '@slack/web-api';
+import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { describeProviderKeySources } from '../src/config/provider-keys.ts';
+import { antigravityModel } from '../src/config/whole-turn-selection.ts';
+import { antigravityRunner } from '../src/sandbox/antigravity/runner.ts';
+import { runTurn } from '../src/slack/run-turn.ts';
+import { AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
+import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
+import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
+import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { admitWorkspaceTurn, configureWorkspaceTurnHost } from '../src/slack/workspace-turn-host.ts';
+import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { workspaceIdentity } from './fixtures/engine-binding.ts';
+import { peer } from './helpers/antigravity-peer.ts';
+import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
+import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-lane.ts';
+
+const installationId = 'installation_workspace';
+const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, { installationId });
+
+for (const replaced of [false, true]) {
+  test(replaced ? 'a replaced workspace profile refuses the queued DM before launch'
+    : 'a workspace DM delivers and records one Antigravity turn without Flue or a Google key', async t => {
+    configureInstallationAdmission(async () => 'admitted');
+    configurePlatformFunding({
+      ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
+      admit: async () => assert.fail(), charge: async () => assert.fail(),
+    });
+    t.after(() => {
+      configureWorkspaceTurnHost(undefined);
+      resetInstallationAdmissionForTests();
+      resetPlatformFundingForTests();
+    });
+    await withRunPlanLane(async lane => {
+      // The synchronous launch claim and the ordinary Work and usage ports share one database.
+      const state = await workspaceIdentity(lane.stores.config, WORKSPACE);
+      const stores = localGatewayAppStores(state);
+      const { work } = state;
+      const fixture = SLACK_FIXTURES[0]!;
+      const turn = lane.turn(fixture);
+      const { resolution } = state.identity.provisionSlackMember({ slackTeamId: WORKSPACE, slackUserId: turn.userId });
+      turn.actorMembershipId = resolution.membership.id;
+      turn.speaker = { kind: 'chickpea_as_agent' };
+      turn.text = 'Please acknowledge the update.';
+      turn.messageTs = turn.threadTs = String(Math.floor(Date.now() / 1000) - 10) + '.000100';
+      const agent = await stores.config.getAgent(fixture.agentId);
+      await stores.config.updateAgent(agent.id, { model: antigravityModel }, agent.revision);
+      const original = await lane.assignment(agent.id, fixture.place);
+      assert.equal((await describeProviderKeySources(env, stores.settings)).google, 'missing');
+
+      let profileGeneration = 'first';
+      let checkpoint: unknown;
+      const local = peer('context');
+      const launch = t.mock.fn(async () => local.channel);
+      configureWorkspaceTurnHost({
+        read: async () => ({
+          kind: 'subscription', installationId, workspaceId: WORKSPACE, profileRef: 'fixture', profileGeneration,
+          selectionRevision: 's1', runnerId: 'r1', policyRevision: 'p1', catalogRevision: 'c1',
+        }),
+        catalog: async () => wholeTurnReaders({
+          service: async () => assert.fail(), execute: async () => assert.fail(),
+          reviewWithoutRead: text => text === 'ok 🌱',
+        }),
+        async connect(ctx, input, target, catalog) {
+          assert.equal(ctx.route.memberId, resolution.membership.id);
+          assert(input.message.includes(turn.text));
+          const host = wholeTurnHost({
+            async edit(subject, apply) {
+              assert.deepEqual(subject, target);
+              const change = apply(checkpoint);
+              if (change.entry) checkpoint = change.entry;
+              return change.result;
+            },
+          }, async () => await ctx.current() ? {
+            target, actorId: resolution.membership.id, route: ctx.route, turnId: ctx.turnId,
+            conversationKey: input.conversationKey,
+          } : undefined);
+          const runner = antigravityRunner({
+            target, catalog, launch, signal: AbortSignal.timeout(10_000), current: ctx.current, authorized: ctx.current,
+            async claim(subject, message) {
+              const execution = work.latestRunExecution(run.id);
+              assert(execution && execution.id === ctx.execution.executionId);
+              assert.equal(message, input.message);
+              return work.claimRunExecutionInvocation({
+                executionId: execution.id, fencingToken: subject.fence, invokedAt: Date.now(),
+              }, () => profileGeneration === ctx.route.profileGeneration);
+            },
+          });
+          return { host, runner };
+        },
+      });
+      const assignment = await admitWorkspaceTurn({ ...original, runtimeContract: 'chickpea-v1' }, env);
+      assert(assignment?.workspaceTurnKey);
+      assert.equal(assignment.modelCredential, undefined);
+      const { run } = work.admitShadowRun(prepareSlackShadowAdmission({
+        turn, assignment, sourceVisibility: 'private', admittedAt: Date.now(),
+      }));
+      if (replaced) profileGeneration = 'replacement';
+
+      const replies: string[] = [];
+      const ok = async () => ({ ok: true });
+      const history = async () => ({ ok: true, messages: [] });
+      const client = {
+        apiCall: ok, assistant: { threads: { setStatus: ok } }, conversations: { history, replies: history },
+        chat: {
+          startStream: async ({ markdown_text }: { markdown_text: string }) => {
+            replies.push(markdown_text);
+            return { ok: true, ts: '1800000000.000200' };
+          },
+          stopStream: ok,
+        },
+      } as unknown as WebClient;
+      await runTurn(turn, assignment, env, {
+        client, appStores: stores, workStore: stores.work, runId: run.id, turnId: turn.eventId,
+        usageRecordingEnabled: true, usageWriteBudgetMs: 250,
+      });
+      const executions = work.listRunExecutions(run.id);
+      const usage = await stores.usage.getOperationByRunId(run.id);
+      if (replaced) {
+        assert.deepEqual(replies, [AGENT_FAILURE_TEXT]);
+        assert.equal(launch.mock.callCount(), 0);
+        assert.deepEqual(executions, []);
+        assert.equal(usage, undefined);
+        return;
+      }
+      assert.deepEqual(replies, ['ok 🌱']);
+      assert.equal(launch.mock.callCount(), 1);
+      assert.equal(work.getRun(run.id)?.deliveryStatus, 'delivered');
+      assert.equal(executions.length, 1);
+      const [execution] = executions;
+      assert(execution);
+      assert.deepEqual([execution.flueInstanceRef, execution.flueSubmissionRef, execution.modelCredentialRef], [null, null, null]);
+      assert.deepEqual([execution.modelInvocationStatus, execution.rawSettlementStatus], ['settled', 'whole_turn_succeeded']);
+      assert(usage);
+      assert.equal(usage.operation.requesterMembershipId, resolution.membership.id);
+      assert.equal(usage.measurements.length, 1);
+      const [row] = usage.measurements;
+      assert(row);
+      assert.deepEqual([row.runExecutionId, row.billingRunId, row.providerRoute], [execution.id, run.id, 'antigravity']);
+      assert.deepEqual([row.totalTokens, row.estimateCompleteness, row.estimateAmountMicros], [21, 'not_priced', null]);
+    });
+  });
+}

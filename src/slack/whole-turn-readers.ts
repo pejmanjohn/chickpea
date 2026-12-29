@@ -7,6 +7,9 @@ import type { SlackReadingService } from './reading/service.ts';
 import { createSlackReadingTools } from './reading/tools.ts';
 import { SLACK_USER_ID } from './ui/text.ts';
 
+// The ACP read bridge counts UTF-16 code units in each tool result.
+const MAX_READ_CHARS = 16_384;
+
 type PreparedRead = NonNullable<ReturnType<ApprovedReadCatalog['prepare']>>;
 // Keep the union in the parsed data so Flue sees one context for the selected tool.
 type ReaderData = v.InferOutput<ReturnType<typeof createSlackReadingTools>[number]['input']>;
@@ -30,7 +33,11 @@ interface ReaderHost extends Pick<ApprovedReadCatalog, 'reviewWithoutRead'> {
 export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
   let service: Promise<SlackReadingService> | undefined;
   const mounted: readonly ToolDefinition<ReaderSchema, undefined, false, false>[] =
-    createSlackReadingTools(() => service ??= host.service());
+    createSlackReadingTools(() => service ??= host.service().catch(error => {
+      // The request failed. A later call may open its own service.
+      service = undefined;
+      throw error;
+    }), MAX_READ_CHARS);
   return {
     ...(host.reviewWithoutRead === undefined ? {} : { reviewWithoutRead: host.reviewWithoutRead }),
     tools: mounted.map(({ name, description, input }) => {

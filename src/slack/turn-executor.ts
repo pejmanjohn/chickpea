@@ -1,3 +1,4 @@
+import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureLog } from './turn-failure.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
@@ -283,7 +284,8 @@ export async function executeTurnJob(
   // The judgment's Clef calls go now, beside the installation's resolution
   // and the fold claim, instead of after them. A web turn's text is
   // classified only once its authorization below has passed, by its judgment.
-  const earlyJudgment = stoppedBeforeDispatch || isWebConversationId(job.turn.channelId)
+  const workspace = job.assignment.workspaceTurnKey !== undefined && !stoppedBeforeDispatch;
+  const earlyJudgment = stoppedBeforeDispatch || job.assignment.modelUnavailable || isWebConversationId(job.turn.channelId)
     ? undefined
     : ports.startJudgment?.(job.turn, job.assignment, ports.env);
   let installationContext: SlackInstallationExecutionContext;
@@ -340,6 +342,12 @@ export async function executeTurnJob(
   let activeWorkKey = job.turn.interactionIntent?.disposition === 'work'
     ? slackAgentThreadKey(job.turn, job.assignment)
     : undefined;
+  const holdWorkspaceTurn = async () => {
+    await ports.turnJobs.markRecoveryRequired(job.id, workspaceTurnRecovery);
+    if (activeWorkKey) await ports.slack.setActiveWork(activeWorkKey, job.id, false);
+    return false;
+  };
+  if (workspace && job.attempts > 0) return holdWorkspaceTurn();
   const attemptRecorded = Promise.resolve(ports.turnJobs.recordAttempt(job.id, attempt));
   attemptRecorded.catch(() => undefined);
   // A stop recorded after this row was read: dispatch preparation refused it.
@@ -741,6 +749,7 @@ export async function executeTurnJob(
       return true;
     }
     await attemptRecorded;
+    if (workspace) return holdWorkspaceTurn();
     const unstaged = err instanceof WebTurnUnstaged && webWaitOpen(job, Date.now());
     if (stopRefused || unstaged) {
       // Nothing was dispatched: give the attempt back and wait like a held row.

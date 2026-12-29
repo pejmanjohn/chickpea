@@ -145,3 +145,19 @@ test('preparation refuses an ordinary job, a different workspace or a missing ac
     }), { kind: 'authority' });
   });
 });
+
+test('a long Agent fits once inside the instruction boundary and an oversized request is refused before dispatch', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    request.assignment.agent.instructions = 'Long Agent instructions. '.repeat(1500);
+    request.assignment.teammates = [{ name: 'Another Agent', handle: 'another-agent', botUserId: 'UOTHER' }];
+    const prepared = await prepareWorkspaceTurn(request);
+    const execution = { runId: 'run-1', executionId: 'execution-1', fence: 1 };
+    const input = prepared.input({ message: 'Tell me the status.', turnId: 'turn-1', execution });
+    assert.equal(input.message.split(request.assignment.agent.instructions).length, 2);
+    assert(input.message.includes('<saved_agent_instructions>'));
+    assert(!input.message.includes('@another-agent'));
+    assert.throws(() => prepared.input({ message: '&'.repeat(12_000), turnId: 'turn-1', execution }), { kind: 'unsupported' });
+  });
+});

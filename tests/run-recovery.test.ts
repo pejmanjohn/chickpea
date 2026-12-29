@@ -1857,6 +1857,34 @@ test('failure classification uses the newest immutable RunExecution', async () =
   }
 });
 
+test('a ledger-owned workspace job cannot create a second execution after an interruption', async t => {
+  for (const interrupted of [false, true]) {
+    const db = openStateDb(':memory:');
+    t.after(() => db.close());
+    const work = new WorkStoreLogic(db, { now: () => NOW });
+    const turns = new TurnJobStoreLogic(db, () => NOW);
+    const admission = work.admitShadowRun(prepareSubmitRun(submission('workspace')));
+    const job = turnJob(admission.run.id, 'workspace');
+    job.assignment.workspaceTurnKey = 'workspace_turn_fixture';
+    job.assignment.modelUnavailable = true;
+    turns.enqueue(job);
+    if (interrupted) turns.recordAttempt(job.id, 1);
+    const executeTurn = t.mock.fn(async () => { throw new Error('unknown outcome'); });
+    const handler = createLedgerSlackRunHandler({
+      work: work as unknown as WorkStore, turns, client: {} as WebClient, executeTurn, now: () => NOW,
+    });
+    const claim = work.claimNextInteractiveRun({
+      ownerId: 'first_worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
+    });
+    assert(claim);
+    assert.deepEqual(await handler(claim), {
+      kind: 'recovery_required', reasonCode: 'workspace_turn_reconciliation_required',
+    });
+    assert.equal(executeTurn.mock.callCount(), interrupted ? 0 : 1);
+    assert.equal(turns.runnerView(job.id).status, 'recovery_required');
+  }
+});
+
 test('known-safe pre-submit failures stop at the bounded turn-attempt ceiling', async () => {
   let clock = NOW;
   const db = openStateDb(':memory:');

@@ -1,3 +1,4 @@
+import { admitWorkspaceTurn, hasWorkspaceTurnHost } from '../slack/workspace-turn-host.ts';
 import { errorFacts } from '../observability/error-facts.ts';
 import { agentAppAnswersIn, agentAppPostingBot, chickpeaBotIsMember } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember, slackInteractionMayUseGrantedChannel } from '../auth/slack-admission.ts';
@@ -479,8 +480,9 @@ export async function resolveAdmissionAssignment(input: {
         return resolveModelCredentialAttribution(model, platformEnv, stores.settings, stores.usage,
           { selectedRef: view?.ref ?? undefined });
       }
-      const admittedCredential = { model: policyAssignment.model, credential: attribution(policyAssignment.model) };
-      void admittedCredential.credential.catch(() => undefined);
+      const admittedCredential = hasWorkspaceTurnHost(policyAssignment.model) ? undefined :
+        { model: policyAssignment.model, credential: attribution(policyAssignment.model) };
+      void admittedCredential?.credential.catch(() => undefined);
       const proposalMembershipId = !ui && !ask && turn.source !== 'reaction_added'
         ? agentRoutingActor.principal?.membershipId
         : undefined;
@@ -539,9 +541,15 @@ export async function resolveAdmissionAssignment(input: {
         Date.now,
         existingSnapshot,
       );
-      const current = await withAdmittedModelCredential(snapshot, platformEnv, stores,
-        snapshot.model === admittedCredential.model ? admittedCredential : { model: snapshot.model, credential: attribution(snapshot.model) });
-      const frozenAssignment = await routeAssignment(current, reader, platformEnv, turn);
+      // A thread snapshot freezes the model. The workspace selects its payer
+      // for this new job before any API attribution for that model.
+      const workspace = await admitWorkspaceTurn(snapshot, platformEnv);
+      const frozenAssignment = workspace ?? await routeAssignment(
+        await withAdmittedModelCredential(snapshot, platformEnv, stores,
+          snapshot.model === admittedCredential?.model ? admittedCredential :
+            { model: snapshot.model, credential: attribution(snapshot.model) }),
+        reader, platformEnv, turn,
+      );
       assignment = {
         ...frozenAssignment,
         ...(routedAssignment.runtimeContract

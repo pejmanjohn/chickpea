@@ -103,7 +103,10 @@ export class SlackReadingService {
     return this.options.authority.current.channelId;
   }
 
-  async readThread(input: { target: SlackReadTarget; cursor?: string; limit?: number; signal?: AbortSignal }): Promise<JsonResult> {
+  async readThread(
+    input: { target: SlackReadTarget; cursor?: string; limit?: number; signal?: AbortSignal },
+    maxResultChars?: number,
+  ): Promise<JsonResult> {
     const { target } = input;
     if (!target.ts) throw new SlackReadError('invalid_target', 'A thread needs a message link or a message timestamp; for a whole channel use read_slack_channel.');
     const { current: here } = this.options.authority;
@@ -129,7 +132,7 @@ export class SlackReadingService {
     } catch (error) {
       if (error instanceof SlackReadError && error.code === 'rate_limited' && conversation.current) {
         const recorded = await this.currentThreadRecord(target);
-        if (recorded) return this.recordFallback(conversation, recorded, error.retryAt);
+        if (recorded) return this.recordFallback(conversation, recorded, error.retryAt, maxResultChars);
       }
       throw error;
     }
@@ -160,7 +163,7 @@ export class SlackReadingService {
       threadTs: rootTs,
       ...(typeof replyCount === 'number' ? { replyCount } : {}),
       ...(withheld ? { newerMessagesWaiting: withheld } : {}),
-    }, await this.rows(messages), nextCursor ? encodeCursor('thread', target.channelId, anchorTs, nextCursor) : undefined);
+    }, await this.rows(messages), nextCursor ? encodeCursor('thread', target.channelId, anchorTs, nextCursor) : undefined, maxResultChars);
   }
 
   async readChannel(input: {
@@ -170,7 +173,7 @@ export class SlackReadingService {
     cursor?: string;
     limit?: number;
     signal?: AbortSignal;
-  }): Promise<JsonResult> {
+  }, maxResultChars?: number): Promise<JsonResult> {
     const { target } = input;
     const conversation = await authorizeSlackRead(this.options.authority, target.channelId);
     const slackCursor = decodeCursor(input.cursor, 'channel', target.channelId, undefined);
@@ -205,7 +208,7 @@ export class SlackReadingService {
       conversation: conversationSummary(conversation),
       order: 'oldest_first',
       ...(nextCursor ? { olderMessagesAvailable: true } : {}),
-    }, await this.rows(messages), nextCursor ? encodeCursor('channel', target.channelId, undefined, nextCursor) : undefined);
+    }, await this.rows(messages), nextCursor ? encodeCursor('channel', target.channelId, undefined, nextCursor) : undefined, maxResultChars);
   }
 
   async lookupUser(input: { user: string; signal?: AbortSignal }): Promise<JsonResult> {
@@ -332,6 +335,7 @@ export class SlackReadingService {
     conversation: AuthorizedSlackConversation,
     entries: SlackPublicContextEntry[],
     retryAt: number | undefined,
+    maxResultChars?: number,
   ): Promise<JsonResult> {
     const current = this.options.authority.current;
     const readThrough = await this.readThrough();
@@ -345,7 +349,7 @@ export class SlackReadingService {
       partial: true,
       ...(retryAt ? { slackReadAvailableAt: new Date(retryAt).toISOString() } : {}),
       message: 'Slack lets this app read older messages about once a minute, so these are the messages Chickpea already recorded for this thread. It may be missing messages from before an Agent joined.',
-    }, await this.rows(messages), undefined);
+    }, await this.rows(messages), undefined, maxResultChars);
   }
 
   /** `truncated`: Slack has more replies than this first page; on the shared app the record marks the gap. */
@@ -400,22 +404,38 @@ export class SlackReadingService {
    * Bound the serialized result by shortening its longest rows, never by
    * dropping one. A result that fits is returned whole.
    */
-  private result(status: 'ok' | 'partial', head: JsonResult, rows: SlackReadRow[], nextCursor: string | undefined): JsonResult {
-    const longest = Math.max(MIN_ROW_TEXT_CHARS, ...rows.map((row) => row.text.length));
+  private result(
+    status: 'ok' | 'partial', head: JsonResult, rows: SlackReadRow[], nextCursor: string | undefined, maxResultChars?: number,
+  ): JsonResult {
+    const minimum = maxResultChars === undefined ? MIN_ROW_TEXT_CHARS : 1;
+    const longest = Math.max(minimum, ...rows.map((row) => row.text.length));
     for (let cap = longest; ; cap = Math.floor(cap * 0.75)) {
-      const messages = rows.map((row) => row.text.length > cap
-        ? { ...row, text: `${row.text.slice(0, cap)}…`, truncated: true as const }
-        : row);
+      const messages = rows.map(row => {
+        if (row.text.length <= cap) return row;
+        const last = row.text.charCodeAt(cap - 1);
+        const end = maxResultChars !== undefined && last >= 0xd800 && last <= 0xdbff ? cap - 1 : cap;
+        return { ...row, text: `${row.text.slice(0, end)}…`, truncated: true as const };
+      });
+      const shortened = maxResultChars !== undefined && cap < longest;
       const output = {
-        status,
+        status: shortened ? 'partial' : status,
         ...head,
+        ...(shortened ? { partial: true } : {}),
         messages,
         ...(nextCursor ? { nextCursor } : {}),
         notice: SLACK_READ_NOTICE,
       };
-      if (cap <= MIN_ROW_TEXT_CHARS || byteLength(output) <= MAX_SLACK_READ_RESULT_BYTES) return output;
+      if (cap <= minimum || serializeSlackReadResult(output, maxResultChars) !== undefined) return output;
     }
   }
+}
+
+/** Measure the complete wire text, including escaping, row metadata and cursor.
+ * Some transports also cap the length of the string before UTF-8 encoding. */
+export function serializeSlackReadResult(output: JsonResult, maxChars?: number): string | undefined {
+  const text = JSON.stringify(output);
+  if (maxChars !== undefined && text.length > maxChars) return;
+  if (new TextEncoder().encode(text).byteLength <= MAX_SLACK_READ_RESULT_BYTES) return text;
 }
 
 /** A tool result for a failed read: a code, a plain message, and when to retry. */
