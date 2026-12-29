@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openReadCatalog, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-bridge.ts';
+import { openReadBridge, openReadCatalog, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-bridge.ts';
 import { peer, permission, post, valid } from './helpers/antigravity-peer.ts';
 
 const shipment = {
@@ -132,8 +132,8 @@ test('a different tool can finish the turn only with its own arguments and host 
   const parcel = { parcel: { id: replacement, fields: ['code'] } };
   const bridge = await openReadCatalog({
     tools: [shipment, details],
-    prepare(tool, args, id) {
-      if (tool === shipment.name) return catalog.prepare(tool, args, id);
+    prepare(tool, args, call) {
+      if (tool === shipment.name) return catalog.prepare(tool, args, call);
       assert.equal(tool, name);
       assert.deepEqual(args, parcel);
       return async () => {
@@ -159,4 +159,49 @@ test('a different tool can finish the turn only with its own arguments and host 
   assert(bridge.complete('details'));
   assert(bridge.accepts('Q73'));
   assert.deepEqual(calls, [order, name]);
+});
+
+test('the fixed assignment still ends after its first result when the peer wants another read', async () => {
+  let reads = 0;
+  const bridge = await openReadBridge({
+    ...access(), name: shipment.name, description: shipment.description, field: 'order', value: order,
+    async execute() {
+      reads++;
+      return { output: JSON.stringify({ replacement }), expectedReply: replacement };
+    },
+  });
+  const local = peer('', bridge);
+  await assert.rejects(local.run(), { message: 'Antigravity turn unavailable.' });
+  assert.equal(reads, 1);
+  assert.deepEqual(local.events.slice(-3), ['session/prompt', 'selected', 'close']);
+});
+
+test('the host can save the last grant for a final read even when the peer refreshes its list', async t => {
+  const calls: string[] = [];
+  const bridge = await openReadCatalog({
+    tools: [shipment],
+    prepare(_, args, { callId, remainingAfter }) {
+      assert.equal(remainingAfter, 11 - calls.length);
+      if (!remainingAfter && args.order !== replacement) return;
+      return async () => {
+        calls.push(callId);
+        return remainingAfter ? { output: 'Next order', more: true } : { output: 'Shipped', expectedReply: 'Shipped' };
+      };
+    },
+  }, access());
+  t.after(() => bridge.close());
+  for (let n = 1; n < 12; n++) {
+    const id = String(n);
+    for (const method of ['tools/list', 'ping']) assert.equal((await post(bridge, {}, method)).status, 200);
+    assert.equal(bridge.permission(permission(id), id), 'single');
+    assert.equal((await post(bridge, valid)).status, 200);
+    assert(bridge.complete(id));
+  }
+  assert.equal(bridge.permission(permission('another'), 'another'), undefined);
+  assert.equal(calls.length, 11);
+  assert.equal(bridge.permission(permission('last', shipment.name, replacement), 'last'), 'single');
+  assert.equal((await post(bridge, { ...valid, arguments: { order: replacement } })).status, 200);
+  assert(bridge.complete('last'));
+  assert(bridge.accepts('Shipped'));
+  assert.equal(calls.length, 12);
 });

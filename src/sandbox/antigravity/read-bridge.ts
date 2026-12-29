@@ -32,7 +32,8 @@ type ExecuteRead = (signal: AbortSignal) => Promise<ReadResult>;
  * result screening and the decision to allow another read. */
 export interface ApprovedReadCatalog {
   tools: readonly { name: string; description: string; inputSchema: Data }[];
-  prepare(name: string, args: Data, callId: string): ExecuteRead | undefined;
+  /** Decline a read that would need more calls than remainingAfter allows. */
+  prepare(name: string, args: Data, call: { callId: string; remainingAfter: number }): ExecuteRead | undefined;
 }
 
 export type ReadBridge = Awaited<ReturnType<typeof openReadCatalog>>;
@@ -76,7 +77,7 @@ export async function openReadBridge(read: ApprovedRead) {
         return { output, expectedReply };
       };
     },
-  }, read, /^$/); // A fixed assignment already has its CLI name.
+  }, read, 1);
 }
 
 const MAX_READS = 12;
@@ -84,10 +85,10 @@ const MAX_READS = 12;
 type Access = Pick<ApprovedRead, 'signal' | 'authorize'>;
 
 export function openReadCatalog(catalog: ApprovedReadCatalog, access: Access) {
-  return openCatalog(catalog, access, /^(mcp__|cp_)/);
+  return openCatalog(catalog, access, MAX_READS);
 }
 
-async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserved: RegExp) {
+async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxReads: number) {
   const { signal: lifetime, authorize } = access;
   const { tools } = catalog;
   if (!tools.length || tools.length > 128 || new Set(tools.map(tool => tool.name)).size !== tools.length ||
@@ -95,7 +96,13 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
         tool.inputSchema.type !== 'object' || Object.hasOwn(record(tool.inputSchema.properties) ?? {}, 'toolSummary'))) {
     throw new Error('Unavailable read.');
   }
+  // A fixed assignment already has its CLI name. Allow each additional
+  // read a call, a list refresh, a ping and a transport probe.
+  const maxRequests = 32 + 4 * (maxReads - 1);
+  const reserved = maxReads === 1 ? /^$/ : /^(mcp__|cp_)/;
   const bindings = bindNativeTools(tools, reserved, tool => structuredClone(tool.inputSchema));
+  if (!bindings) throw new Error('Unavailable read.');
+  const aliases = bindings.tools;
   const listing = bindings.reads.map(tool => ({
     ...tool, annotations: { readOnlyHint: true, destructiveHint: false },
   }));
@@ -115,7 +122,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
   let requests = 0;
 
   function ready() {
-    return !signal.aborted && stage === 'ready' && calls.size < MAX_READS;
+    return !signal.aborted && stage === 'ready' && calls.size < maxReads;
   }
 
   function argumentsOf(args: unknown) {
@@ -133,7 +140,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
     const raw = record(call?.rawInput);
     const alias = raw?.ToolName;
     if (typeof alias !== 'string') return;
-    const name = bindings.tools.get(alias);
+    const name = aliases.get(alias);
     const args = argumentsOf(raw?.Arguments);
     const options = Array.isArray(params.options) ? params.options.map(record) : [];
     const choices = options.filter(item => item?.kind === 'allow_once');
@@ -145,7 +152,9 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
         Object.keys(raw).some(key => !['ServerName', 'ToolName', 'Arguments'].includes(key)) ||
         choices.length !== 1 || typeof id !== 'string' || !id || id.length > 128 ||
         options.filter(item => item?.optionId === id).length !== 1) return;
-    const execute = catalog.prepare(name, structuredClone(args), toolId);
+    const execute = catalog.prepare(name, structuredClone(args), {
+      callId: toolId, remainingAfter: maxReads - calls.size - 1,
+    });
     if (!execute || !ready()) return;
     calls.add(toolId);
     pending = { id: toolId, alias, args, execute };
@@ -174,7 +183,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
       const supplied = Buffer.from(req.headers.authorization ?? '');
       if (req.url !== path || req.headers.origin !== undefined ||
           supplied.length !== credential.length || !timingSafeEqual(supplied, credential) ||
-          ++requests > 32 || signal.aborted) return refuse();
+          ++requests > maxRequests || signal.aborted) return refuse();
       if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
       // A call whose body started before authorization cannot inherit it.
       const permitted = stage === 'permitted' ? pending : undefined;
@@ -211,7 +220,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, reserve
       const result = await permitted.execute(signal);
       const { output, expectedReply } = result;
       if (result.more === true) {
-        if (expectedReply !== undefined || calls.size >= MAX_READS) return refuse();
+        if (expectedReply !== undefined || calls.size >= maxReads) return refuse();
       } else if (!validText(expectedReply)) return refuse();
       if (!validText(output) || !await allowed() || res.destroyed) return refuse();
       expected = expectedReply;

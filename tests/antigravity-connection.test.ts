@@ -142,7 +142,7 @@ for (const [fault, reason] of [
   test('the ACP peer receives no data when ' + reason, t => orders(t, fault));
 }
 
-test('a replacement lookup uses one ACP session and records both original Orders operations', async t => {
+test('a replacement lookup uses one ACP session and gives the host the original Orders name for fee classification', async t => {
   useDeploymentKeyring(t);
   await withTestRunLane(async lane => {
     await usePracticeKey('first');

@@ -1,5 +1,3 @@
-import { EngineStepError } from '../observability/engine-failure.ts';
-
 /** Early submission and the mounted catalog must agree on the name the CLI
  * sees. Use the position in the final catalog so equal truncated names stay
  * distinct. Both engines reserve cp_ for these generated aliases. */
@@ -22,11 +20,12 @@ export function bindNativeTools<T extends { name: string; description: string }>
     name, alias: nativeToolName(name, index, reserved),
   })) : selection;
   const tools = new Map<string, string>();
-  const reads = bindings.map(({ name, alias }) => {
+  const reads = [];
+  for (const { name, alias } of bindings) {
     const tool = mounted.find(item => item.name === name);
-    if (!tool || !alias || tools.has(alias)) throw new EngineStepError('engine_tool_binding_invalid');
+    if (!tool || !alias || tools.has(alias)) return;
     tools.set(alias, name);
-    return { name: alias, description: tool.description, inputSchema: schema(tool) };
-  });
+    reads.push({ name: alias, description: tool.description, inputSchema: schema(tool) });
+  }
   return { tools, reads };
 }

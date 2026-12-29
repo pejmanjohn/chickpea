@@ -195,7 +195,10 @@ function bindTools(messages: Message[], submission: SlackSubmission, fileCheck?:
   // Preserve the narrower scheduled replacement contract.
   const mounted = getCurrentTools(messages).filter(tool => !repairing || (FILE_REPAIR_TOOLS.has(tool.name) &&
     (submission.exportOnlyRepair !== 'schedule' || tool.name !== SLACK_PRESENT_TABLE_TOOL_NAME)));
-  return bindNativeTools(mounted, reserved, tool => v.parse(v.record(v.string(), v.unknown()), tool.parameters), selection);
+  const bindings = bindNativeTools(mounted, reserved,
+    tool => v.parse(v.record(v.string(), v.unknown()), tool.parameters), selection);
+  if (!bindings) throw new EngineStepError('engine_tool_binding_invalid');
+  return bindings;
 }
 
 async function bounded<T>(operation: Promise<T>, expiresAt: number, signal?: AbortSignal) {
