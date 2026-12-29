@@ -201,3 +201,18 @@ test('the pilot render is credential-safe and cannot be delivered by the ordinar
   assert.equal(payload.thread_ts, f.job.turn.threadTs);
   assert.throws(() => wholeTurnReply(f.job.turn, '&'.repeat(801)), { kind: 'unsupported' });
 });
+
+test('a rejected or noncanonical checkpoint cannot release an otherwise approved render', async t => {
+  const f = await ready(t);
+  const saved = f.saved(f.target.key);
+  const { receipt, answer } = saved.checkpoint;
+  for (const checkpoint of [
+    { kind: 'rejected', receipt },
+    { kind: 'settled', receipt, answer: { ...answer, text: ' ' + answer.text } },
+  ]) {
+    assert.equal(await f.publish({ ...f.lease, checkpoint: () => ({ ...saved, checkpoint }) }), false);
+  }
+  assert.equal(f.work.getRun(f.runId)?.deliveryStatus, 'not_ready');
+  assert.deepEqual(f.sent, []);
+  assert(await f.publish());
+});

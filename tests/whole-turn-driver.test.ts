@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import {
-  createWholeTurnDriver, wholeTurnHost, wholeTurnTarget,
+  createWholeTurnDriver, WholeTurnFailure, wholeTurnHost, wholeTurnTarget,
   type WholeTurnAnswer, type WholeTurnInput, type WholeTurnJournal,
   type WholeTurnReceipt, type WholeTurnRunner, type WholeTurnTarget,
 } from '../src/slack/whole-turn-driver.ts';
@@ -200,6 +200,8 @@ test('reject blank, oversized, model-switched and unrelated terminal data', asyn
     const f = fixture(t);
     Object.assign(f.terminal, patch);
     await assert.rejects(f.driver().execute(request()), /Invalid whole-turn record/);
+    await assert.rejects(f.driver().execute(request()), { kind: 'settlement_refused' });
+    assert.deepEqual(f.events, ['start', 'observe']);
   }
 });
 
@@ -394,4 +396,110 @@ test('an injected host cannot skip the admission guard on a new reservation', as
   host.claim = async () => ({ kind: 'reserved' });
   await assert.rejects(createWholeTurnDriver(host, f.runner).execute(request()), { kind: 'refused' });
   assert.deepEqual(f.events, []);
+});
+
+test('only canonical bounded text reaches settlement, callbacks and replay', async t => {
+  const f = fixture(t);
+  const marker = 'xoxb-' + 'a'.repeat(24);
+  f.terminal.text = '  first\r\n' + marker + ' & second  ';
+  const expected = 'first\n[credential redacted] & second';
+  const host = f.host();
+  const settle = host.settle;
+  host.settle = async (target, value, answer) => {
+    assert.equal(answer.text, expected);
+    await settle(target, value, answer);
+  };
+  const observed: string[] = [];
+  const input = request();
+  const first = await createWholeTurnDriver(host, f.runner).execute({
+    ...input, onSettlementObserved: result => observed.push(result.text),
+  });
+  assert.equal(first.text, expected);
+  assert.deepEqual(observed, [expected]);
+  assert(!String(f.read.get(wholeTurnTarget(input).key)?.body).includes(marker));
+  assert.deepEqual(await f.driver().execute(input), first);
+  assert.deepEqual(f.events, ['start', 'observe']);
+});
+
+test('the 4000 character budget applies after escaping and before recording success', async t => {
+  const f = fixture(t);
+  f.terminal.text = '&'.repeat(800);
+  assert.equal((await f.driver().execute(request())).text, f.terminal.text);
+  const g = fixture(t);
+  const input = request();
+  g.terminal.text = '&'.repeat(800) + 'x';
+  await assert.rejects(g.driver().execute({ ...input, onSettlementObserved: () => assert.fail() }), { kind: 'unsupported' });
+  const target = wholeTurnTarget(input);
+  const saved = JSON.parse(String(g.read.get(target.key)?.body));
+  assert.deepEqual(saved.checkpoint, { kind: 'rejected', receipt: receipt(target) });
+  g.terminal.text = 'A changed answer';
+  await assert.rejects(g.driver().execute(input), { kind: 'settlement_refused' });
+  await assert.rejects(g.host().settle(target, receipt(target), g.terminal), { kind: 'settlement_refused' });
+  assert.deepEqual(g.events, ['start', 'observe']);
+});
+
+test('a terminal refusal is receipt-bound, fenced, idempotent and subordinate to Stop', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  const target = wholeTurnTarget(request());
+  const value = receipt(target);
+  await host.claim(target, async () => {});
+  await assert.rejects(host.reject(target, value), { kind: 'settlement_refused' });
+  await host.recordReceipt(target, value);
+  await assert.rejects(host.reject(target, { ...value, receiptId: 'other' }), { kind: 'settlement_refused' });
+  await assert.rejects(host.reject({ ...target, fence: 2 }, value), /stale execution/);
+  await host.reject(target, value);
+  await host.reject(target, value);
+  await assert.rejects(host.claim(target, async () => assert.fail()), { kind: 'settlement_refused' });
+  await host.revoke(target);
+  await assert.rejects(host.reject(target, value), { kind: 'stopped' });
+  await assert.rejects(f.driver().execute(request()), { kind: 'stopped' });
+});
+
+test('a late observer with malformed terminal data cannot erase a winning settlement', async t => {
+  const f = fixture(t);
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const slow = createWholeTurnDriver(f.host(), {
+    ...f.runner, async observe() {
+      waiting.resolve();
+      await release.promise;
+      return { ...f.terminal, text: ' ' };
+    },
+  }).execute(request());
+  await waiting.promise;
+  const accepted = await f.driver().execute(request());
+  release.resolve();
+  await assert.rejects(slow, { kind: 'settlement_refused' });
+  assert.deepEqual(await f.driver().execute(request()), accepted);
+  assert.deepEqual(f.events, ['start', 'observe']);
+});
+
+test('failure to record rejection keeps the original receipt and never authorizes another launch', async t => {
+  const f = fixture(t);
+  f.terminal.text = 'x'.repeat(4_001);
+  const host = f.host();
+  host.reject = async () => { throw new Error('journal unavailable'); };
+  await assert.rejects(createWholeTurnDriver(host, f.runner).execute(request()), { kind: 'unavailable' });
+  host.reject = async () => {
+    throw Object.assign(new WholeTurnFailure('settlement_refused'), { message: 'private storage error' });
+  };
+  await assert.rejects(createWholeTurnDriver(host, f.runner).execute(request()),
+    { kind: 'settlement_refused', message: 'Whole-turn settlement refused.' });
+  await assert.rejects(f.driver().execute(request()), { kind: 'unsupported' });
+  await assert.rejects(f.driver().execute(request()), { kind: 'settlement_refused' });
+  assert.deepEqual(f.events, ['start', 'observe', 'observe', 'observe']);
+});
+
+test('replay refuses an unapproved body without reattaching and Stop still works', async t => {
+  const f = fixture(t);
+  const target = wholeTurnTarget(request());
+  await f.driver().execute(request());
+  const saved = JSON.parse(String(f.read.get(target.key)?.body));
+  saved.checkpoint.answer.text = '  not canonical  ';
+  f.save.run(target.key, JSON.stringify(saved));
+  await assert.rejects(f.driver().execute(request()), { kind: 'settlement_refused' });
+  await f.driver().stop(target);
+  assert.equal(JSON.parse(String(f.read.get(target.key)?.body)).checkpoint.kind, 'stopped');
+  assert.deepEqual(f.events, ['start', 'observe', 'stop']);
 });

@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
+import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
 import type { AgentDispatchResult, TurnDriver, TurnDriverInput } from './turn-driver.ts';
 
 // This pilot has no product selector. The host must admit a private, linked
@@ -70,6 +71,9 @@ export interface WholeTurnHost {
   claim(target: WholeTurnTarget, beforeReserve: () => Promise<void>): Promise<Claim>;
   /** All mutations recheck the fence, Stop and binding at commit. */
   recordReceipt(target: WholeTurnTarget, value: WholeTurnReceipt): Promise<void>;
+  /** A terminal answer that cannot be published consumes this receipt.
+   * Keep only the refusal. Never replace an already settled answer. */
+  reject(target: WholeTurnTarget, value: WholeTurnReceipt): Promise<void>;
   settle(target: WholeTurnTarget, value: WholeTurnReceipt, result: WholeTurnAnswer): Promise<void>;
   /** Revoke starts, tools and publication durably, even before claim.
    * After delivery takeover the state owner uses the current Work fence
@@ -117,6 +121,24 @@ function checked<S extends v.GenericSchema>(schema: S, value: unknown): v.InferO
   const result = v.safeParse(schema, value);
   if (!result.success) throw new WholeTurnFailure('invalid');
   return result.output;
+}
+
+/** This pilot supports one plain-text message. Bound the escaped text,
+ * but checkpoint the canonical, unescaped answer for exact replay. */
+export function wholeTurnReplyText(value: string) {
+  const approvedOutput = canonicalSlackReplyText(value, 'plain_text');
+  const text = escapeSlackControlCharacters(approvedOutput);
+  if (!value.trim() || text.length > 4_000 || canonicalSlackReplyText(approvedOutput, 'plain_text') !== approvedOutput) {
+    throw new WholeTurnFailure('unsupported');
+  }
+  return { approvedOutput, text };
+}
+
+function terminalAnswer(value: unknown, source: 'runner' | 'checkpoint'): WholeTurnAnswer {
+  const parsed = checked(answer, value);
+  const { approvedOutput } = wholeTurnReplyText(parsed.text);
+  if (source === 'checkpoint' && approvedOutput !== parsed.text) throw new WholeTurnFailure('settlement_refused');
+  return { ...parsed, text: approvedOutput };
 }
 
 function digest(parts: unknown[]) {
@@ -198,7 +220,7 @@ export function createWholeTurnDriver(
       });
       if (claim.kind === 'settled') {
         matchingReceipt(target, claim.receipt);
-        const saved = checked(answer, claim.answer);
+        const saved = terminalAnswer(claim.answer, 'checkpoint');
         await authorize();
         observationSignal?.throwIfAborted();
         return result(plan, saved);
@@ -230,7 +252,25 @@ export function createWholeTurnDriver(
       await authorize();
       observationSignal?.throwIfAborted();
       onObservationStarted?.();
-      const terminal = checked(answer, await invoke(() => runner.observe(target, accepted, observationSignal), observationSignal));
+      // A failed observation can reattach. Only an actual terminal value
+      // can lead to a permanent rejection, with no answer in the journal.
+      const observed = await invoke(() => runner.observe(target, accepted, observationSignal), observationSignal);
+      let terminal: WholeTurnAnswer;
+      try {
+        terminal = terminalAnswer(observed, 'runner');
+      } catch (error) {
+        await authorize();
+        try { await host.reject(target, accepted); }
+        catch (failure) {
+          if (failure instanceof WholeTurnFailure &&
+              (failure.kind === 'stopped' || failure.kind === 'settlement_refused')) {
+            throw new WholeTurnFailure(failure.kind);
+          }
+          throw new WholeTurnFailure('unavailable');
+        }
+        const unsupported = error instanceof WholeTurnFailure && error.kind === 'unsupported';
+        throw new WholeTurnFailure(unsupported ? 'unsupported' : 'invalid');
+      }
       observationSignal?.throwIfAborted();
       await authorize();
       await host.settle(target, accepted, terminal);
@@ -254,6 +294,7 @@ const checkpoint = v.variant('kind', [
   v.strictObject({ kind: v.literal('uncertain') }),
   v.strictObject({ kind: v.literal('running'), receipt }),
   v.strictObject({ kind: v.literal('settled'), receipt, answer }),
+  v.strictObject({ kind: v.literal('rejected'), receipt }),
   v.strictObject({ kind: v.literal('stopped'), receipt: v.exactOptional(receipt) }),
 ]);
 const record = v.strictObject({ version: v.literal(1), address, checkpoint });
@@ -281,11 +322,19 @@ export interface WholeTurnJournal {
   edit<T>(target: WholeTurnTarget, change: (previous: unknown) => { entry?: Entry; result: T }): Promise<T>;
 }
 
+type Checkpoint = Entry['checkpoint'];
+type ActiveCheckpoint = Exclude<Checkpoint, { kind: 'stopped' | 'rejected' }>;
+
+function requireActive(state: Checkpoint | undefined): asserts state is ActiveCheckpoint | undefined {
+  if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+  if (state?.kind === 'rejected') throw new WholeTurnFailure('settlement_refused');
+}
+
 export function wholeTurnHost(
   journal: WholeTurnJournal, current: WholeTurnHost['current'],
 ): WholeTurnHost {
-  function edit<T>(target: WholeTurnTarget, apply: (state: Entry['checkpoint'] | undefined) => {
-    checkpoint?: Entry['checkpoint']; result: T;
+  function edit<T>(target: WholeTurnTarget, apply: (state: Checkpoint | undefined) => {
+    checkpoint?: Checkpoint; result: T;
   }) {
     return journal.edit(target, previous => {
       const { checkpoint, result } = apply(wholeTurnCheckpoint(target, previous));
@@ -300,7 +349,7 @@ export function wholeTurnHost(
       // Stop can arrive while the authority lookup is in flight, including
       // between settlement and replay. Read the tombstone after that lookup.
       return edit(target, state => {
-        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+        requireActive(state);
         return { result: live };
       });
     },
@@ -309,13 +358,13 @@ export function wholeTurnHost(
       // leaves no ambiguous send. Re-read atomically after that guard, since
       // another observer or Stop can have won while it was running.
       const existing = await edit(target, state => {
-        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+        requireActive(state);
         return { result: state };
       });
       if (existing) return existing;
       await beforeReserve();
       return edit<Claim>(target, state => {
-        if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+        requireActive(state);
         if (state) return { result: state };
         return { checkpoint: { kind: 'uncertain' }, result: { kind: 'reserved' } };
       });
@@ -329,10 +378,18 @@ export function wholeTurnHost(
       if (state?.kind !== 'uncertain') throw new WholeTurnFailure('receipt_refused');
       return { checkpoint: { kind: 'running', receipt }, result: undefined };
     }),
+    reject: (target, value) => edit(target, state => {
+      if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
+      const receipt = matchingReceipt(target, value);
+      if ((state?.kind !== 'running' && state?.kind !== 'rejected') ||
+          state.receipt.receiptId !== receipt.receiptId) throw new WholeTurnFailure('settlement_refused');
+      if (state.kind === 'rejected') return { result: undefined };
+      return { checkpoint: { kind: 'rejected', receipt }, result: undefined };
+    }),
     settle: (target, value, terminal) => edit(target, state => {
       if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
       const receipt = matchingReceipt(target, value);
-      const saved = checked(answer, terminal);
+      const saved = terminalAnswer(terminal, 'checkpoint');
       if (state?.kind === 'settled' && state.receipt.receiptId === receipt.receiptId &&
           JSON.stringify(state.answer) === JSON.stringify(saved)) return { result: undefined };
       if (state?.kind !== 'running' || state.receipt.receiptId !== receipt.receiptId) {
