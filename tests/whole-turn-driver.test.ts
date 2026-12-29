@@ -141,7 +141,7 @@ test('a stopped key refuses a late receipt, result and any later start', async t
     if (phase === 'before') await stop();
     if (phase === 'sending') f.runner.start = async target => { f.events.push('start'); await stop(); return receipt(target); };
     if (phase === 'reading') f.runner.observe = async () => { await stop(); return f.terminal; };
-    await assert.rejects(f.driver().execute(input), /stopped|refused/);
+    await assert.rejects(f.driver().execute(input), { kind: 'stopped' });
     await assert.rejects(f.driver().execute(input), /stopped/);
     assert.equal(f.events.at(-1), 'stop');
     assert.equal(f.events.filter(e => e === 'start').length, phase === 'before' ? 0 : 1);
@@ -370,4 +370,28 @@ test('concurrent receipt and settlement writes converge only on identical data',
   const row = JSON.parse(String(f.read.get(target.key)?.body));
   assert.deepEqual(row.checkpoint, { kind: 'stopped', receipt: accepted });
   await assert.rejects(f.driver().execute(request()), { kind: 'stopped' });
+});
+
+test('a competing reservation or Stop wins while the first observer checks admission', async t => {
+  const f = fixture(t);
+  const input = request();
+  const result = await f.driver().execute({ ...input, dispatchAllowed: async () => {
+    await f.driver().execute(input);
+    return true;
+  } });
+  assert.equal(result.text, 'answer');
+  assert.deepEqual(f.events, ['start', 'observe']);
+
+  const g = fixture(t);
+  const target = wholeTurnTarget(input);
+  await assert.rejects(g.host().claim(target, () => g.driver().stop(target)), { kind: 'stopped' });
+  assert.deepEqual(g.events, ['stop']);
+});
+
+test('an injected host cannot skip the admission guard on a new reservation', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  host.claim = async () => ({ kind: 'reserved' });
+  await assert.rejects(createWholeTurnDriver(host, f.runner).execute(request()), { kind: 'refused' });
+  assert.deepEqual(f.events, []);
 });

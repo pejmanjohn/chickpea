@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import type { AgentDispatchResult, TurnDriver, TurnDriverInput } from './turn-driver.ts';
 
@@ -63,6 +64,8 @@ export interface WholeTurnHost {
   } | undefined>;
   /** Atomic and durable. Return reserved only to the one caller creating
    * this key. Never accept a different digest, a stale fence or a stopped key.
+   * Await beforeReserve once for a new key only. Leave the row absent if
+   * it rejects. Re-read under the transaction before creating a reservation.
    * A reserved key without a receipt is uncertain on every subsequent read. */
   claim(target: WholeTurnTarget, beforeReserve: () => Promise<void>): Promise<Claim>;
   /** All mutations recheck the fence, Stop and binding at commit. */
@@ -99,7 +102,7 @@ const failures = {
   settlement_refused: 'Whole-turn settlement refused.',
 };
 
-export class WholeTurnFailure extends Error {
+export class WholeTurnFailure extends CoreError {
   readonly kind: keyof typeof failures;
   constructor(kind: keyof typeof failures) {
     super(failures[kind]);
@@ -183,10 +186,12 @@ export function createWholeTurnDriver(
       }
       observationSignal?.throwIfAborted();
       await authorize();
+      let prepared = false;
       const claim = await host.claim(target, async () => {
         if (dispatchAllowed && await dispatchAllowed() !== true) throw new WholeTurnFailure('refused');
         await authorize();
         observationSignal?.throwIfAborted();
+        prepared = true;
       });
       if (claim.kind === 'settled') {
         matchingReceipt(target, claim.receipt);
@@ -199,6 +204,7 @@ export function createWholeTurnDriver(
       let accepted: WholeTurnReceipt;
       switch (claim.kind) {
         case 'reserved':
+          if (!prepared) throw new WholeTurnFailure('refused');
           // After reservation a yield only detaches observation. The runner
           // still checks the live grant atomically with consuming its key.
           onDispatchSent?.();
@@ -306,6 +312,7 @@ export function wholeTurnHost(
       });
     },
     recordReceipt: (target, value) => edit(target, state => {
+      if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
       const receipt = matchingReceipt(target, value);
       if (state?.kind === 'running' && state.receipt.receiptId === receipt.receiptId) {
         return { checkpoint: state, result: undefined };
@@ -314,6 +321,7 @@ export function wholeTurnHost(
       return { checkpoint: { kind: 'running', receipt }, result: undefined };
     }),
     settle: (target, value, terminal) => edit(target, state => {
+      if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
       const receipt = matchingReceipt(target, value);
       const saved = checked(answer, terminal);
       if (state?.kind === 'settled' && state.receipt.receiptId === receipt.receiptId &&
