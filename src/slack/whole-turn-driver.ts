@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { workspaceTurnRoute, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
 import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
@@ -37,8 +38,9 @@ type Execution = v.InferOutput<typeof execution>;
 export type WholeTurnReceipt = v.InferOutput<typeof receipt>;
 export type WholeTurnAnswer = v.InferOutput<typeof answer>;
 
-export interface WholeTurnInput extends TurnDriverInput {
-  route: WholeTurnRoute;
+type Plan = WholeTurnRoute | WorkspaceTurnRoute;
+export interface WholeTurnInput<R extends Plan = WholeTurnRoute> extends TurnDriverInput {
+  route: R;
   execution: Execution;
 }
 
@@ -57,9 +59,10 @@ export interface WholeTurnHost {
   current(target: WholeTurnTarget): Promise<{
     /** The target computed at admission from the protected input. */
     target: WholeTurnTarget;
-    route: WholeTurnRoute;
+    route: Plan;
     actorId: string;
-    ownerId: string;
+    /** Required only for the original private DM pilot. */
+    ownerId?: string;
     conversationKey: string;
     turnId: string;
   } | undefined>;
@@ -145,13 +148,19 @@ function digest(parts: unknown[]) {
   return sha256HexNode(JSON.stringify(parts));
 }
 
-function bind(input: WholeTurnInput) {
-  const plan = checked(route, input.route);
+function requestedModel(plan: Plan) {
+  return plan.version === 1 ? plan.model : 'google/' + plan.model;
+}
+
+function bind(input: WholeTurnInput<Plan>, schema: typeof route | typeof workspaceTurnRoute) {
+  const plan = checked(schema, input.route);
   const { runId, executionId, fence } = checked(execution, input.execution);
   const conversationKey = checked(id, input.conversationKey);
   const turnId = checked(id, input.turnId);
   const message = checked(v.pipe(v.string(), v.maxLength(64_000), v.check(s => !!s.trim())), input.message);
-  if (input.requestedModel !== plan.model) throw new WholeTurnFailure('model');
+  if (input.requestedModel !== requestedModel(plan)) throw new WholeTurnFailure('model');
+  // One reservation per execution across both adapters. The versioned
+  // route in the digest makes a change of adapter a conflict.
   const key = digest(['whole-turn', 1, plan.installationId, runId, executionId]);
   const target = Object.freeze(checked(targetSchema, {
     key, digest: digest([key, plan, turnId, conversationKey, message]), fence,
@@ -161,7 +170,11 @@ function bind(input: WholeTurnInput) {
 }
 
 export function wholeTurnTarget(input: WholeTurnInput): WholeTurnTarget {
-  return bind(input).target;
+  return bind(input, route).target;
+}
+
+export function workspaceTurnTarget(input: WholeTurnInput<WorkspaceTurnRoute>): WholeTurnTarget {
+  return bind(input, workspaceTurnRoute).target;
 }
 
 function matchingReceipt(target: WholeTurnTarget, value: unknown) {
@@ -183,14 +196,15 @@ async function invoke<T>(operation: () => Promise<T>, signal?: AbortSignal): Pro
   }
 }
 
-function result(plan: WholeTurnRoute, { text, returnedModel, usage }: WholeTurnAnswer): AgentDispatchResult {
+function result(plan: Plan, { text, returnedModel, usage }: WholeTurnAnswer): AgentDispatchResult {
   const reported = usage && Object.values(usage).some(value => value != null && value > 0);
   // Usage completeness describes input, output and total. Cache counts
   // can be recorded independently, even when all three are missing.
   const counts = reported ? [usage.inputTokens, usage.outputTokens, usage.totalTokens] : [];
   const known = counts.filter(value => value !== null).length;
   return {
-    text, requestedModel: plan.model, returnedModel: returnedModel && { provider: 'google', id: returnedModel },
+    text, requestedModel: requestedModel(plan),
+    returnedModel: returnedModel && { provider: 'google', id: returnedModel },
     reportedUsage: reported ? usage : null,
     usageCompleteness: known === 0 ? 'not_reported' : known === 3 ? 'complete' : 'partial',
   };
@@ -199,16 +213,28 @@ function result(plan: WholeTurnRoute, { text, returnedModel, usage }: WholeTurnA
 export function createWholeTurnDriver(
   host: WholeTurnHost, runner: WholeTurnRunner,
 ): TurnDriver<WholeTurnInput, WholeTurnTarget> {
+  return driver(host, runner, route);
+}
+
+export function createWorkspaceTurnDriver(
+  host: WholeTurnHost, runner: WholeTurnRunner,
+): TurnDriver<WholeTurnInput<WorkspaceTurnRoute>, WholeTurnTarget> {
+  return driver(host, runner, workspaceTurnRoute);
+}
+
+function driver(
+  host: WholeTurnHost, runner: WholeTurnRunner, schema: typeof route | typeof workspaceTurnRoute,
+): TurnDriver<WholeTurnInput<Plan>, WholeTurnTarget> {
   return {
     async execute(input) {
-      const { target, plan, conversationKey, turnId, message } = bind(input);
+      const { target, plan, conversationKey, turnId, message } = bind(input, schema);
       const { observationSignal, dispatchAllowed, onDispatchSent, onObservationStarted, onSettlementObserved } = input;
       async function authorize() {
         const live = await host.current(target);
-        if (!live || live.actorId !== plan.memberId || live.ownerId !== plan.memberId ||
+        if (!live || live.actorId !== plan.memberId || (plan.version === 1 && live.ownerId !== plan.memberId) ||
             JSON.stringify(checked(targetSchema, live.target)) !== JSON.stringify(target) ||
             live.conversationKey !== conversationKey || live.turnId !== turnId ||
-            JSON.stringify(checked(route, live.route)) !== JSON.stringify(plan)) {
+            JSON.stringify(checked(schema, live.route)) !== JSON.stringify(plan)) {
           throw new WholeTurnFailure('authority');
         }
       }
