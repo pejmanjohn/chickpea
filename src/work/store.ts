@@ -563,6 +563,7 @@ export class WorkStoreLogic {
     const placeholders = uniqueIds.map(() => '?').join(', ');
     return this.db.all(
       `SELECT r.id AS run_id,
+              r.executor_selection_ref IS NULL AND
               w.maximum_sensitivity = 'public' AND b.source_visibility = 'public' AS is_public
        FROM runs r
        INNER JOIN works w ON w.id = r.work_id
@@ -588,7 +589,8 @@ export class WorkStoreLogic {
         `SELECT r.id
          FROM runs r
          INNER JOIN bindings b ON b.id = r.binding_id
-         WHERE r.execution_authority = 'ledger'
+         WHERE r.executor_selection_ref IS NULL
+           AND r.execution_authority = 'ledger'
            AND r.coordinator_kind = 'interactive'
            AND r.authority_epoch = ?
            AND r.status IN ('admitted', 'queued', 'input_ready', 'response_ready')
@@ -600,8 +602,8 @@ export class WorkStoreLogic {
              INNER JOIN bindings prior_binding ON prior_binding.id = prior.binding_id
              WHERE prior.id <> r.id
                AND prior_binding.ordering_key = b.ordering_key
-               AND prior.execution_authority = 'ledger'
-               AND prior.authority_epoch = r.authority_epoch
+               AND (prior.executor_selection_ref IS NOT NULL OR
+                    (prior.execution_authority = 'ledger' AND prior.authority_epoch = r.authority_epoch))
                AND prior.status <> 'settled'
                AND (
                  prior.lease_owner IS NOT NULL OR
@@ -764,7 +766,8 @@ export class WorkStoreLogic {
     const expired = this.db.all(
       `SELECT id, status, prepared_input_ref
        FROM runs
-       WHERE execution_authority = 'ledger'
+       WHERE executor_selection_ref IS NULL
+         AND execution_authority = 'ledger'
          AND coordinator_kind = 'interactive'
          AND authority_epoch = ?
          AND lease_owner IS NOT NULL
@@ -826,7 +829,7 @@ export class WorkStoreLogic {
   listRuns(input: ListWorkRunsInput): WorkRunPage {
     validateListRunsInput(input);
     const limit = input.limit ?? 50;
-    const clauses: string[] = [];
+    const clauses = ['executor_selection_ref IS NULL'];
     const params: Array<string | number> = [];
     if (input.cursor) {
       clauses.push('(created_at < ? OR (created_at = ? AND id < ?))');
@@ -848,9 +851,8 @@ export class WorkStoreLogic {
       clauses.push('binding_id = ?');
       params.push(input.bindingId);
     }
-    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const rows = this.db.all(
-      `SELECT * FROM runs ${where}
+      `SELECT * FROM runs WHERE ${clauses.join(' AND ')}
        ORDER BY created_at DESC, id DESC LIMIT ?`,
       ...params,
       limit + 1,
@@ -881,25 +883,27 @@ export class WorkStoreLogic {
 
   latestRunExecution(runId: RunId): RunExecutionRecord | undefined {
     assertOpaqueId(runId, 'Run ID');
-    const row = this.db.get(
-      `SELECT * FROM run_executions WHERE run_id = ?
-       ORDER BY attempt_number DESC, id DESC LIMIT 1`,
-      runId,
-    );
-    return row ? rowToExecution(row) : undefined;
+    return this.executionRows(runId, 1, 'DESC')[0];
   }
 
   listRunExecutions(runId: RunId, limit = 50): RunExecutionRecord[] {
     assertOpaqueId(runId, 'Run ID');
     boundedInteger(limit, 1, 100, 'Run execution limit');
-    return this.db
-      .all(
-        `SELECT * FROM run_executions WHERE run_id = ?
-         ORDER BY attempt_number, id LIMIT ?`,
-        runId,
-        limit,
-      )
-      .map(rowToExecution);
+    return this.executionRows(runId, limit, 'ASC');
+  }
+
+  private executionRows(runId: RunId, limit: number, order: 'ASC' | 'DESC'): RunExecutionRecord[] {
+    // Keep the owning row even before an execution exists. Absence of an
+    // attempt on a reserved run cannot mean permission to start one.
+    const rows = this.db.all(
+      `SELECT e.*, r.executor_selection_ref FROM runs r
+       LEFT JOIN run_executions e ON e.run_id = r.id
+       WHERE r.id = ? ORDER BY e.attempt_number ${order}, e.id ${order} LIMIT ?`,
+      runId, limit,
+    );
+    if (!rows.length) return [];
+    requireOrdinaryRun(rows[0]!);
+    return rows[0]!.id === null ? [] : rows.map(rowToExecution);
   }
 
   createRunExecution(input: CreateRunExecutionInput): RunExecutionRecord {
@@ -1021,7 +1025,12 @@ export class WorkStoreLogic {
   }
 
   getRunExecution(id: RunExecutionId): RunExecutionRecord | undefined {
-    const row = this.db.get('SELECT * FROM run_executions WHERE id = ?', id);
+    const row = this.db.get(
+      `SELECT e.*, r.executor_selection_ref FROM run_executions e
+       JOIN runs r ON r.id = e.run_id WHERE e.id = ?`,
+      id,
+    );
+    if (row) requireOrdinaryRun(row);
     return row ? rowToExecution(row) : undefined;
   }
 
@@ -1742,6 +1751,7 @@ export class WorkStoreLogic {
   }
 
   listAuditEvents(runId: RunId, limit = 100): AuditEvent[] {
+    this.getRun(runId); // Enforce ownership before returning ordinary history.
     return this.audit.list({ domain: 'work', subjectId: runId, limit });
   }
 
@@ -2993,7 +3003,17 @@ function rowToBinding(row: Record<string, unknown>): BindingRecord {
   };
 }
 
+// All ordinary by-ID transitions load the run or its execution in the
+// same synchronous transaction as their writes. A reservation is neither
+// ordinary nor missing, even when its body has expired or is unsupported.
+function requireOrdinaryRun(row: Record<string, unknown>): void {
+  if (row.executor_selection_ref !== null) {
+    throw workError('work_executor_reserved', 'Run belongs to another executor.');
+  }
+}
+
 function rowToRun(row: Record<string, unknown>): RunRecord {
+  requireOrdinaryRun(row);
   return {
     id: String(row.id) as RunId,
     workId: String(row.work_id) as WorkId,
