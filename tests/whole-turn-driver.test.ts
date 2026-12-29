@@ -289,6 +289,16 @@ test('cache counts alone survive replay without claiming aggregate usage', async
   }
 });
 
+test('a reported zero counts as a known field alongside positive cache usage', async t => {
+  for (const rest of [null, 0]) {
+    const f = fixture(t);
+    f.terminal.usage = { inputTokens: 0, outputTokens: rest, totalTokens: rest, cacheReadTokens: 7 };
+    const answer = await f.driver().execute(request());
+    assert.equal(answer.usageCompleteness, rest === null ? 'partial' : 'complete');
+    assert.deepEqual(answer.reportedUsage, f.terminal.usage);
+  }
+});
+
 test('Stop is bound to the admitted input even before claim, and can retry after a transport failure', async t => {
   const f = fixture(t);
   const target = wholeTurnTarget(request());
