@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import type { AgentDispatchResult, TurnDriver, TurnDriverInput } from './turn-driver.ts';
 
@@ -101,7 +102,7 @@ const failures = {
   settlement_refused: 'Whole-turn settlement refused.',
 };
 
-export class WholeTurnFailure extends Error {
+export class WholeTurnFailure extends CoreError {
   readonly kind: keyof typeof failures;
   constructor(kind: keyof typeof failures) {
     super(failures[kind]);
