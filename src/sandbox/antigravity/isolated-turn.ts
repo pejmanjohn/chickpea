@@ -1,0 +1,46 @@
+import * as v from 'valibot';
+import { sha256HexNode } from '../../security/digest.ts';
+import { AntigravityCleanupFailure, runAntigravityTurn, type AcpChannel } from './acp.ts';
+import type { IsolatedTurnAccess } from './isolated-runner.ts';
+import { openReadCatalog } from './read-bridge.ts';
+import { sessionCatalog } from './read-session.ts';
+
+const request = v.strictObject({
+  message: v.pipe(v.string(), v.maxLength(64_000), v.check(text => !!text.trim())),
+  descriptor: v.unknown(),
+});
+
+function unavailable(): never {
+  throw new Error('Isolated Antigravity turn unavailable.');
+}
+
+/** Run once in a fresh runtime. The supervisor binds the launcher and
+ * connection to the same assignment, forwards revocation to signal and
+ * confirms shutdown on every exit. No receipt or host state travels here. */
+export async function runIsolatedAntigravityTurn(
+  input: unknown,
+  access: IsolatedTurnAccess & { launch(signal: AbortSignal): Promise<AcpChannel> },
+) {
+  const { signal, authorize, exchange } = access;
+  try {
+    const parsed = v.safeParse(request, input);
+    if (!parsed.success || signal.aborted) return unavailable();
+    const { message, descriptor } = parsed.output;
+    const catalog = sessionCatalog(descriptor, exchange);
+    const digest = sha256HexNode(JSON.stringify([message, descriptor]));
+    const read = await openReadCatalog(catalog, { signal, authorize });
+    let channel: AcpChannel;
+    try {
+      if (signal.aborted || await exchange({ version: 1, kind: 'begin', digest }, signal) !== true ||
+          signal.aborted) return unavailable();
+      channel = await access.launch(signal);
+    } catch (error) {
+      await read.close();
+      throw error;
+    }
+    return await runAntigravityTurn({ channel, signal, authorize, message, read });
+  } catch (error) {
+    if (error instanceof AntigravityCleanupFailure) throw error;
+    return unavailable();
+  }
+}

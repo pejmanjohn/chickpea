@@ -1,0 +1,94 @@
+import * as v from 'valibot';
+import { sha256HexNode } from '../../security/digest.ts';
+import { parseWholeTurnAnswer, type WholeTurnRunner } from '../../slack/whole-turn-driver.ts';
+import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
+import { assignedRunner, type AntigravityAssignment } from './assignment.ts';
+import type { ApprovedReadCatalog } from './read-catalog.ts';
+import { createReadSession } from './read-session.ts';
+
+export interface IsolatedTurnAccess {
+  signal: AbortSignal;
+  authorize(): Promise<boolean>;
+  exchange(message: unknown, signal: AbortSignal): Promise<unknown>;
+}
+
+interface IsolatedAssignment extends AntigravityAssignment {
+  catalog: ApprovedReadCatalog;
+  /** One authenticated connection bound to this assignment. Send only the
+   * request, preserving JSON order. Bound frames before decoding. Never
+   * retry. Propagate cancellation, revoke on loss and resolve only after
+   * confirmed teardown. Report uncertain teardown as AntigravityCleanupFailure. */
+  execute(request: {
+    message: string; descriptor: ReturnType<typeof createReadSession>['descriptor'];
+  }, access: IsolatedTurnAccess): Promise<unknown>;
+}
+
+const begin = v.strictObject({ version: v.literal(1), kind: v.literal('begin'), digest: v.string() });
+
+function unavailable(): never {
+  throw new Error('Isolated Antigravity execution unavailable.');
+}
+
+/** The host owns the one durable claim and the receipt. Detaching a
+ * listener must not detach the tools or permit another launch. */
+export function isolatedAntigravityRunner(assignment: IsolatedAssignment): WholeTurnRunner {
+  return assignedRunner(assignment, async (message, lifetime, current) => {
+    const closed = new AbortController();
+    const signal = AbortSignal.any([lifetime, closed.signal, AbortSignal.timeout(120_000)]);
+    const revoke = () => closed.abort();
+    async function authorize() {
+      if (!signal.aborted && await current().catch(() => false) && !signal.aborted) return true;
+      revoke();
+      return false;
+    }
+
+    async function execute() {
+      if (!message.trim() || message.length > 64_000 || !await authorize()) return unavailable();
+      const session = createReadSession(assignment.catalog, { signal, authorize });
+      const { descriptor } = session;
+      const digest = sha256HexNode(JSON.stringify([message, descriptor]));
+      let state: 'ready' | 'starting' | 'running' = 'ready';
+
+      async function exchange(value: unknown, aborted: AbortSignal) {
+        if (signal.aborted || aborted.aborted) return unavailable();
+        aborted.addEventListener('abort', revoke, { once: true });
+        try {
+          if (state === 'ready') {
+            // Consume the only start before waiting for live authority.
+            state = 'starting';
+            const first = v.safeParse(begin, value);
+            if (!first.success || first.output.digest !== digest || !await authorize()) return unavailable();
+            state = 'running';
+            return true;
+          }
+          if (state !== 'running') return unavailable();
+          return await session.exchange(value);
+        } catch {
+          revoke();
+          return unavailable();
+        } finally {
+          aborted.removeEventListener('abort', revoke);
+        }
+      }
+
+      try {
+        const report = await assignment.execute({ message, descriptor }, { signal, authorize, exchange });
+        const answer = parseWholeTurnAnswer(report);
+        if (!session.approved(answer.text) || !await authorize() || !session.approved(answer.text)) return unavailable();
+        return answer;
+      } finally {
+        session.close();
+      }
+    }
+
+    try {
+      // Leave the supervisor the same six-second cleanup window as Stop.
+      return await boundedCleanup(execute(), 126_000);
+    } catch (error) {
+      if (error instanceof AntigravityCleanupFailure) throw error;
+      return unavailable();
+    } finally {
+      revoke();
+    }
+  });
+}
