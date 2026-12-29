@@ -54,7 +54,7 @@ GoogleFileRefusal HistoryOverflow HostedBrowserFailure HostedBrowserRefusal Lost
 MetaAdsWriteRefusal OutputRejected PromotionRefusal ProofFailure Refusal Refused RunReviewScrubLimit
 SecretEgressFailed SlackChannelCreateRefusal SlackGroupDmRefusal SlackRefused SlackUnavailable
 StateStoreUnavailable StoppedBeforeLaunch SubscriptionBusy SubscriptionPlanLimit ToolFailure
-TurnJobStopRefusal WebAccessUnavailable WebTurnUnstaged`.split(/\s+/),
+TurnJobStopRefusal WebAccessUnavailable WebTurnUnstaged WholeTurnFailure`.split(/\s+/),
 ]);
 
 export function registerCoreError(error: Error): void {
