@@ -22,7 +22,7 @@ import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-l
 const installationId = 'installation_workspace';
 const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, { installationId });
 
-for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'detach']) {
+for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'lost result', 'detach']) {
   test('a workspace DM uses Antigravity without Flue or a Google key, ' + scenario, async t => {
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
@@ -133,9 +133,24 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
         },
         beforeDelivery: async () => {
           if (scenario === 'stop before reply') stopped = true;
+          if (scenario === 'lost result') {
+            assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'settled' } });
+            checkpoint = undefined;
+          }
           return undefined;
         },
       });
+      if (scenario === 'lost result') {
+        await assert.rejects(running, { recoveryRequired: true });
+        assert.equal(launch.mock.callCount(), 1);
+        assert.equal(checkpoint, undefined);
+        assert.deepEqual(replies, []);
+        assert.equal(work.latestRunExecution(run.id)?.rawSettlementStatus, 'whole_turn_succeeded');
+        assert.notEqual(work.getRun(run.id)?.deliveryStatus, 'delivered');
+        const usage = await stores.usage.getOperationByRunId(run.id);
+        assert.deepEqual(usage?.measurements.map(row => row.totalTokens), [21]);
+        return;
+      }
       if (scenario === 'detach') {
         await assert.rejects(running, { recoveryRequired: true });
         assert.equal(stop.mock.callCount(), 0);

@@ -53,7 +53,7 @@ function readerBindings(t: TestContext, world: World, work: WorkStoreLogic) {
 
 for (const scenario of [
   'ordinary', 'thread lookup', 'no preflight', 'unavailable chat', 'suspended during failed selection',
-  'suspended before launch', 'new chat before reply',
+  'suspended before launch', 'new chat before reply', 'changed receipt',
 ]) {
   test('a workspace subscription stays in the authorized Web Chat, ' + scenario, async t => {
     const scope = { installationId: 'installation_a', workspaceId: 'T1' };
@@ -127,7 +127,7 @@ for (const scenario of [
           const host = wholeTurnHost({
             async edit(_subject, apply) {
               const change = apply(checkpoint);
-              if (change.entry) checkpoint = change.entry;
+              if (change.entry) checkpoint = structuredClone(change.entry);
               return change.result;
             },
           }, async () => await ctx.current() ? {
@@ -161,6 +161,11 @@ for (const scenario of [
         usageRecordingEnabled: true, usageWriteBudgetMs: 1_500,
         agentPrompt: async () => assert.fail('a pinned subscription cannot use Flue'),
         beforeDelivery: async () => {
+          if (scenario === 'changed receipt') {
+            assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'settled' } });
+            (checkpoint as { checkpoint: { receipt: { receiptId: string } } }).checkpoint.receipt.receiptId = 'other';
+            changed = true;
+          }
           if (scenario === 'new chat before reply') {
             replacement = world.logic.restart('T1', channelId, 'U1')?.channelId;
             changed = true;
@@ -186,8 +191,15 @@ for (const scenario of [
         assert.equal(redelivery.mock.callCount(), 0);
       } else {
         await assert.rejects(running, { recoveryRequired: true });
-        assert.equal(launch.mock.callCount(), scenario === 'new chat before reply' ? 1 : 0);
-        assert.equal(changed, scenario.startsWith('suspended') || scenario === 'new chat before reply');
+        const completed = scenario === 'new chat before reply' || scenario === 'changed receipt';
+        assert.equal(launch.mock.callCount(), completed ? 1 : 0);
+        assert.equal(changed, scenario.startsWith('suspended') || completed);
+        if (completed) {
+          assert.equal(work.latestRunExecution(runId)?.rawSettlementStatus, 'whole_turn_succeeded');
+          assert.notEqual(work.getRun(runId)?.deliveryStatus, 'delivered');
+          const usage = await stores.usage.getOperationByRunId(runId);
+          assert.deepEqual(usage?.measurements.map(row => row.providerRoute), ['antigravity']);
+        }
         assert.equal(world.messages().length, scenario === 'new chat before reply' ? 0 : 1);
         if (scenario === 'new chat before reply') {
           assert(replacement && replacement !== channelId);

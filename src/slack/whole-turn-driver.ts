@@ -72,6 +72,9 @@ export interface WholeTurnHost {
    * it rejects. Re-read under the transaction before creating a reservation.
    * A reserved key without a receipt is uncertain on every subsequent read. */
   claim(target: WholeTurnTarget, beforeReserve: () => Promise<void>): Promise<Claim>;
+  /** Read an existing completion under the original grant. Never reserve
+   * a missing record or attach to a running session. */
+  readSettlement(target: WholeTurnTarget): Promise<Extract<Claim, { kind: 'settled' }> | undefined>;
   /** All mutations recheck the fence, Stop and binding at commit. */
   recordReceipt(target: WholeTurnTarget, value: WholeTurnReceipt): Promise<void>;
   /** A terminal answer that cannot be published consumes this receipt.
@@ -216,10 +219,12 @@ export function createWholeTurnDriver(
   return driver(host, runner, route);
 }
 
+type BindReply = (confirm: () => Promise<void>) => void;
+
 export function createWorkspaceTurnDriver(
-  host: WholeTurnHost, runner: WholeTurnRunner,
+  host: WholeTurnHost, runner: WholeTurnRunner, bindReply?: BindReply,
 ): TurnDriver<WholeTurnInput<WorkspaceTurnRoute>, WholeTurnTarget> {
-  return driver(host, runner, workspaceTurnRoute);
+  return driver(host, runner, workspaceTurnRoute, bindReply);
 }
 
 async function authorizeTurn(
@@ -235,14 +240,28 @@ async function authorizeTurn(
   }
 }
 
-/** The host may have withdrawn the job while Slack delivery was being prepared. */
-export function confirmWorkspaceReply(host: WholeTurnHost, input: WholeTurnInput<WorkspaceTurnRoute>) {
-  const bound = bind(input, workspaceTurnRoute);
-  return () => authorizeTurn(host, workspaceTurnRoute, bound);
+// Keep only a comparison value across delivery preparation. A live route
+// alone does not establish which result reached the journal. This lookup
+// has no runner or reservation port and cannot establish delivery.
+function workspaceReplyCheck(
+  host: Pick<WholeTurnHost, 'readSettlement'>, target: WholeTurnTarget, authorize: () => Promise<void>,
+  receipt: WholeTurnReceipt, answer: WholeTurnAnswer,
+) {
+  const expected = digest([receipt, answer]);
+  return async () => {
+    await authorize();
+    const saved = await host.readSettlement(target);
+    if (saved?.kind !== 'settled' ||
+        digest([matchingReceipt(target, saved.receipt), terminalAnswer(saved.answer, 'checkpoint')]) !== expected) {
+      throw new WholeTurnFailure('settlement_refused');
+    }
+    await authorize();
+  };
 }
 
 function driver(
   host: WholeTurnHost, runner: WholeTurnRunner, schema: typeof route | typeof workspaceTurnRoute,
+  bindReply?: BindReply,
 ): TurnDriver<WholeTurnInput<Plan>, WholeTurnTarget> {
   return {
     async execute(input) {
@@ -259,10 +278,11 @@ function driver(
         prepared = true;
       });
       if (claim.kind === 'settled') {
-        matchingReceipt(target, claim.receipt);
+        const receipt = matchingReceipt(target, claim.receipt);
         const saved = terminalAnswer(claim.answer, 'checkpoint');
         await authorize();
         observationSignal?.throwIfAborted();
+        bindReply?.(workspaceReplyCheck(host, target, authorize, receipt, saved));
         return result(plan, saved);
       }
 
@@ -317,9 +337,11 @@ function driver(
         throw new WholeTurnFailure(unsupported ? 'unsupported' : 'invalid');
       }
       await authorizeCommit();
+      const confirm = bindReply && workspaceReplyCheck(host, target, authorize, accepted, terminal);
       await host.settle(target, accepted, terminal);
       await authorize();
       observationSignal?.throwIfAborted();
+      if (confirm) bindReply?.(confirm);
       // Only a durable, still authorized answer can trigger publication.
       onSettlementObserved?.(result(plan, structuredClone(terminal)));
       return result(plan, terminal);
@@ -386,6 +408,12 @@ export function wholeTurnHost(
       return { entry: { version: 1, address: addressOf(target), checkpoint }, result };
     });
   }
+  function read(target: WholeTurnTarget) {
+    return edit(target, state => {
+      requireActive(state);
+      return { result: state };
+    });
+  }
   return {
     async current(target) {
       const live = await current(target);
@@ -397,14 +425,15 @@ export function wholeTurnHost(
         return { result: live };
       });
     },
+    async readSettlement(target) {
+      const state = await read(target);
+      if (state?.kind === 'settled') return { ...state, answer: terminalAnswer(state.answer, 'checkpoint') };
+    },
     async claim(target, beforeReserve) {
       // Run the asynchronous dispatch guard only for new work. A refusal
       // leaves no ambiguous send. Re-read atomically after that guard, since
       // another observer or Stop can have won while it was running.
-      const existing = await edit(target, state => {
-        requireActive(state);
-        return { result: state };
-      });
+      const existing = await read(target);
       if (existing) return existing;
       await beforeReserve();
       return edit<Claim>(target, state => {

@@ -3100,9 +3100,10 @@ async function runTurnAttempt(
         await endStopped(facts, true);
         return;
       }
-      await workspace.confirmDelivery().catch(error => {
-        if (chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
-        throw error;
+      // A completed model call with an unconfirmed result stays held.
+      // Never substitute a failure message or retry the execution.
+      await workspace.confirmDelivery().catch(() => {
+        throw new AgentPromptFailure('agent', 500, true);
       });
     }
     await presenter.deliverFinal(
