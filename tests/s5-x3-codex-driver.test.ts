@@ -84,6 +84,7 @@ test('private synthetic home, parked with only initialize, disposed once', async
   assert.equal(statSync(auth).mode & 0o777, 0o600);
   assert.equal(JSON.parse(readFileSync(auth, 'utf8')).tokens.access_token, 'fabricated');
   const config = readFileSync(join(f.home, 'cfg/config.toml'), 'utf8');
+  assert.match(config, /^\[features\]\n[^\[]*^statsig_gates=false$/m);
   for (const setting of ['shell_tool=false', 'supports_websockets=false', 'request_max_retries=0',
     'stream_max_retries=0', 'tool_output_token_limit=2031616', 'requires_openai_auth=true']) assert.ok(config.includes(setting));
   await Promise.all([p.dispose(), p.dispose()]);

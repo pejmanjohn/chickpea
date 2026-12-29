@@ -64,6 +64,10 @@ export type CodexDecision =
   | { kind: 'models'; placeholder: string; rebuild(credential: Credential): Request }
   | { kind: 'responses'; placeholder: string; model: string; tools: ReadonlySet<string>; rebuild(credential: Credential): Request };
 
+const samplingRequestId = v.pipe(v.string(), v.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
+// Codex 0.180.0 core/src/turn_metadata/sampling_lineage.rs accepts only these
+// response IDs. With agents disabled there is no mail, just the previous sample.
+const predecessor = v.pipe(v.string(), v.regex(/^resp_(?:[0-9a-f]{32}|[0-9a-f]{48}|[0-9a-f]{50})$/));
 const turnMetadata = v.strictObject({
   installation_id: uuid, session_id: uuid, thread_id: uuid, agent_name: v.literal('/root'), turn_id: uuid,
   window_id: v.string(), window_number: v.literal(0), context_window_id: uuid, request_kind: v.literal('turn'),
@@ -71,6 +75,8 @@ const turnMetadata = v.strictObject({
   sandbox_mode: v.literal('read-only'), auto_review_enabled: v.literal(false), node_repl_auto_review_required: v.boolean(),
   node_repl_disabled: v.literal(false), turn_started_at_unix_ms: count, analytics_enabled: v.literal(false),
   model: v.pipe(v.string(), v.regex(/^[\w.-]{1,128}$/)), reasoning_effort: identifier,
+  sampling_request_id: v.exactOptional(samplingRequestId),
+  predecessor_response_ids: v.exactOptional(v.pipe(v.array(predecessor), v.maxLength(1))),
 });
 const metadata = v.strictObject({
   originator: v.literal('chickpea'), 'x-codex-installation-id': uuid, 'x-codex-window-id': v.string(),
