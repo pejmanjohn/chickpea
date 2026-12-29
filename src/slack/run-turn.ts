@@ -1355,6 +1355,26 @@ async function runTurnAttempt(
     options.onAgentWake?.();
     void Promise.resolve().then(() => wake(instanceId)).catch(() => undefined);
   };
+  // A failed chat check also withdraws permission for a generic repair.
+  // A later check must not revive this attempt on a changed conversation.
+  let chatWithdrawn = false;
+  const confirmWorkspaceChat: NonNullable<SlackInstallationExecutionContext['confirmWebTurn']> = async expected => {
+    if (chatWithdrawn) return false;
+    try {
+      if (expected?.actorMembershipId && await installationContext?.confirmWebTurn?.(expected) === true) {
+        return !chatWithdrawn;
+      }
+    } catch { /* an unavailable chat cannot receive a reply */ }
+    chatWithdrawn = true;
+    return false;
+  };
+  const checkWorkspaceNotice = async () => {
+    if (assignment.workspaceTurnKey === undefined || !isWebConversationId(turn.channelId)) return;
+    const { workspaceId, channelId, userId, actorMembershipId } = turn;
+    if (!actorMembershipId || !await confirmWorkspaceChat({ workspaceId, channelId, userId, actorMembershipId, agentId: assignment.agentId })) {
+      throw new AgentPromptFailure('agent', 500, true);
+    }
+  };
   const prepareTurn = async () => {
     const memory = skipMemory
       ? undefined
@@ -1419,11 +1439,13 @@ async function runTurnAttempt(
     let workspace: Awaited<ReturnType<typeof resumeWorkspaceTurn>> | undefined;
     if (pinned && !skipMemory && platformEnv && memoryEpoch && options.runId && options.turnId &&
         !held && !options.flueDispatch?.dispatchEnvelope && !options.flueDispatch?.dispatchReceipt &&
-        !options.flueDispatch?.flueSettlement && !isWebConversationId(turn.channelId)) {
+        !options.flueDispatch?.flueSettlement) {
       const stopped = async () => options.locallyStopped?.() === true || await options.workspaceStopRecorded?.() === true;
       workspace = await resumeWorkspaceTurn({
         env: platformEnv, assignment, turn, memoryEpoch: await memoryEpoch,
+        confirmWebTurn: confirmWorkspaceChat,
       }, stopped).catch(() => undefined);
+      if (chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
     }
     const [preparedMemory, frozen] = await Promise.all([
       memory,
@@ -2143,6 +2165,7 @@ async function runTurnAttempt(
         agentViewPresentation?.setFooterModelRepair();
       }
       await statusTurn.prepareFinal();
+      await checkWorkspaceNotice();
       await presenter.deliverFinal(failureFinalText(turn, modelRepairText), 'plain_text', 'error');
       await finishStatus('failure');
       await finishDelivery('failed', 'failed', () => prepared.modelRepairError
@@ -2643,7 +2666,7 @@ async function runTurnAttempt(
                 if (options.stopEnding) throw new AgentRunAborted();
                 throw new AgentPromptFailure('agent', 500, true);
               }
-              if (dispatched) throw new AgentPromptFailure('agent', 500, true);
+              if (dispatched || chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
               throw error;
             });
             workspaceBillingRunId = options.runId;
@@ -2856,6 +2879,7 @@ async function runTurnAttempt(
           ),
         ));
         await statusTurn.prepareFinal();
+        await checkWorkspaceNotice();
         const shownText = failureFinalText(turn, failureText);
         // A plain_text final drops its text when it carries blocks, and escapes a
         // daily limit's <!date> token; neither text has other markdown syntax.

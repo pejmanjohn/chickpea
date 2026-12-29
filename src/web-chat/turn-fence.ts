@@ -128,8 +128,17 @@ export function webTurnFence(input: {
         passed: (authority) => { passed = authority; },
       });
     },
-    confirmWebTurn: async (): Promise<boolean> => passed !== undefined &&
-      (await store.execute({ op: 'describe', workspaceId, channelId, authority: passed }).catch(() => undefined))?.ok === true,
+    async confirmWebTurn(expected?: WebTurnIdentity & { agentId: string }): Promise<boolean> {
+      const authority = passed;
+      if (!authority) return false;
+      const result = await store.execute({ op: 'describe', workspaceId, channelId, authority }).catch(() => undefined);
+      if (!result?.ok || passed !== authority) return false;
+      if (!expected) return true;
+      const chat = result.conversation;
+      return chat.workspaceId === expected.workspaceId && chat.channelId === expected.channelId &&
+        chat.membershipId === expected.actorMembershipId && chat.slackUserId === expected.userId &&
+        chat.agentId === expected.agentId;
+    },
   };
 }
 

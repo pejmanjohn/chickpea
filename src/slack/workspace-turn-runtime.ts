@@ -4,12 +4,15 @@ import {
   WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver, confirmWorkspaceReply,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
+import type { SlackInstallationExecutionContext } from './installation-execution.ts';
+import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
 import { workspaceSlackReaders, type WorkspaceReadPolicy } from './workspace-turn-readers.ts';
 
 type Prepared = Awaited<ReturnType<typeof prepareWorkspaceTurn>>;
 type Input = WholeTurnInput<WorkspaceTurnRoute>;
-export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | 'turn' | 'assignment' | 'memoryEpoch'>;
+export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | 'turn' | 'assignment' | 'memoryEpoch'> &
+  Pick<SlackInstallationExecutionContext, 'confirmWebTurn'>;
 export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
@@ -33,7 +36,7 @@ export interface WorkspaceTurnHost {
   confirmRedelivery?(request: Redelivery & { selected: SelectedWorkspaceTurn }): Promise<boolean>;
 }
 
-export type Redelivery = Omit<Request, 'memoryEpoch'> & {
+export type Redelivery = Omit<Request, 'memoryEpoch' | 'confirmWebTurn'> & {
   turnId: string;
   execution: Input['execution'];
   approvedOutput: string;
@@ -63,6 +66,8 @@ async function pinnedSelection(binding: Binding, { env, assignment, turn }: Omit
 }
 
 export async function confirmWorkspaceRedelivery(binding: Binding, request: Redelivery) {
+  // Web Chat uses the legacy queue, never the Slack ledger redelivery path.
+  if (isWebConversationId(request.turn.channelId)) return false;
   const { host, selected } = await pinnedSelection(binding, request);
   return await host.confirmRedelivery?.({ ...request, selected }) === true && binding.current();
 }
@@ -70,14 +75,24 @@ export async function confirmWorkspaceRedelivery(binding: Binding, request: Rede
 /** Reconstruct from the current trusted selection, never from a credential
  * or an ordinary held plan. The projection lives only for this observation. */
 export async function resumeWorkspaceTurn(
-  binding: Binding, { env, assignment, turn, memoryEpoch }: Request,
+  binding: Binding, { env, assignment, turn, memoryEpoch, confirmWebTurn }: Request,
   stopped: () => Promise<boolean> = async () => false,
 ) {
+  // Subscription selection is workspace-wide. The chat stays with the
+  // person, Agent and generation the executor's web client authorized.
+  const { workspaceId, channelId, userId, actorMembershipId } = turn;
+  const web = isWebConversationId(channelId);
+  const chat = web && actorMembershipId
+    ? Object.freeze({ workspaceId, channelId, userId, actorMembershipId, agentId: assignment.agentId })
+    : undefined;
+  const chatCurrent = async () => !!chat && await confirmWebTurn?.(chat) === true;
+  if (web && !await chatCurrent()) throw new WholeTurnFailure('authority');
   const { host, selected, plain } = await pinnedSelection(binding, { env, assignment, turn });
   const prepared = await prepareWorkspaceTurn({ env, read: host.read, selected, assignment: plain, turn, memoryEpoch });
   let confirm: (() => Promise<void>) | undefined;
   let revoke: (() => Promise<void>) | undefined;
-  const current = async () => binding.current() && await prepared.current() && binding.current();
+  const current = async () => binding.current() && await prepared.current() &&
+    (!chat || await chatCurrent()) && binding.current();
   return {
     plan: prepared.plan, route: prepared.route, current,
     async stopIfRequested() {
@@ -88,6 +103,7 @@ export async function resumeWorkspaceTurn(
     async confirmDelivery() {
       if (!confirm || !await current()) throw new WholeTurnFailure('authority');
       await confirm();
+      if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
     },
     async execute({ message, turnId, execution, ...observer }: Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'>) {
       const request: WorkspaceReadContext = {
@@ -98,6 +114,7 @@ export async function resumeWorkspaceTurn(
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);
+      if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
       const input = prepared.input({ message, turnId, execution }, catalog);
       const target = workspaceTurnTarget(input);
       const ports = await host.connect(context, input, target, catalog);

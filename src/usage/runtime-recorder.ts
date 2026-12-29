@@ -138,7 +138,9 @@ export class InteractiveUsageRecorder {
         : 'usage_not_reported';
     const terminal = this.baseTerminal({
       status: 'completed',
-      providerRoute: returned?.provider ?? this.admission.requestedProvider,
+      // A whole-turn reply can identify its Gemini model. That names the
+      // returned provider below, without changing the subscription route.
+      providerRoute: this.options.engine === 'antigravity' ? 'antigravity' : returned?.provider ?? this.admission.requestedProvider,
       returnedProvider: returned?.provider ?? null,
       returnedModel: returned?.id ?? null,
       usageCompleteness: result.usageCompleteness,
