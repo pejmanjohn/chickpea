@@ -142,6 +142,52 @@ export async function decryptModelProviderKeyEnvelope(
   }
 }
 
+/** The owner supplies the original execution identity, never an observer's
+ * replacement lease. No Slack credential context can address a reply. */
+export interface TurnReplyContext {
+  installationId: string;
+  key: string;
+  digest: string;
+  fence: number;
+  receiptId: string;
+  expiresAt: number;
+}
+
+function replyBinding(context: TurnReplyContext) {
+  const { installationId, key, digest, fence, receiptId, expiresAt } = context;
+  if (![installationId, receiptId].every(id => typeof id === 'string' && id.length > 0 && id.length <= 256) ||
+      ![key, digest].every(hash => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)) ||
+      ![fence, expiresAt].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('Invalid turn binding.');
+  return textEncoder.encode(JSON.stringify([
+    'chickpea-turn-reply-v1', installationId, key, digest, fence, receiptId, expiresAt,
+  ]));
+}
+
+export async function encryptTurnReply(
+  ring: CredentialKeyring, context: TurnReplyContext, reply: { text: string; metadata: string },
+) {
+  try {
+    const binding = replyBinding(context);
+    const fields = { text: reply.text, metadata: reply.metadata };
+    validateSecrets(fields);
+    return await sealEnvelope(ring, binding, fields, 'Unavailable key.');
+  } catch {
+    throw new Error('Turn reply could not be protected.');
+  }
+}
+
+export async function decryptTurnReply(
+  ring: CredentialKeyring, context: TurnReplyContext, envelope: SlackSecretEnvelope,
+) {
+  try {
+    const fields = await openEnvelope(ring, replyBinding(context), envelope);
+    if (Object.keys(fields).length !== 2 || !fields.text || !fields.metadata) throw new Error('Invalid reply.');
+    return { text: fields.text, metadata: fields.metadata };
+  } catch {
+    throw new Error('Turn reply could not be opened.');
+  }
+}
+
 async function sealEnvelope(
   keyring: CredentialKeyring,
   additionalData: Uint8Array,
