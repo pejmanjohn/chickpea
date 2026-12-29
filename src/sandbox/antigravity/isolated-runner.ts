@@ -16,8 +16,10 @@ interface IsolatedAssignment extends AntigravityAssignment {
   catalog: ApprovedReadCatalog;
   /** One authenticated connection bound to this assignment. Send only the
    * request, preserving JSON order. Bound frames before decoding. Never
-   * retry. Propagate cancellation, revoke on loss and resolve only after
-   * confirmed teardown. Report uncertain teardown as AntigravityCleanupFailure. */
+   * retry. Forward each guest authorize call to this host's authorize,
+   * separately from the begin, read and review exchanges. Cancel on loss
+   * and resolve only after confirmed teardown. Quarantine an unconfirmed
+   * runtime and report AntigravityCleanupFailure. */
   execute(request: {
     message: string; descriptor: ReturnType<typeof createReadSession>['descriptor'];
   }, access: IsolatedTurnAccess): Promise<unknown>;
@@ -34,8 +36,10 @@ function unavailable(): never {
 export function isolatedAntigravityRunner(assignment: IsolatedAssignment): WholeTurnRunner {
   return assignedRunner(assignment, async (message, lifetime, current) => {
     const closed = new AbortController();
-    const signal = AbortSignal.any([lifetime, closed.signal, AbortSignal.timeout(120_000)]);
+    const signal = AbortSignal.any([lifetime, closed.signal]);
     const revoke = () => closed.abort();
+    // The host budget includes provisioning and startup.
+    const deadline = setTimeout(revoke, 120_000);
     async function authorize() {
       if (!signal.aborted && await current().catch(() => false) && !signal.aborted) return true;
       revoke();
@@ -74,6 +78,9 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
       try {
         const report = await assignment.execute({ message, descriptor }, { signal, authorize, exchange });
         const answer = parseWholeTurnAnswer(report);
+        // ACP supplies terminal counts, but no backend model receipt.
+        // Preserve the reported usage without treating it as a price.
+        if (answer.returnedModel !== null) return unavailable();
         if (!session.approved(answer.text) || !await authorize() || !session.approved(answer.text)) return unavailable();
         return answer;
       } finally {
@@ -88,6 +95,7 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
       if (error instanceof AntigravityCleanupFailure) throw error;
       return unavailable();
     } finally {
+      clearTimeout(deadline);
       revoke();
     }
   });

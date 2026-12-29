@@ -109,7 +109,7 @@ test('a different prompt or declaration cannot launch and duplicate dispatch can
 });
 
 test('a missing review, changed report, lost authority or interrupted connection cannot yield an answer or retry', async () => {
-  for (const fault of ['unreviewed', 'text', 'model', 'usage', 'extra', 'disconnect', 'revocation']) {
+  for (const fault of ['unreviewed', 'text', 'model', 'selection', 'usage', 'extra', 'disconnect', 'revocation']) {
     const { runner, state, events } = fixture(async (request, access) => {
       if (fault === 'unreviewed') return report;
       const value = await runIsolatedAntigravityTurn(request, {
@@ -119,6 +119,7 @@ test('a missing review, changed report, lost authority or interrupted connection
       if (fault === 'revocation') state.active = false;
       if (fault === 'text') return { ...value, text: value.text + ' ' };
       if (fault === 'model') return { ...value, returnedModel: 'unexpected' };
+      if (fault === 'selection') return { ...value, returnedModel: 'gemini-4-neon' };
       if (fault === 'usage') return { ...value, usage: { ...value.usage, totalTokens: -1 } };
       if (fault === 'extra') return { ...value, debug: 'diagnostic' };
       return value;
@@ -134,13 +135,75 @@ test('a missing review, changed report, lost authority or interrupted connection
 
 test('the runner closes the execution connection once and distinguishes unconfirmed cleanup on Stop', async () => {
   const opened = Promise.withResolvers<void>();
+  let cancellations = 0;
   const { runner } = fixture(async (_, access) => {
     opened.resolve();
-    await new Promise<void>(resolve => access.signal.addEventListener('abort', () => resolve(), { once: true }));
+    await new Promise<void>(resolve => access.signal.addEventListener('abort', () => { cancellations++; resolve(); }));
     throw new AntigravityCleanupFailure();
   });
   const receipt = await runner.start(target, message);
   await opened.promise;
   await assert.rejects(runner.stop(target), AntigravityCleanupFailure);
+  assert.equal(cancellations, 1);
   await assert.rejects(runner.observe(target, receipt));
+});
+
+test('permission lost between launch and prompt prevents the guest from sending the question', async () => {
+  const local = peer('context');
+  const { runner, state } = fixture(async (request, access) => {
+    const write = local.channel.write;
+    local.channel.write = line => {
+      if (JSON.parse(line).method === 'session/new') state.active = false;
+      write(line);
+    };
+    return runIsolatedAntigravityTurn(request, { ...access, async launch() { return local.channel; } });
+  });
+  const receipt = await runner.start(target, message);
+  await assert.rejects(runner.observe(target, receipt));
+  assert(local.events.includes('session/new'));
+  assert(!local.events.includes('session/prompt'));
+  assert.equal(local.events.at(-1), 'close');
+});
+
+test('assignment revocation cancels a running guest even if the observer has detached', async () => {
+  const local = peer('wait');
+  const closed = Promise.withResolvers<void>();
+  const { runner, controller } = fixture(async (request, access) => {
+    try {
+      return await runIsolatedAntigravityTurn(request, { ...access, async launch() { return local.channel; } });
+    } finally { closed.resolve(); }
+  });
+  const receipt = await runner.start(target, message);
+  const observer = new AbortController();
+  const pending = runner.observe(target, receipt, observer.signal);
+  await Promise.race([local.prompted, pending.then(() => assert.fail())]);
+  observer.abort();
+  await assert.rejects(pending);
+  assert(!local.events.includes('close'));
+  controller.abort();
+  await closed.promise;
+  assert.deepEqual(local.events.slice(-2), ['session/cancel', 'close']);
+  await assert.rejects(runner.observe(target, receipt));
+  await assert.rejects(runner.start(target, message));
+});
+
+test('the host deadline revokes the turn before reporting an unconfirmed shutdown', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opened = Promise.withResolvers<AbortSignal>();
+  const stalled = Promise.withResolvers<never>();
+  const { runner } = fixture(async (_, access) => {
+    opened.resolve(access.signal);
+    return stalled.promise;
+  });
+  const receipt = await runner.start(target, message);
+  const signal = await opened.promise;
+  const pending = runner.observe(target, receipt);
+  t.mock.timers.tick(119_999);
+  assert(!signal.aborted);
+  t.mock.timers.tick(1);
+  assert(signal.aborted);
+  t.mock.timers.tick(6_000);
+  await assert.rejects(pending, AntigravityCleanupFailure);
+  stalled.reject(new Error('late transport failure'));
+  await assert.rejects(runner.start(target, message));
 });

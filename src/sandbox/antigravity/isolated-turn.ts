@@ -16,7 +16,9 @@ function unavailable(): never {
 
 /** Run once in a fresh runtime. The supervisor binds the launcher and
  * connection to the same assignment, forwards revocation to signal and
- * confirms shutdown on every exit. No receipt or host state travels here. */
+ * confirms shutdown on every exit. Forward each authorize call to the
+ * host, including the check immediately before the prompt. A successful
+ * begin alone cannot establish continued permission to use the profile. */
 export async function runIsolatedAntigravityTurn(
   input: unknown,
   access: IsolatedTurnAccess & { launch(signal: AbortSignal): Promise<AcpChannel> },
