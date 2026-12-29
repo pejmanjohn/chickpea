@@ -4,6 +4,11 @@ import type { WebClient } from '@slack/web-api';
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { wakeNodeTurnRelay } from '../src/slack/node-turn-relay.ts';
 import { executeTurnJob, type TurnExecutionPorts } from '../src/slack/turn-executor.ts';
+import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { openStateDb } from '../src/state/node-state-db.ts';
+import { buildTagStateStores } from '../src/state/tag-state-stores.ts';
+import { shadowRunExecutionId } from '../src/work/lifecycle.ts';
+import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { SLACK_FIXTURES, withRunPlanLane } from './helpers/run-plan-lane.ts';
 
 for (const executor of ['Node', 'Worker']) {
@@ -72,3 +77,53 @@ for (const executor of ['Node', 'Worker']) {
     });
   }
 }
+
+test('the state owner holds a settled workspace execution and its job in one expiry transaction', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const { work, turnJobs } = buildTagStateStores(db, {}, { gatewayLeaseOwner: 'fixture' });
+  const job = turnJob('interrupted', 'ledger');
+  job.assignment = { ...job.assignment, model: antigravityModel, workspaceTurnKey: 'fixture', modelUnavailable: true };
+  const now = Date.now();
+  const { run } = work.admitShadowRun(prepareSlackShadowAdmission({
+    turn: job.turn, assignment: job.assignment, admittedAt: now, sourceVisibility: 'public', executionAuthority: 'ledger',
+  }));
+  const runId = run.id;
+  assert(turnJobs.enqueue({ ...job, runId }));
+  const claim = (claimedAt: number) => work.claimNextInteractiveRun({
+    ownerId: 'driver', authorityEpoch: 1, claimedAt, leaseDurationMs: 60_000,
+  });
+  assert.equal(claim(now)?.run.id, runId);
+  turnJobs.recordAttempt(job.id, 1);
+  work.prepareRunInput({ runId, body: job.turn.text, sensitivity: 'public', preparedAt: now });
+  const executionId = shadowRunExecutionId(runId, 1);
+  work.createRunExecution({
+    runId, id: executionId, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
+    agentName: job.assignment.agentId, canonicalModel: antigravityModel, startedAt: now,
+  });
+  work.recordRunExecutionRoute({ executionId, recordedAt: now });
+  work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: now });
+  const execution = work.settleRunExecution({
+    executionId, fencingToken: 1, modelInvocationStatus: 'settled', outcome: 'succeeded',
+    rawSettlementStatus: 'whole_turn_succeeded', finishedAt: now,
+  });
+  const before = work.getRun(runId);
+  const mark = turnJobs.markRecoveryRequired.bind(turnJobs);
+  const unavailable = t.mock.method(turnJobs, 'markRecoveryRequired', (id: string, reason: string) => {
+    mark(id, reason);
+    throw new Error('storage unavailable');
+  });
+  assert.throws(() => claim(now + 60_001), /storage unavailable/);
+  assert.deepEqual(work.getRun(runId), before);
+  assert.equal(turnJobs.getPendingByRunId(runId)?.id, job.id);
+  assert.deepEqual(turnJobs.listRecoveryRequired(), []);
+  unavailable.mock.restore();
+
+  assert.equal(claim(now + 60_002), undefined);
+  assert.equal(work.getRun(runId)?.status, 'recovery_required');
+  assert.deepEqual(work.listRunExecutions(runId), [execution]);
+  assert.equal(turnJobs.getPendingByRunId(runId), undefined);
+  assert.deepEqual(turnJobs.listRecoveryRequired().map(row => [row.id, row.reason]),
+    [[job.id, 'workspace_turn_reconciliation_required']]);
+  assert.equal(work.listAuditEvents(runId).filter(row => row.eventType === 'work.run_recovery_required').length, 1);
+});

@@ -2705,6 +2705,20 @@ export class TurnJobStoreLogic {
     };
   }
 
+  /** Work already held this submitted execution. The coordinator that
+   * normally parks its job is gone. Use the same transaction and leave
+   * earlier holds and delivered jobs alone, even if their reasons differ. */
+  holdExpiredWorkspaceTurn(runId: string): void {
+    const rows = this.db.all(
+      `SELECT id FROM turn_jobs
+       WHERE ${PENDING_ROW} AND execution_authority = 'ledger' AND run_id = ?
+         AND CASE WHEN json_valid(assignment_json)
+           THEN json_type(assignment_json, '$.workspaceTurnKey') = 'text' END`,
+      runId,
+    );
+    for (const row of rows) this.markRecoveryRequired(String(row.id), workspaceTurnRecovery);
+  }
+
   markRecoveryRequired(id: string, reason: string): void {
     validateBoundedString(reason, 'recovery reason', 120);
     const updated = this.db.run(

@@ -21,7 +21,10 @@ import { buildRuntimeDrainStatus, tagStateStub } from './state-rpc.ts';
 import type { RuntimeDrainStatus } from './state-rpc.ts';
 import { SqliteConfigStore, type ConfigStore } from './store.ts';
 import { SqliteSlackStateStore, type SlackStateStore } from '../slack/claim-store.ts';
+import { TurnJobStoreLogic } from '../slack/turn-jobs.ts';
 import { resolveStateDbPath } from '../state/node-state-db.ts';
+import { attachStateDb } from '../state/schema-lifecycle.ts';
+import { tableExists } from '../state/schema-links.ts';
 import { SqliteMemoryStateStore } from '../memory/store.ts';
 import type { MemoryStateStore } from '../memory/types.ts';
 import { agentRoutineDeletion, SqliteRoutineStore } from '../routines/store.ts';
@@ -273,7 +276,13 @@ export function getWorkStore(env?: PlatformEnv): WorkStore {
   }
   cachedWorkStore = nodeCached(
     cachedWorkStore,
-    (path) => new SqliteWorkStore(path),
+    (path) => new SqliteWorkStore(path, {
+      onExpiredSubmission(db, runId) {
+        // The cached Slack store owns a different SQLite connection.
+        // Attach existing rows only, under Work's write transaction.
+        if (tableExists(db, 'turn_jobs')) new TurnJobStoreLogic(attachStateDb(db)).holdExpiredWorkspaceTurn(runId);
+      },
+    }),
   );
   return cachedWorkStore.store;
 }
