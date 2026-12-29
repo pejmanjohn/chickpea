@@ -30,16 +30,16 @@ RUN apt-get update \
     && test -x /usr/bin/setpriv && test -x /bin/kill \
     && cp /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.system.crt
 RUN mkdir -p /opt/chickpea/engine/claude \
-    && curl -fsSL https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.345.tgz -o /tmp/cc.tgz \
-    && echo "3859ab80e9ccf5ac51fd39ec36b61a540c664e06c6b0e518b4b0740c36f1ec49  /tmp/cc.tgz" | sha256sum -c - \
+    && curl -fsSL https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.352.tgz -o /tmp/cc.tgz \
+    && echo "aa6c5fe617c96991641336efaa28c37f302a8cd4ea30b7b2c1fae20c0932b2b6  /tmp/cc.tgz" | sha256sum -c - \
     && tar -xzf /tmp/cc.tgz -C /opt/chickpea/engine/claude --strip-components=1 package/claude \
-    && echo "ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6  /opt/chickpea/engine/claude/claude" | sha256sum -c - \
+    && echo "8bc94a846d365351c589c3e249b3c15de0f4fa7b17e32b903ad137d9cfdfa2fa  /opt/chickpea/engine/claude/claude" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/claude/claude && rm /tmp/cc.tgz
 RUN mkdir -p /opt/chickpea/engine/codex/bin \
-    && curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-x64.tgz -o /tmp/codex.tgz \
-    && echo "d30846a4ec4cf6176887936b204af7cf2125c06869958194856a4cc5d08e4810  /tmp/codex.tgz" | sha256sum -c - \
+    && curl -fsSL https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz -o /tmp/codex.tgz \
+    && echo "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571  /tmp/codex.tgz" | sha256sum -c - \
     && tar -xOzf /tmp/codex.tgz package/vendor/x86_64-unknown-linux-musl/bin/codex > /opt/chickpea/engine/codex/bin/codex \
-    && echo "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
+    && echo "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b  /opt/chickpea/engine/codex/bin/codex" | sha256sum -c - \
     && chmod 0555 /opt/chickpea/engine/codex/bin/codex && rm /tmp/codex.tgz
 COPY --from=page-build --chown=0:0 --chmod=0500 /pdf-page /opt/chickpea/engine/pdf-page
 WORKDIR /opt/chickpea/engine

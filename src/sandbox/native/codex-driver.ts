@@ -45,6 +45,7 @@ update_plan.enabled=false
 [agents]
 enabled=false
 [features]
+statsig_gates=false
 shell_tool=false
 apps=false
 goals=false
@@ -310,7 +311,7 @@ async function prepare(launch: DriverLaunch): Promise<PreparedProcess> {
     const result = object(msg.result, 'result');
     if (pending.method === 'initialize') {
       // Generated client prefix from cli-pins.json by npm run engines:update.
-      check(typeof result.userAgent === 'string' && result.userAgent.startsWith('chickpea/0.179.0 '), 'version');
+      check(typeof result.userAgent === 'string' && result.userAgent.startsWith('chickpea/0.180.0 '), 'version');
     } else if (pending.method === 'thread/start') {
       const thread = object(result.thread, 'thread_reply');
       const sandbox = object(result.sandbox, 'sandbox');

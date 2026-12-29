@@ -87,12 +87,32 @@ test('matching metadata alone cannot opt a non-Codex UUID into cache affinity', 
 });
 
 test('wrong target, launch, identity, compression, upgrade or ambient credential is refused', async () => {
+  assert.deepEqual(await decide({}, {}, base + 'wham/statsig/bootstrap'), { kind: 'deny', reason: 'route' });
   for (const url of [endpoint + '?x', endpoint + '/', endpoint.replace('https:', 'http:'), endpoint.replace('.com', '.com:8443'),
     endpoint.replace('chatgpt', 'other'), 'https://auth.openai.com/oauth/token']) assert.equal((await decide({}, {}, url)).kind, 'deny');
   for (const key of ['cookie', 'proxy-authorization', 'x-api-key', 'connection', 'upgrade', 'sec-websocket-key',
     'content-encoding', 'authorization', 'chatgpt-account-id', 'user-agent', 'originator', 'content-type', 'accept']) {
     assert.equal((await decide({}, { 'session-id': body.prompt_cache_key, [key]: 'upgrade' })).kind, 'deny', key);
   }
+});
+
+test('Codex sampling metadata allows only a UUIDv4 and at most one supported predecessor', async () => {
+  const sample = { sampling_request_id: '12345678-abcd-4abc-9abc-1234567890ab' };
+  const ids = [32, 48, 50].map(length => 'resp_' + 'a'.repeat(length));
+  const check = (fields: object) => decide({ client_metadata: {
+    ...body.client_metadata, 'x-codex-turn-metadata': JSON.stringify({ ...meta, ...fields }),
+  } });
+  for (const fields of [sample, { predecessor_response_ids: [] }, { ...sample, predecessor_response_ids: [] },
+    ...ids.map(id => ({ ...sample, predecessor_response_ids: [id] }))]) {
+    assert.equal((await check(fields)).kind, 'responses');
+  }
+  for (const fields of [
+    { sampling_request_id: 'bad' }, { sampling_request_id: body.prompt_cache_key },
+    { sampling_request_id: sample.sampling_request_id.toUpperCase() }, { sampling_request_id: null },
+    { ...sample, predecessor_response_ids: [], unexpected: true },
+    ...[null, ids[0], [ids[0], ids[1]], ['resp_1'], [ids[1] + 'a'], ['resp_' + 'F'.repeat(32)],
+      ['resp_' + 'g'.repeat(32)], ['item_' + 'a'.repeat(32)]].map(predecessor_response_ids => ({ predecessor_response_ids })),
+  ]) assert.deepEqual(await check(fields), { kind: 'deny', reason: 'metadata' }, JSON.stringify(fields));
 });
 
 test('refuses model, effort, schema, metadata and top-level drift', async () => {
