@@ -22,9 +22,8 @@ import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-l
 const installationId = 'installation_workspace';
 const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, { installationId });
 
-for (const replaced of [false, true]) {
-  test(replaced ? 'a replaced workspace profile refuses the queued DM before launch'
-    : 'a workspace DM delivers and records one Antigravity turn without Flue or a Google key', async t => {
+for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'detach']) {
+  test('a workspace DM uses Antigravity without Flue or a Google key, ' + scenario, async t => {
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
       ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
@@ -54,6 +53,9 @@ for (const replaced of [false, true]) {
 
       let profileGeneration = 'first';
       let checkpoint: unknown;
+      let stopped = scenario === 'stop before launch';
+      const observing = new AbortController();
+      const stop = t.mock.fn();
       const local = peer('context');
       const launch = t.mock.fn(async () => local.channel);
       configureWorkspaceTurnHost({
@@ -90,7 +92,11 @@ for (const replaced of [false, true]) {
               }, () => profileGeneration === ctx.route.profileGeneration);
             },
           });
-          return { host, runner };
+          return { host, runner: { ...runner, async stop(subject) {
+            assert.deepEqual(subject, target);
+            stop();
+            await runner.stop(subject);
+          } } };
         },
       });
       const assignment = await admitWorkspaceTurn({ ...original, runtimeContract: 'chickpea-v1' }, env);
@@ -99,7 +105,7 @@ for (const replaced of [false, true]) {
       const { run } = work.admitShadowRun(prepareSlackShadowAdmission({
         turn, assignment, sourceVisibility: 'private', admittedAt: Date.now(),
       }));
-      if (replaced) profileGeneration = 'replacement';
+      if (scenario === 'replaced') profileGeneration = 'replacement';
 
       const replies: string[] = [];
       const ok = async () => ({ ok: true });
@@ -114,13 +120,46 @@ for (const replaced of [false, true]) {
           stopStream: ok,
         },
       } as unknown as WebClient;
-      await runTurn(turn, assignment, env, {
+      const finish = t.mock.fn(async () => ({ stopperUserId: turn.userId, unread: 0, pullRequests: [], windingDown: false }));
+      const running = runTurn(turn, assignment, env, {
         client, appStores: stores, workStore: stores.work, runId: run.id, turnId: turn.eventId,
         usageRecordingEnabled: true, usageWriteBudgetMs: 250,
+        observationSignal: observing.signal,
+        workspaceStopRecorded: async () => stopped,
+        stopEnding: { finish },
+        onObservationStarted() {
+          stopped = scenario === 'stop during observation';
+          if (stopped || scenario === 'detach') observing.abort();
+        },
+        beforeDelivery: async () => {
+          if (scenario === 'stop before reply') stopped = true;
+          return undefined;
+        },
       });
+      if (scenario === 'detach') {
+        await assert.rejects(running, { recoveryRequired: true });
+        assert.equal(stop.mock.callCount(), 0);
+        assert.equal(finish.mock.callCount(), 0);
+        assert.deepEqual(replies, []);
+        return;
+      }
+      await running;
       const executions = work.listRunExecutions(run.id);
       const usage = await stores.usage.getOperationByRunId(run.id);
-      if (replaced) {
+      if (scenario.startsWith('stop ')) {
+        assert.equal(stop.mock.callCount(), 1);
+        assert.equal(finish.mock.callCount(), 1);
+        assert.equal(replies.length, 1);
+        assert.match(replies[0]!, /Stopped by/);
+        assert.doesNotMatch(replies[0]!, /ok 🌱/);
+        if (scenario === 'stop before launch') assert.equal(launch.mock.callCount(), 0);
+        assert.equal(executions[0]?.rawSettlementStatus,
+          scenario === 'stop before reply' ? 'whole_turn_succeeded' : 'whole_turn_stopped');
+        return;
+      }
+      assert.equal(stop.mock.callCount(), 0);
+      assert.equal(finish.mock.callCount(), 0);
+      if (scenario === 'replaced') {
         assert.deepEqual(replies, [AGENT_FAILURE_TEXT]);
         assert.equal(launch.mock.callCount(), 0);
         assert.deepEqual(executions, []);

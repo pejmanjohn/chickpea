@@ -1,4 +1,4 @@
-import { workspaceTurnRecovery } from './workspace-turn-host.ts';
+import { confirmWorkspaceRedelivery, workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureLog } from './turn-failure.ts';
 import type { WebClient } from '@slack/web-api';
 
@@ -264,13 +264,8 @@ export function createLedgerSlackRunHandler(
     if (claim.phase === 'delivery') {
       return deliverPersistedResponse(options, claim, job, client, attempt, now);
     }
-    const holdWorkspaceTurn = async (): Promise<RunDriverHandlerResult> => {
-      await options.turns.markRecoveryRequired(job.id, workspaceTurnRecovery);
-      await clearActiveWork(options, job);
-      return { kind: 'recovery_required', reasonCode: workspaceTurnRecovery };
-    };
     const workspace = job.assignment.workspaceTurnKey !== undefined;
-    if (workspace && job.attempts > 0) return holdWorkspaceTurn();
+    if (workspace && (job.attempts > 0 || job.stop)) return holdWorkspaceTurn(options, job);
     const runtimePlanDecision = job.runtimePlan && job.agentInstanceId
       ? {
           runtimePlan: job.runtimePlan,
@@ -311,6 +306,11 @@ export function createLedgerSlackRunHandler(
         runAttempt: claim.fencingToken,
         runFencingToken: claim.fencingToken,
         executionAuthority: 'ledger',
+        ...(workspace ? { workspaceStopRecorded: async () => {
+          const current = await options.turns.getPendingByRunId(claim.run.id);
+          if (current?.id !== job.id) throw new Error('Workspace turn unavailable.');
+          return current.stop?.role === 'stopped';
+        } } : {}),
         ...(runtimePlanDecision ? { runtimePlanDecision } : {}),
         onRuntimePlan: async (candidate) => {
           const decision = await options.turns.freezeRuntimePlan(job.id, candidate);
@@ -377,7 +377,7 @@ export function createLedgerSlackRunHandler(
         },
       });
     } catch (error) {
-      if (workspace) return holdWorkspaceTurn();
+      if (workspace) return classifyExecutionFailure(options, claim, job, client, attempt, now, failureLog, error);
       if (error instanceof AgentPromptFailure && error.recoveryRequired) {
         return deliverDurableRecoveryFailure(
           options, claim, job, client, installationContext,
@@ -478,6 +478,32 @@ async function deliverDurableRecoveryFailure(
   }
 }
 
+async function holdWorkspaceTurn(
+  options: LedgerSlackRunHandlerOptions, job: PendingTurnJob,
+): Promise<RunDriverHandlerResult> {
+  await options.turns.markRecoveryRequired(job.id, workspaceTurnRecovery);
+  await clearActiveWork(options, job);
+  return { kind: 'recovery_required', reasonCode: workspaceTurnRecovery };
+}
+
+async function workspaceDeliveryAllowed(
+  options: LedgerSlackRunHandlerOptions, claim: InteractiveRunClaim, job: PendingTurnJob,
+  run: RunRecord, method: string, renderedPayload: string,
+) {
+  if (job.stop || !options.platformEnv || !run.policyApprovedOutputRef || !run.deliveryAttemptId ||
+      run.fencingToken !== claim.fencingToken || run.status !== 'response_ready' || run.deliveryStatus !== 'failed' ||
+      method !== run.deliveryMethod || (method !== 'slack_chat_post_message' && method !== 'slack_chat_stream')) return false;
+  const execution = await options.work.latestRunExecution(run.id);
+  if (!execution || execution.outcome !== 'succeeded' || execution.rawSettlementStatus !== 'whole_turn_succeeded') return false;
+  const approved = await options.work.getContent(run.policyApprovedOutputRef);
+  if (!approved?.body) return false;
+  return confirmWorkspaceRedelivery({
+    env: options.platformEnv, turn: job.turn, assignment: job.assignment, turnId: job.id,
+    execution: { runId: run.id, executionId: execution.id, fence: claim.fencingToken },
+    approvedOutput: approved.body, renderedPayload,
+  });
+}
+
 async function deliverPersistedResponse(
   options: LedgerSlackRunHandlerOptions,
   claim: InteractiveRunClaim,
@@ -501,6 +527,12 @@ async function deliverPersistedResponse(
   let presentation = await options.presentationState?.getRunPresentation(claim.run.id);
   let renderedBody = rendered.body;
   let renderedMethod = persistedDeliveryMethod(renderedBody);
+  // A confirmed failure may retry only the original render, with fresh
+  // permission from its host. No launch, new prompt or file fallback.
+  if (job.assignment.workspaceTurnKey !== undefined &&
+      !await workspaceDeliveryAllowed(options, claim, job, run, renderedMethod, renderedBody).catch(() => false)) {
+    return holdWorkspaceTurn(options, job);
+  }
   if (renderedMethod === 'slack_files_complete' && run.deliveryStatus === 'failed' &&
       run.safeFailureCode === 'slack_files_complete_failed') {
     // The durable Slack rejection proves the file completion did not publish.
@@ -893,6 +925,12 @@ async function classifyExecutionFailure(
   error?: unknown,
 ): Promise<RunDriverHandlerResult> {
   const run = await options.work.getRun(claim.run.id);
+  // Only Work's terminal receipt or a confirmed rejection can resolve a
+  // workspace exception automatically. Never requeue model execution.
+  if (job.assignment.workspaceTurnKey !== undefined && run?.status !== 'settled' &&
+      !(run?.status === 'response_ready' && run.deliveryStatus === 'failed')) {
+    return holdWorkspaceTurn(options, job);
+  }
   if (!run) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);
     await options.turns.markError(job.id);

@@ -284,7 +284,7 @@ export async function executeTurnJob(
   // The judgment's Clef calls go now, beside the installation's resolution
   // and the fold claim, instead of after them. A web turn's text is
   // classified only once its authorization below has passed, by its judgment.
-  const workspace = job.assignment.workspaceTurnKey !== undefined && !stoppedBeforeDispatch;
+  const workspace = job.assignment.workspaceTurnKey !== undefined;
   const earlyJudgment = stoppedBeforeDispatch || job.assignment.modelUnavailable || isWebConversationId(job.turn.channelId)
     ? undefined
     : ports.startJudgment?.(job.turn, job.assignment, ports.env);
@@ -677,6 +677,7 @@ export async function executeTurnJob(
       },
       ...(replayText === undefined ? {} : { replayText }),
       locallyStopped: () => job.stop?.role === 'stopped' || options.locallyStopped?.() === true,
+      ...(workspace ? { workspaceStopRecorded: async () => await options.stopRecorded?.() === true } : {}),
       stopEnding: stoppedEnding,
       ...(job.previousStop ? { previousStop: job.previousStop } : {}),
       beforeDelivery: persistSandboxProgress,

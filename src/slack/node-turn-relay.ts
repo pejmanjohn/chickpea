@@ -587,7 +587,7 @@ function createNodeThreadDrain(
           return refusedWebTurn;
         }
       }
-      const workspace = job.assignment.workspaceTurnKey !== undefined && !stoppedBeforeDispatch;
+      const workspace = job.assignment.workspaceTurnKey !== undefined;
       const attempt = job.attempts + 1;
       let deferredTerminal = false;
       let terminalDelivered = false;
@@ -805,6 +805,8 @@ function createNodeThreadDrain(
           },
           onFrontDeskHandoff: (request) => { frontDeskHandoff = request; },
           ...(stoppedEnding ? { stopEnding: stoppedEnding } : {}),
+          ...(workspace ? { workspaceStopRecorded: async () =>
+            (await turnJobView?.(job.id))?.job?.stop?.role === 'stopped' } : {}),
           ...(job.previousStop ? { previousStop: job.previousStop } : {}),
           onDeferredTerminal: async () => {
             deferredTerminal = true;

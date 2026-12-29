@@ -355,6 +355,8 @@ export interface RunTurnOptions {
   observationSignal?: AbortSignal;
   /** Synchronous Stop check at the progressive Slack write boundary. */
   locallyStopped?: () => boolean;
+  /** Check the latest stored Stop independently of observer cancellation. */
+  workspaceStopRecorded?: () => Promise<boolean>;
   /** The durable receipt exists and this attempt is now only observing. */
   onObservationStarted?: () => void;
   /** Explicit lease fence for a ledger-authoritative attempt. */
@@ -1418,9 +1420,10 @@ async function runTurnAttempt(
     if (pinned && !skipMemory && platformEnv && memoryEpoch && options.runId && options.turnId &&
         !held && !options.flueDispatch?.dispatchEnvelope && !options.flueDispatch?.dispatchReceipt &&
         !options.flueDispatch?.flueSettlement && !isWebConversationId(turn.channelId)) {
+      const stopped = async () => options.locallyStopped?.() === true || await options.workspaceStopRecorded?.() === true;
       workspace = await resumeWorkspaceTurn({
         env: platformEnv, assignment, turn, memoryEpoch: await memoryEpoch,
-      }).catch(() => undefined);
+      }, stopped).catch(() => undefined);
     }
     const [preparedMemory, frozen] = await Promise.all([
       memory,
@@ -1976,17 +1979,19 @@ async function runTurnAttempt(
    * receipt goes, through the ordinary delivery finish. No failure text, and
    * no replayed pull-request answer: what already happened is in the note.
    */
-  const endStopped = async (facts: SlackStopNoteFacts): Promise<void> => {
+  const endStopped = async (facts: SlackStopNoteFacts, alreadySettled = false): Promise<void> => {
     stoppedEnding = true;
     await agentViewPresentation?.recordExecutionStopped().catch(() => {
       console.warn('[chickpea] stopped Slack plan rows could not be recorded');
     });
-    await workLifecycle?.settleExecution({
-      outcome: 'failed',
-      rawStatus: 'flue_stopped',
-      safeFailureCode: 'run_stopped',
-    });
-    await usageRecorder?.recordStopped();
+    if (!alreadySettled) {
+      await workLifecycle?.settleExecution({
+        outcome: 'failed',
+        rawStatus: workspace ? 'whole_turn_stopped' : 'flue_stopped',
+        safeFailureCode: 'run_stopped',
+      });
+      await usageRecorder?.recordStopped();
+    }
     await statusTurn.prepareFinal();
     const midRunReplies = await agentViewPresentation?.midRunReplies().catch(() => undefined) ?? [];
     await presenter.deliverFinal(
@@ -2630,7 +2635,14 @@ async function runTurnAttempt(
                 options.onObservationStarted?.();
               },
               onSettlementObserved,
-            }).catch(error => {
+            }).catch(async error => {
+              const stopped = await workspace.stopIfRequested().catch(() => {
+                throw new AgentPromptFailure('agent', 500, true);
+              });
+              if (stopped) {
+                if (options.stopEnding) throw new AgentRunAborted();
+                throw new AgentPromptFailure('agent', 500, true);
+              }
               if (dispatched) throw new AgentPromptFailure('agent', 500, true);
               throw error;
             });
@@ -2776,6 +2788,7 @@ async function runTurnAttempt(
             await endStopped(facts);
             return;
           }
+          if (workspace) throw new AgentPromptFailure('agent', 500, true);
           stopping = false;
         }
         await agentViewPresentation?.recordExecutionFailure(
@@ -3053,7 +3066,16 @@ async function runTurnAttempt(
     const approvals = terminalResult === 'answer' && surfaceState.executeUiSurface
       ? findHostApprovals(approvalTurn).catch(() => [])
       : undefined;
-    await workspace?.confirmDelivery();
+    if (workspace) {
+      if (await workspace.stopIfRequested()) {
+        stopping = true;
+        const facts = await options.stopEnding?.finish();
+        if (!facts) throw new AgentPromptFailure('agent', 500, true);
+        await endStopped(facts, true);
+        return;
+      }
+      await workspace.confirmDelivery();
+    }
     await presenter.deliverFinal(
       text,
       workspace ? 'plain_text' : 'markdown',
