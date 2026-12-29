@@ -1,0 +1,308 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import {
+  createWholeTurnDriver, wholeTurnHost, wholeTurnTarget,
+  type WholeTurnAnswer, type WholeTurnInput, type WholeTurnJournal,
+  type WholeTurnReceipt, type WholeTurnRunner, type WholeTurnTarget,
+} from '../src/slack/whole-turn-driver.ts';
+
+function request(): WholeTurnInput {
+  return {
+    route: {
+      version: 1, executor: 'antigravity-acp', payer: 'member-subscription', surface: 'direct_message',
+      installationId: 'install', workspaceId: 'workspace', memberId: 'member', agentId: 'agent', agentRevision: 'a1',
+      profileRef: 'profile', profileGeneration: 'g1', runnerId: 'runner', policyRevision: 'p1', catalogRevision: 'c1',
+      model: 'gemini-4-neon', effort: 'low',
+    },
+    execution: { runId: 'run', executionId: 'execution', fence: 1 },
+    message: 'private question', conversationKey: 'dm', turnId: 'turn', requestedModel: 'gemini-4-neon',
+  };
+}
+
+function receipt({ key, digest, runnerId, profileGeneration }: WholeTurnTarget): WholeTurnReceipt {
+  return { key, digest, runnerId, profileGeneration, receiptId: 'receipt' };
+}
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE records (id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  const read = db.prepare('SELECT body FROM records WHERE id=?');
+  const save = db.prepare('INSERT OR REPLACE INTO records VALUES (?, ?)');
+  const active = {
+    fence: 1, linked: true,
+    identity: { target: wholeTurnTarget(request()), actorId: 'member', ownerId: 'member', conversationKey: 'dm', turnId: 'turn', route: request().route },
+  };
+  const events: string[] = [];
+  const journal: WholeTurnJournal = {
+    async edit(target, change) {
+      assert.equal(target.fence, active.fence, 'stale execution');
+      const admitted = { ...active.identity.target, fence: active.fence };
+      if (target.key !== admitted.key || target.digest !== admitted.digest ||
+          target.runnerId !== admitted.runnerId || target.profileGeneration !== admitted.profileGeneration) {
+        throw new Error('authority conflict');
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const row = read.get(target.key);
+        const { entry, result } = change(row ? JSON.parse(String(row.body)) : undefined);
+        if (entry) save.run(target.key, JSON.stringify(entry));
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const terminal: WholeTurnAnswer = {
+    text: 'answer', returnedModel: null, usage: { inputTokens: 4, outputTokens: null, totalTokens: null },
+  };
+  const runner: WholeTurnRunner = {
+    async start(target) { events.push('start'); return receipt(target); },
+    async lookup(target) { events.push('lookup'); return receipt(target); },
+    async observe() { events.push('observe'); return terminal; },
+    async stop() { events.push('stop'); },
+  };
+  const host = () => wholeTurnHost(journal, async target =>
+    active.linked && target.fence === active.fence
+      ? { ...active.identity, target: { ...active.identity.target, fence: active.fence } }
+      : undefined);
+  // Each invocation gets a fresh coordinator. Only SQLite and the host survive.
+  const driver = () => createWholeTurnDriver(host(), runner);
+  return { driver, runner, terminal, active, events, host, read, save };
+}
+
+test('a lost acknowledgement reattaches under the new fence and terminal replay touches no runner', async t => {
+  const f = fixture(t);
+  const input = request();
+  const first = wholeTurnTarget(input);
+  f.runner.start = async () => { f.events.push('sent'); throw new Error('ack lost'); };
+  await assert.rejects(f.driver().execute(input), { message: 'Whole-turn runner unavailable.' });
+  assert(!String(f.read.get(first.key)?.body).includes(input.message));
+  input.execution.fence = ++f.active.fence;
+  assert.equal(wholeTurnTarget(input).key, first.key);
+  await assert.rejects(f.driver().stop(first), /stale execution/);
+  const answer = await f.driver().execute(input);
+  assert.deepEqual(f.events, ['sent', 'lookup', 'observe']);
+  assert.equal(answer.usageCompleteness, 'partial');
+  assert.equal(answer.returnedModel, null);
+  assert.equal(answer.reportedUsage?.outputTokens, null);
+  assert(!('flueSubmissionRef' in answer));
+  assert.deepEqual(await f.driver().execute(input), answer);
+  assert.deepEqual(f.events, ['sent', 'lookup', 'observe']);
+  f.active.linked = false;
+  await assert.rejects(f.driver().execute(input), /authority/);
+});
+
+test('an unknown lookup, conflicting input or unsupported record cannot start again', async t => {
+  const f = fixture(t);
+  const input = request();
+  const key = wholeTurnTarget(input).key;
+  await f.host().claim(wholeTurnTarget(input));
+  f.runner.lookup = async () => { f.events.push('unknown'); return undefined; };
+  await assert.rejects(f.driver().execute(input), /unknown/);
+  await assert.rejects(f.driver().execute({ ...input, message: 'changed' }), /conflict/);
+  f.save.run(key, JSON.stringify({ version: 77, checkpoint: { kind: 'reserved' } }));
+  await assert.rejects(f.driver().execute(input), /Invalid whole-turn record/);
+  assert.deepEqual(f.events, ['unknown']);
+});
+
+test('a second observer racing an outstanding send cannot submit again', async t => {
+  const f = fixture(t);
+  const input = request();
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.runner.start = async target => {
+    f.events.push('start');
+    started.resolve();
+    await release.promise;
+    return receipt(target);
+  };
+  f.runner.lookup = async () => undefined;
+  const first = f.driver().execute(input);
+  await started.promise;
+  await assert.rejects(f.driver().execute(input), /unknown/);
+  release.resolve();
+  assert.equal((await first).text, 'answer');
+  assert.deepEqual(f.events, ['start', 'observe']);
+});
+
+test('a stopped key refuses a late receipt, result and any later start', async t => {
+  for (const phase of ['before', 'sending', 'reading']) {
+    const f = fixture(t);
+    const input = request();
+    const stop = () => f.driver().stop(wholeTurnTarget(input));
+    if (phase === 'before') await stop();
+    if (phase === 'sending') f.runner.start = async target => { await stop(); return receipt(target); };
+    if (phase === 'reading') f.runner.observe = async () => { await stop(); return f.terminal; };
+    await assert.rejects(f.driver().execute(input), /stopped|refused/);
+    await assert.rejects(f.driver().execute(input), /stopped/);
+    assert.equal(f.events.at(-1), 'stop');
+    assert.equal(f.events.filter(e => e === 'start').length, phase === 'reading' ? 1 : 0);
+  }
+});
+
+test('detaching an observer preserves the receipt without stopping the turn', async t => {
+  const f = fixture(t);
+  const controller = new AbortController();
+  const observe = f.runner.observe;
+  f.runner.observe = async () => { controller.abort(); return f.terminal; };
+  await assert.rejects(f.driver().execute({ ...request(), observationSignal: controller.signal }), { name: 'AbortError' });
+  f.runner.observe = observe;
+  await f.driver().execute(request());
+  assert.deepEqual(f.events, ['start', 'observe']);
+});
+
+test('current ownership, actor, route, audience and execution must agree before any runner access', async t => {
+  for (const change of [
+    { actorId: 'admin' }, { ownerId: 'other' }, { conversationKey: 'other' }, { turnId: 'other' },
+    ...['installationId', 'workspaceId', 'memberId', 'agentRevision', 'profileGeneration', 'profileRef',
+      'catalogRevision', 'policyRevision', 'runnerId'].map(key => ({ route: { ...request().route, [key]: 'other' } })),
+  ]) {
+    const f = fixture(t);
+    Object.assign(f.active.identity, change);
+    await assert.rejects(f.driver().execute(request()), /authority/);
+    assert.deepEqual(f.events, []);
+  }
+  const f = fixture(t);
+  for (const patch of [{ payer: 'platform-credit' }, { surface: 'channel_thread' }, { executor: 'flue' },
+    { version: 2 }, { model: 'unknown' }, { token: 'forbidden' }, { profileRef: '' }]) {
+    const input = request();
+    Object.assign(input.route, patch);
+    await assert.rejects(f.driver().execute(input), /Invalid whole-turn record/);
+  }
+  await assert.rejects(f.driver().execute({ ...request(), dispatchAllowed: async () => false }), /refused/);
+  assert.deepEqual(f.events, []);
+});
+
+test('a foreign receipt and late revocation cannot disclose an answer', async t => {
+  for (const key of ['runnerId', 'key', 'digest', 'profileGeneration']) {
+    const f = fixture(t);
+    f.runner.start = async target => ({ ...receipt(target), [key]: 'b'.repeat(64) });
+    await assert.rejects(f.driver().execute(request()), /mismatch/);
+    assert.deepEqual(f.events, []);
+  }
+  const f = fixture(t);
+  f.runner.observe = async () => { f.active.linked = false; return f.terminal; };
+  await assert.rejects(f.driver().execute({ ...request(), onSettlementObserved: () => assert.fail() }), /authority/);
+  assert(!String(f.read.get(wholeTurnTarget(request()).key)?.body).includes('answer'));
+});
+
+test('reject blank, oversized, model-switched and unrelated terminal data', async t => {
+  for (const patch of [{ text: ' ' }, { text: 'x'.repeat(16_385) }, { returnedModel: 'other' },
+    { usage: { inputTokens: -1, outputTokens: 0, totalTokens: null } }, { toolCall: 'hidden' }]) {
+    const f = fixture(t);
+    Object.assign(f.terminal, patch);
+    await assert.rejects(f.driver().execute(request()), /Invalid whole-turn record/);
+  }
+});
+
+test('the host binds the original input before claiming, including the installation and execution', async t => {
+  const f = fixture(t);
+  const input = request();
+  const original = wholeTurnTarget(input);
+  for (const changed of [
+    { ...input, message: 'different' },
+    { ...input, execution: { ...input.execution, runId: 'different' } },
+    { ...input, execution: { ...input.execution, executionId: 'different' } },
+    { ...input, route: { ...input.route, installationId: 'different' } },
+  ]) {
+    const other = wholeTurnTarget(changed);
+    if (input.message === changed.message) assert.notEqual(other.key, original.key);
+    assert.notEqual(other.digest, original.digest);
+    await assert.rejects(f.driver().execute(changed), /authority/);
+    assert.equal(f.read.get(other.key), undefined);
+  }
+  assert.deepEqual(f.events, []);
+});
+
+test('a Stop during the final authority read withholds both a fresh and a replayed settlement', async t => {
+  for (const replay of [false, true]) {
+    const f = fixture(t);
+    const input = request();
+    if (replay) await f.driver().execute(input);
+    const host = f.host();
+    const current = host.current;
+    let claimed = false;
+    const claim = host.claim;
+    host.claim = async target => {
+      claimed = true;
+      return claim(target);
+    };
+    host.current = async target => {
+      if (claimed && String(f.read.get(target.key)?.body).includes('"settled"')) await f.driver().stop(target);
+      return current(target);
+    };
+    const driver = createWholeTurnDriver(host, f.runner);
+    await assert.rejects(driver.execute({ ...input, onSettlementObserved: () => assert.fail() }), /stopped/);
+    assert.deepEqual(f.events, ['start', 'observe', 'stop']);
+  }
+});
+
+test('a corrupt saved receipt cannot be repaired by a new observation', async t => {
+  const f = fixture(t);
+  const input = request();
+  const target = wholeTurnTarget(input);
+  await f.driver().execute(input);
+  const row = JSON.parse(String(f.read.get(target.key)?.body));
+  row.checkpoint.receipt.profileGeneration = 'different';
+  f.save.run(target.key, JSON.stringify(row));
+  await assert.rejects(f.driver().execute(input), /mismatch/);
+  assert.deepEqual(f.events, ['start', 'observe']);
+});
+
+test('terminal usage preserves cache counts, never infers missing counts and omits empty usage', async t => {
+  const f = fixture(t);
+  f.terminal.usage = { inputTokens: 9, outputTokens: 2, totalTokens: 16, cacheReadTokens: 5, cacheWriteTokens: null };
+  const input = request();
+  const first = await f.driver().execute(input);
+  assert.equal(first.usageCompleteness, 'complete');
+  assert.deepEqual(first.reportedUsage, f.terminal.usage);
+  first.reportedUsage!.inputTokens = 88;
+  assert.deepEqual((await f.driver().execute(input)).reportedUsage, f.terminal.usage);
+  for (const count of [null, 0]) {
+    const empty = fixture(t);
+    empty.terminal.usage = { inputTokens: count, outputTokens: count, totalTokens: count };
+    const value = await empty.driver().execute(input);
+    assert.equal(value.reportedUsage, null);
+    assert.equal(value.usageCompleteness, 'not_reported');
+  }
+});
+
+test('Stop is bound to the admitted input even before claim, and can retry after a transport failure', async t => {
+  const f = fixture(t);
+  const target = wholeTurnTarget(request());
+  await assert.rejects(f.driver().stop({ ...target, digest: 'a'.repeat(64) }), /conflict/);
+  assert.equal(f.read.get(target.key), undefined);
+  assert.deepEqual(f.events, []);
+  const stop = f.runner.stop;
+  f.runner.stop = async () => { throw new Error('sensitive diagnostic'); };
+  await assert.rejects(f.driver().stop(target), { message: 'Whole-turn runner unavailable.' });
+  await assert.rejects(f.driver().execute(request()), /stopped/);
+  f.runner.stop = stop;
+  await f.driver().stop(target);
+  assert.deepEqual(f.events, ['stop']);
+});
+
+test('the request and callbacks are captured before the first authority lookup', async t => {
+  const f = fixture(t);
+  const input = request();
+  input.onDispatchSent = () => f.events.push('dispatched');
+  input.onObservationStarted = () => f.events.push('attached');
+  input.onSettlementObserved = result => {
+    f.events.push('settled');
+    result.reportedUsage!.inputTokens = 1000;
+  };
+  f.runner.start = async target => {
+    assert.equal(target.digest, wholeTurnTarget(request()).digest);
+    return receipt(target);
+  };
+  const flight = f.driver().execute(input);
+  input.message = 'changed after admission';
+  input.route.memberId = 'other';
+  input.onDispatchSent = () => assert.fail();
+  assert.equal((await flight).reportedUsage?.inputTokens, 4);
+  assert.deepEqual(f.events, ['dispatched', 'attached', 'observe', 'settled']);
+});
