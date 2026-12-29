@@ -96,7 +96,7 @@ export function peer(fault = '', read?: ReadBridge, lookup = 'get_shipment') {
         if (fault === 'oversize') { stdout.write(Buffer.alloc(524_289)); return; }
         if (fault === 'switched') update({ sessionUpdate: 'current_mode_update', currentModeId: 'other' });
         if (fault === 'rpc') return send({ id, error: { code: -32000, message: 'private diagnostic' } });
-        if (mounted) return requestOrder('call', 'P-481');
+        if (mounted && fault !== 'context') return requestOrder('call', 'P-481');
         if (fault !== 'blank') text('ok 🌱');
         finish();
       } else if (method === 'session/cancel' && fault !== 'unresponsive') {

@@ -19,9 +19,14 @@ export interface ApprovedRead {
   execute(signal: AbortSignal): Promise<{ output: string; expectedReply: string }>;
 }
 
+/** Synchronous, side-effect-free check of the entire terminal answer. */
+type ReviewReply = (text: string) => boolean;
 type ReadResult = { output: string } & (
-  | { expectedReply: string; more?: never }
-  | { more: true; expectedReply?: never }
+  | { expectedReply: string; more?: never; reviewReply?: never }
+  | { more: true; expectedReply?: never; reviewReply?: never }
+  // The agent can finish here or ask for another read. Each new read
+  // replaces this check, so bind it to all evidence needed for the answer.
+  | { reviewReply: ReviewReply; expectedReply?: never; more?: never }
 );
 type ExecuteRead = (signal: AbortSignal) => Promise<ReadResult>;
 
@@ -32,6 +37,8 @@ type ExecuteRead = (signal: AbortSignal) => Promise<ReadResult>;
  * result screening and the decision to allow another read. */
 export interface ApprovedReadCatalog {
   tools: readonly { name: string; description: string; inputSchema: Data }[];
+  /** Omit to require at least one read, even if the agent already has context. */
+  reviewWithoutRead?: ReviewReply;
   /** Decline a read that would need more calls than remainingAfter allows. */
   prepare(name: string, args: Data, call: { callId: string; remainingAfter: number }): ExecuteRead | undefined;
 }
@@ -90,8 +97,9 @@ export function openReadCatalog(catalog: ApprovedReadCatalog, access: Access) {
 
 async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxReads: number) {
   const { signal: lifetime, authorize } = access;
-  const { tools } = catalog;
-  if (!tools.length || tools.length > 128 || new Set(tools.map(tool => tool.name)).size !== tools.length ||
+  const { tools, reviewWithoutRead } = catalog;
+  if ((reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') ||
+      !tools.length || tools.length > 128 || new Set(tools.map(tool => tool.name)).size !== tools.length ||
       tools.some(tool => !tool.name.trim() || !tool.description.trim() || tool.description.length > 1024 ||
         tool.inputSchema.type !== 'object' || Object.hasOwn(record(tool.inputSchema.properties) ?? {}, 'toolSummary'))) {
     throw new Error('Unavailable read.');
@@ -118,7 +126,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
   const calls = new Set<string>();
   let pending: { id: string; alias: string; args: Data; execute: ExecuteRead } | undefined;
   let stage: 'ready' | 'permitted' | 'reading' | 'released' | 'done' = 'ready';
-  let expected: string | undefined;
+  let approval: string | ReviewReply | undefined = reviewWithoutRead;
   let requests = 0;
 
   function ready() {
@@ -157,17 +165,18 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
     });
     if (!execute || !ready()) return;
     calls.add(toolId);
+    approval = undefined;
     pending = { id: toolId, alias, args, execute };
     stage = 'permitted';
     return id;
   }
 
   // A second call needs both a screened HTTP result and the matching ACP
-  // completion. A final result permanently closes the catalog to new calls.
+  // completion. An exact reply permanently closes the catalog to new calls.
   function complete(toolId: string) {
     if (signal.aborted || stage !== 'released' || pending?.id !== toolId) return false;
     pending = undefined;
-    stage = expected === undefined ? 'ready' : 'done';
+    stage = typeof approval === 'string' || calls.size === maxReads ? 'done' : 'ready';
     return true;
   }
 
@@ -218,12 +227,14 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       // signal and deadline, outside the socket's slow-upload timeout.
       req.socket.setTimeout(0);
       const result = await permitted.execute(signal);
-      const { output, expectedReply } = result;
+      const { output, expectedReply, reviewReply } = result;
       if (result.more === true) {
-        if (expectedReply !== undefined || calls.size >= maxReads) return refuse();
-      } else if (!validText(expectedReply)) return refuse();
+        if (expectedReply !== undefined || reviewReply !== undefined || calls.size >= maxReads) return refuse();
+      } else if (reviewReply !== undefined) {
+        if (typeof reviewReply !== 'function' || expectedReply !== undefined || result.more !== undefined) return refuse();
+      } else if (result.more !== undefined || !validText(expectedReply)) return refuse();
       if (!validText(output) || !await allowed() || res.destroyed) return refuse();
-      expected = expectedReply;
+      approval = expectedReply ?? reviewReply;
       stage = 'released';
       return reply({ result: { content: [{ type: 'text', text: output }] } });
     } catch {
@@ -241,7 +252,16 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
   }
   function revoke() {
     stop.abort();
-    expected = undefined;
+    approval = undefined;
+  }
+  function released() {
+    return !signal.aborted && (typeof approval === 'string' ||
+      (typeof approval === 'function' && (stage === 'ready' || stage === 'done')));
+  }
+  function accepts(text: string) {
+    if (!released() || !validText(text)) return false;
+    if (typeof approval !== 'function') return text === approval;
+    return approval(text) === true && !signal.aborted;
   }
   let closing: Promise<void> | undefined;
   return {
@@ -250,8 +270,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       headers: [{ name: 'Authorization', value: credential.toString() }],
     },
     ready, permission, complete,
-    released: () => !signal.aborted && expected !== undefined,
-    accepts: (text: string) => !signal.aborted && expected !== undefined && text === expected,
+    released, accepts,
     revoke,
     close() {
       revoke();
