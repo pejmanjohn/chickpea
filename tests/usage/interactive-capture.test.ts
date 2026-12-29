@@ -230,6 +230,37 @@ test('the run\'s write steps are written with its terminal, from the stream or a
   }
 });
 
+test('a cache-only terminal records one measurement with unknown aggregate usage on replay', async t => {
+  const store = new SqliteUsageStore(':memory:');
+  t.after(() => store.close());
+  const events: UsagePersistenceEvent[] = [];
+  const options = {
+    turn, assignment, requestedModel: assignment.model!, store,
+    onPersistence: (event: UsagePersistenceEvent) => events.push(event),
+    operationId: 'msg_cache_only', executionId: 'exec_cache_only', now: () => 2_000_000,
+  };
+  const result = success({
+    usageCompleteness: 'not_reported',
+    reportedUsage: { inputTokens: null, outputTokens: null, totalTokens: null, cacheReadTokens: 7, cacheWriteTokens: 5 },
+  });
+  for (const delivery of [options, { ...options, replaySettlementAt: 2_000_000 }]) {
+    const recorder = new InteractiveUsageRecorder(delivery);
+    await recorder.admit();
+    await recorder.recordSuccess(result);
+  }
+  assert.deepEqual(events.filter(e => e.phase === 'terminal').map(e => e.outcome), ['recorded', 'recorded']);
+  const detail = await store.getOperation(options.operationId);
+  assert(detail);
+  assert.equal(detail.operation.status, 'completed');
+  assert.equal(detail.measurements.length, 1);
+  const row = detail.measurements[0]!;
+  assert.equal(row.usageCompleteness, 'not_reported');
+  assert.equal(row.usageUnknownReason, 'usage_not_reported');
+  assert.deepEqual([row.inputTokens, row.outputTokens, row.totalTokens], [null, null, null]);
+  assert.deepEqual([row.cacheReadTokens, row.cacheWriteTokens], [7, 5]);
+  assert.equal(row.estimateAmountMicros, null);
+});
+
 test('delivery recovery preserves the original usage timestamp, execution link, and totals', async () => {
   const store = new SqliteUsageStore(':memory:');
   const events: UsagePersistenceEvent[] = [];
