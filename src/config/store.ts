@@ -2008,7 +2008,9 @@ export class ConfigStoreLogic {
         role = excluded.role,
         text = excluded.text,
         agent_id = excluded.agent_id,
-        whole_turn = excluded.whole_turn,
+        whole_turn = CASE WHEN excluded.agent_id = config_slack_public_context.agent_id
+          THEN COALESCE(excluded.whole_turn, config_slack_public_context.whole_turn)
+          ELSE excluded.whole_turn END,
         content_version_ts = excluded.content_version_ts,
         author_kind = COALESCE(excluded.author_kind, config_slack_public_context.author_kind),
         author_id = COALESCE(excluded.author_id, config_slack_public_context.author_id),

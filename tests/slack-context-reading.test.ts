@@ -703,6 +703,27 @@ test('a returning transcript sees the intervening whole-turn replies once, withi
   });
 });
 
+test('a DM continues with its own whole-turn reply across roots and a later update of the same post', async () => {
+  await withStore(async store => {
+    const request = turn({ channelId: 'D1', channelType: 'im', source: 'dm_message', contextMode: 'dm_history' });
+    const previous = { ...request, threadTs: '1002.000100' };
+    const ordinary = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall' } as const;
+    const workspace = { ...ordinary, workspaceTurnKey: 'synthetic' };
+    const messageTs = '1005.000100';
+    await recordDeliveredSlackAgentMessage(store, previous, workspace, { messageTs, text: 'First answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, ordinary, { messageTs, text: 'Updated answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, ordinary, { messageTs: '1006.000100', text: 'Ordinary answer' });
+    await recordDeliveredSlackAgentMessage(store, previous, { ...workspace, agentId: 'agent_other' },
+      { messageTs: '1007.000100', text: 'Other Agent' });
+    const context = await assembleRetainedSlackContext({
+      mode: 'dm_history', truncated: false, degradations: [], messages: [],
+    }, request, { store, agentId: ordinary.agentId });
+    const delta = slackContextSinceWatermark(context, '1004.000100', ordinary.agentId);
+    assert.deepEqual(delta.messages.map(row => row.text), ['Updated answer', request.text]);
+    assert.equal(delta.messages[0]?.rootTs, previous.threadTs);
+  });
+});
+
 test('a newer Slack edit keeps the provenance of a whole-turn answer', async () => {
   await withStore(async (store) => {
     const assignment = { runtimeContract: 'chickpea-v1', agentId: 'agent_oncall', workspaceTurnKey: 'synthetic' } as const;
