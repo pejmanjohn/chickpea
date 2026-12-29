@@ -222,6 +222,25 @@ export function createWorkspaceTurnDriver(
   return driver(host, runner, workspaceTurnRoute);
 }
 
+async function authorizeTurn(
+  host: WholeTurnHost, schema: typeof route | typeof workspaceTurnRoute,
+  { target, plan, conversationKey, turnId }: Pick<ReturnType<typeof bind>, 'target' | 'plan' | 'conversationKey' | 'turnId'>,
+) {
+  const live = await host.current(target);
+  if (!live || live.actorId !== plan.memberId || (plan.version === 1 && live.ownerId !== plan.memberId) ||
+      JSON.stringify(checked(targetSchema, live.target)) !== JSON.stringify(target) ||
+      live.conversationKey !== conversationKey || live.turnId !== turnId ||
+      JSON.stringify(checked(schema, live.route)) !== JSON.stringify(plan)) {
+    throw new WholeTurnFailure('authority');
+  }
+}
+
+/** The host may have withdrawn the job while Slack delivery was being prepared. */
+export function confirmWorkspaceReply(host: WholeTurnHost, input: WholeTurnInput<WorkspaceTurnRoute>) {
+  const bound = bind(input, workspaceTurnRoute);
+  return () => authorizeTurn(host, workspaceTurnRoute, bound);
+}
+
 function driver(
   host: WholeTurnHost, runner: WholeTurnRunner, schema: typeof route | typeof workspaceTurnRoute,
 ): TurnDriver<WholeTurnInput<Plan>, WholeTurnTarget> {
@@ -229,15 +248,7 @@ function driver(
     async execute(input) {
       const { target, plan, conversationKey, turnId, message } = bind(input, schema);
       const { observationSignal, dispatchAllowed, onDispatchSent, onObservationStarted, onSettlementObserved } = input;
-      async function authorize() {
-        const live = await host.current(target);
-        if (!live || live.actorId !== plan.memberId || (plan.version === 1 && live.ownerId !== plan.memberId) ||
-            JSON.stringify(checked(targetSchema, live.target)) !== JSON.stringify(target) ||
-            live.conversationKey !== conversationKey || live.turnId !== turnId ||
-            JSON.stringify(checked(schema, live.route)) !== JSON.stringify(plan)) {
-          throw new WholeTurnFailure('authority');
-        }
-      }
+      const authorize = () => authorizeTurn(host, schema, { target, plan, conversationKey, turnId });
       observationSignal?.throwIfAborted();
       await authorize();
       let prepared = false;

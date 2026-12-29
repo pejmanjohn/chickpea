@@ -18426,7 +18426,8 @@
           "array": "#AgentTeammate"
         },
         "threadGuest?": "true",
-        "workspaceId": "string"
+        "workspaceId": "string",
+        "workspaceTurnKey?": "string"
       }
     },
     "RetainGatewayInstallationInput": {

@@ -1,3 +1,4 @@
+import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 import { TurnFailureRecord } from './turn-failure-record.ts';
 import { NamedError } from '../core-error.ts';
 import { engineEnv } from '../config/installation-admission.ts';
@@ -229,6 +230,7 @@ const LOGGABLE_TURN_RECOVERY_REASONS = new Set([
   'slack_installation_unavailable',
   'slack_presentation_effect_unresolved',
   'stored_turn_unreadable',
+  workspaceTurnRecovery,
 ]);
 
 /** A pending job the alarm should run, decoded from its row. */
@@ -1205,7 +1207,7 @@ export class TurnJobStoreLogic {
     } catch {
       return none;
     }
-    if (headAssignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) return none;
+    if (headAssignment.workspaceTurnKey !== undefined || headAssignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) return none;
     // A follow-up can come from another member. The head still belongs to its admitted requester.
     if (head.runtime_source === 'native_engine' && (head.frozen_actor ?? undefined) !== headTurn.actorMembershipId) return none;
     let confirmed = 0;
@@ -1326,7 +1328,7 @@ export class TurnJobStoreLogic {
         break;
       }
       if (runnerKeyOf({ turn, assignment }) !== runnerKey) continue;
-      if (assignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) break;
+      if (assignment.workspaceTurnKey !== undefined || assignment.modelRoute?.payer === 'workspace-subscription' && engineEnv(this.db)) break;
       if (isEditTurn(turn)) {
         if (group.has(turn.messageTs)) continue;
         break;

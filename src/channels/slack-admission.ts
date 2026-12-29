@@ -1,3 +1,4 @@
+import { admitWorkspaceTurn } from '../slack/workspace-turn-host.ts';
 import { errorFacts } from '../observability/error-facts.ts';
 import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
@@ -200,7 +201,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // so attach the same non-secret credential attribution at admission time.
   // A model-resolution error still follows the existing sanitized-failure path.
   const { routeAssignment } = await import('../config/model-routing.ts');
-  if (!assignment.modelRoute && !assignment.modelUnavailable) assignment = await routeAssignment(assignment, stores.config, platformEnv, turn);
+  if (!assignment.modelRoute && !assignment.modelUnavailable) {
+    assignment = await admitWorkspaceTurn(assignment, platformEnv) ??
+      await routeAssignment(assignment, stores.config, platformEnv, turn);
+  }
   const native = assignment.modelRoute?.payer === 'workspace-subscription';
   const { admissionJudges, approvalTurn } = await import('../slack/turn-judges.ts');
   const { localOnly, classify, approve } = admissionJudges(native || !!assignment.modelUnavailable);
@@ -568,7 +572,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
       // Candidate classification may take long enough for configuration to
       // change. Re-resolve at promotion; the ensuing TurnJob is the freeze.
       if (surface === 'channel') {
-        const refreshed = await routeAssignment(liveChannelConfig
+        const candidate = liveChannelConfig
           ? await resolveEffectiveSlackConfig(turn.workspaceId, turn.channelId, {
               agents: stores.config,
               grants: stores.config,
@@ -579,9 +583,15 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
                 agents: stores.config,
                 grants: stores.config,
                 settings: stores.settings,
-              }, process.env, assignment.agentId, platformEnv)), stores.config, platformEnv, turn);
-        assignment = refreshed.modelRoute?.harness === 'standard'
-          ? await withAdmittedModelCredential(refreshed, platformEnv, stores) : refreshed;
+              }, process.env, assignment.agentId, platformEnv));
+        const workspace = await admitWorkspaceTurn(candidate, platformEnv, assignment);
+        if (workspace) {
+          assignment = workspace;
+        } else {
+          const refreshed = await routeAssignment(candidate, stores.config, platformEnv, turn);
+          assignment = refreshed.modelRoute?.harness === 'standard'
+            ? await withAdmittedModelCredential(refreshed, platformEnv, stores) : refreshed;
+        }
       }
     } finally {
       releaseClassifier();

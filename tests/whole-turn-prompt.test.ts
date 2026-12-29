@@ -5,7 +5,7 @@ import { wholeTurnPrompt } from '../src/agents/whole-turn-prompt.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { SLACK_RUNTIME_GUARDRAIL } from '../src/config/effective-config.ts';
 import { SLACK_ACTION_LINK_INSTRUCTION } from '../src/slack/message-format.ts';
-import { SLACK_READ_TOOL_NAMES, SLACK_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
+import { SLACK_READ_TOOL_NAMES, SLACK_ONLY_READING_INSTRUCTION } from '../src/slack/reading/tools.ts';
 
 const plan = { agentId: 'agent_shipping', instructions: 'You track shipments.' };
 const message = 'Earlier reply: Parcel Q73 arrives Friday.\nWhen was that again?';
@@ -35,13 +35,15 @@ test('the Slack request is escaped as one signal after the instructions', () => 
 test('only a complete Slack read catalog gets the family guidance', () => {
   const unrelated = { name: 'get_shipment' };
   const full = wholeTurnPrompt({ plan, message, tools: [unrelated, ...tools.toReversed()] });
-  assert.equal(full.split(SLACK_READING_INSTRUCTION).length, 2);
+  assert.equal(full.split(SLACK_ONLY_READING_INSTRUCTION).length, 2);
   assert.match(full, /only the supplied read tools/);
+  assert.match(full, /4,000 characters/);
+  assert.doesNotMatch(full, /your other tools/);
   for (const skipped of tools) {
     const partial = tools.filter(tool => tool !== skipped);
     const prompt = wholeTurnPrompt({ plan, message, tools: [...partial, ...partial, unrelated] });
     assert(!prompt.includes(skipped.name));
-    assert(!prompt.includes(SLACK_READING_INSTRUCTION));
+    assert(!prompt.includes(SLACK_ONLY_READING_INSTRUCTION));
   }
   const empty = wholeTurnPrompt({ plan, message, tools: [] });
   assert.match(empty, /no tools are available/);

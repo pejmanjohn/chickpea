@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { compileRuntimePlanV2 } from '../agents/runtime-plan.ts';
-import { slackTenantInstructions } from '../agents/shared-prefix-layout.ts';
+import { runtimeIdentityInstruction } from '../config/effective-config.ts';
+import { savedAgentInstructionsBlock } from '../connections/runtime.ts';
 import { wholeTurnPrompt } from '../agents/whole-turn-prompt.ts';
 import { installationOwnershipOf } from '../config/installation-scope.ts';
 import type { PlatformEnv } from '../config/state-backend.ts';
@@ -40,7 +41,7 @@ export async function prepareWorkspaceTurn({
       (assignment.modelAttribution && assignment.modelAttribution.providerId !== 'google')) {
     throw new WholeTurnFailure('refused');
   }
-  const request = { workspaceId, model, ...(effort && { effort }) };
+  const selectionRequest = { workspaceId, model, ...(effort && { effort }) };
   const installation = installationOwnershipOf(env);
   if (!installation) throw new WholeTurnFailure('authority');
 
@@ -49,7 +50,10 @@ export async function prepareWorkspaceTurn({
   const plan = compileRuntimePlanV2({
     turn, installation, assignment: { ...assignment, effort: 'low' },
     runtimeModel: 'antigravity/' + antigravityModelId,
-    instructions: slackTenantInstructions(assignment), memoryEpoch,
+    // Keep one copy of the saved instructions. This read-only catalog
+    // cannot ask another Agent to take over part of the work.
+    instructions: [runtimeIdentityInstruction(assignment), savedAgentInstructionsBlock(agent.instructions)].join('\n'),
+    memoryEpoch,
   });
   // The same Agent and thread can be reached through different apps.
   // A later message, actor binding or speaker cannot inherit this reply.
@@ -58,7 +62,7 @@ export async function prepareWorkspaceTurn({
     turn.userId, turn.eventId, turn.messageTs, turn.speaker?.kind,
     turn.speaker?.kind === 'own_bot' ? turn.speaker.botUserId : undefined,
   ]));
-  const frozen = await selectWorkspaceTurn(env, read, request, selected);
+  const frozen = await selectWorkspaceTurn(env, read, selectionRequest, selected);
   if (frozen?.kind !== 'subscription') throw new WholeTurnFailure('authority');
   const { kind: _, ...connection } = frozen;
   const { surface, threadTs } = plan.conversation;
@@ -75,7 +79,7 @@ export async function prepareWorkspaceTurn({
     plan, route,
     /** Recheck alongside the host's own actor, policy and lease checks. */
     async current() {
-      return (await selectWorkspaceTurn(env, read, request, frozen))?.kind === 'subscription';
+      return (await selectWorkspaceTurn(env, read, selectionRequest, frozen))?.kind === 'subscription';
     },
     /** The host saves the target computed from this exact request before
      * dispatch. The bridge receives the same catalog for the fresh session. */
@@ -83,10 +87,16 @@ export async function prepareWorkspaceTurn({
       request: Pick<Input, 'message' | 'turnId' | 'execution'>,
       catalog?: Pick<ApprovedReadCatalog, 'tools'>,
     ): Input {
+      let message: string;
+      try {
+        message = wholeTurnPrompt({ plan: promptPlan, message: request.message, tools: catalog?.tools ?? [] });
+      } catch {
+        throw new WholeTurnFailure('unsupported');
+      }
       return {
         route, requestedModel: model, conversationKey, turnId: request.turnId,
         execution: { ...request.execution },
-        message: wholeTurnPrompt({ plan: promptPlan, message: request.message, tools: catalog?.tools ?? [] }),
+        message,
       };
     },
   };

@@ -118,7 +118,7 @@ export async function bundleTurnReads(
   bindingId?: string,
   times?: import('../observability/handoff-timing.ts').AdmissionTimes,
 ): Promise<TurnReadBundle | undefined> {
-  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
+  if (job.assignment.modelUnavailable || job.assignment.modelRoute?.payer === 'workspace-subscription' || job.attempts !== 0 || job.stop || job.fold || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return;
   const at = Date.now();
   const answers = await store.stateReadBatch(turnPlanReads(job, env, bindingId));
   const bundle = { version: 1 as const, jobId: job.id, at, answers };
@@ -190,7 +190,7 @@ export function prefetchTurnReads(
   bundle?: TurnReadBundle,
   current?: string[],
 ): TurnReads | undefined {
-  if (job.assignment.modelRoute?.payer === 'workspace-subscription' || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
+  if (job.assignment.modelUnavailable || job.assignment.modelRoute?.payer === 'workspace-subscription' || job.dispatchEnvelope || job.turn.managementApprovalProposalId) return undefined;
   const reads = queries(job, env, bindingId);
   let held: Answer[] | undefined;
   try {

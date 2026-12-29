@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
 import {
-  createWholeTurnDriver, createWorkspaceTurnDriver, wholeTurnTarget, workspaceTurnTarget,
+  confirmWorkspaceReply, createWholeTurnDriver, createWorkspaceTurnDriver, wholeTurnTarget, workspaceTurnTarget,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from '../src/slack/whole-turn-driver.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -63,7 +63,7 @@ function fixture(t: TestContext) {
   };
   const host = () => protectedWholeTurnHost(owner, async target => live.get(target.key), 15_000);
   const driver = () => createWorkspaceTurnDriver(host(), runner);
-  return { input, pilot, admit, slots, driver, legacy: () => createWholeTurnDriver(host(), runner) };
+  return { input, pilot, admit, slots, host, driver, legacy: () => createWholeTurnDriver(host(), runner) };
 }
 
 test('the pilot and workspace drivers reject each other’s records and share a single execution reservation', async t => {
@@ -135,6 +135,8 @@ test('a changed requester, selection or audience cannot reuse a workspace settle
   const target = workspaceTurnTarget(input);
   const live = f.admit(input, target);
   await f.driver().execute(input);
+  const confirm = confirmWorkspaceReply(f.host(), input);
+  await confirm();
   const saved = structuredClone(f.slots.get(target.key));
   for (const patch of [
     { memberId: 'other' }, { selectionRevision: 'changed' }, { profileGeneration: 'changed' },
@@ -147,6 +149,7 @@ test('a changed requester, selection or audience cannot reuse a workspace settle
     assert.notEqual(other.digest, target.digest);
     await assert.rejects(f.driver().execute(changed), { kind: 'conflict' });
     live.route = route;
+    await assert.rejects(confirm(), { kind: 'authority' });
     await assert.rejects(f.driver().execute(input), { kind: 'authority' });
     live.route = input.route;
   }

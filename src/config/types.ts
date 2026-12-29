@@ -1299,6 +1299,8 @@ export interface ResolvedAssignment {
   modelCredential?: ModelCredentialAttribution;
   modelRoute?: import('./model-routing.ts').FrozenModelRoute;
   modelUnavailable?: true;
+  /** A queued Slack job's opaque whole-turn selection. Ordinary model preparation stays unavailable. */
+  workspaceTurnKey?: string;
   /** Closed cause of a model policy refusal, absent on older turns. */
   modelProblem?: typeof import('../observability/run-failure.ts').modelProblems[number];
 }
@@ -1344,7 +1346,8 @@ export interface FrontDeskDirectory {
 // A snapshot IS a resolved assignment frozen at a thread's first turn, plus the
 // resolved model/provider/instructions. Declaring the relation lets a
 // snapshot be used directly wherever a ResolvedAssignment is expected.
-interface AgentSnapshotBase extends ResolvedAssignment {
+// The host selects a subscription for each new job, never for the thread.
+interface AgentSnapshotBase extends Omit<ResolvedAssignment, 'workspaceTurnKey'> {
   model: string;
   providerId: string;
   instructions: string;

@@ -1,4 +1,4 @@
-import { SLACK_READ_TOOL_NAMES, SLACK_READING_INSTRUCTION } from '../slack/reading/tools.ts';
+import { SLACK_READ_TOOL_NAMES, SLACK_ONLY_READING_INSTRUCTION } from '../slack/reading/tools.ts';
 import type { RuntimePlanV2 } from './runtime-plan.ts';
 import { PART_SEPARATOR, slackAgentKind, slackSystemBaseParts, type SlackSystemPart } from './shared-prefix-layout.ts';
 import { userSignal } from './submission-digest.ts';
@@ -26,10 +26,11 @@ export function wholeTurnPrompt({ plan, message, tools }: {
     'Chickpea instructions',
     ...base,
     plan.instructions,
-    ...(readers ? [SLACK_READING_INSTRUCTION] : []),
+    ...(readers ? [SLACK_ONLY_READING_INSTRUCTION] : []),
     names.size
       ? 'For this turn, use only the supplied read tools and return one complete plain-text reply.'
       : 'For this turn, no tools are available. Return one complete plain-text reply from the supplied context.',
+    'Keep the answer within 4,000 characters including Slack escaping.',
     'Current Slack request and visible context',
     userSignal({ tagName: 'slack_request', type: 'message', attributes: {}, body: message }),
   ].join(PART_SEPARATOR);

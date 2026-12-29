@@ -1,3 +1,4 @@
+import { resumeWorkspaceTurn } from './workspace-turn-host.ts';
 import { TurnFailureLog } from './turn-failure.ts';
 import { modelProblems } from '../observability/run-failure.ts';
 import { errorFacts, errorKind, knownErrorKind } from '../observability/error-facts.ts';
@@ -354,6 +355,8 @@ export interface RunTurnOptions {
   observationSignal?: AbortSignal;
   /** Synchronous Stop check at the progressive Slack write boundary. */
   locallyStopped?: () => boolean;
+  /** Check the latest stored Stop independently of observer cancellation. */
+  workspaceStopRecorded?: () => Promise<boolean>;
   /** The durable receipt exists and this attempt is now only observing. */
   onObservationStarted?: () => void;
   /** Explicit lease fence for a ledger-authoritative attempt. */
@@ -670,7 +673,7 @@ export function startEarlyJudgment(
   assignment: ResolvedAssignment,
   env: PlatformEnv | undefined,
 ): ClefCalls | undefined {
-  if (turn.interactionIntent || turn.managementApprovalProposalId) return undefined;
+  if (turn.interactionIntent || turn.managementApprovalProposalId || assignment.modelUnavailable) return undefined;
   if (assignment.runtimeContract === 'chickpea-v1' && !resolvedAssignmentModel(assignment)) return undefined;
   if (slackTurnTypedByPerson(turn) && (parseMemoryCommand(turn.text) || /!routines?\b/i.test(turn.text))) {
     return undefined;
@@ -896,7 +899,7 @@ async function runTurnAttempt(
     options.replayText !== undefined || stoppedBeforeDispatch || abortedReplay;
   let onNativeStarted = async (): Promise<void> => {};
   // A reply mentions its teammates live; each mention asks that Agent.
-  const liveAgentHandles = agentTeammateHandles(assignment);
+  const liveAgentHandles = assignment.workspaceTurnKey === undefined ? agentTeammateHandles(assignment) : undefined;
   const answerRelease = answerReleaseSetting(platformEnv, turn.channelId);
   const agentViewPresentation = options.presentationState && options.runId
     ? new SlackAgentViewPresentation({
@@ -1410,9 +1413,23 @@ async function runTurnAttempt(
         modelRepairText: modelRepairReplyText(held.modelAttribution ?? assignment.modelAttribution) ?? agentFailureTextIn(turn.channelId),
       };
     };
+    // A workspace session has no Flue incarnation, continuation or envelope.
+    // Keep its plan separate, including on a mixed-version or interrupted job.
+    const pinned = assignment.workspaceTurnKey !== undefined;
+    let workspace: Awaited<ReturnType<typeof resumeWorkspaceTurn>> | undefined;
+    if (pinned && !skipMemory && platformEnv && memoryEpoch && options.runId && options.turnId &&
+        !held && !options.flueDispatch?.dispatchEnvelope && !options.flueDispatch?.dispatchReceipt &&
+        !options.flueDispatch?.flueSettlement && !isWebConversationId(turn.channelId)) {
+      const stopped = async () => options.locallyStopped?.() === true || await options.workspaceStopRecorded?.() === true;
+      workspace = await resumeWorkspaceTurn({
+        env: platformEnv, assignment, turn, memoryEpoch: await memoryEpoch,
+      }, stopped).catch(() => undefined);
+    }
     const [preparedMemory, frozen] = await Promise.all([
       memory,
-      !options.runtimePlanDecision && memoryEpoch && resolvedModel
+      pinned && !skipMemory
+        ? workspace ? undefined : { modelRepairText: agentFailureTextIn(turn.channelId) }
+        : !options.runtimePlanDecision && memoryEpoch && resolvedModel
         ? freezeRuntimePlanForTurn({
             turn,
             requestText,
@@ -1454,6 +1471,7 @@ async function runTurnAttempt(
         preparedMemory,
         conversationKey,
         agentConversationKey,
+        workspace: undefined,
         runtimePlanDecision: undefined,
         sandboxUnavailableFallback: false,
         workLifecycle: undefined,
@@ -1481,7 +1499,7 @@ async function runTurnAttempt(
           ...(runtimePlanDecision
             ? { flueInstanceRef: opaqueId('flueinstance', runtimePlanDecision.instanceId) }
             : {}),
-          nativeEngine: runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine',
+          subscription: pinned || runtimePlanDecision?.runtimePlan.runtimeModelRoute?.source === 'native_engine',
           platformEnv,
           ...(options.workStore ? { workStore: options.workStore } : {}),
           ...(settingsStore ? { settingsStore } : {}),
@@ -1493,6 +1511,7 @@ async function runTurnAttempt(
       preparedMemory,
       conversationKey,
       agentConversationKey,
+      workspace,
       runtimePlanDecision,
       sandboxUnavailableFallback,
       workLifecycle,
@@ -1619,6 +1638,7 @@ async function runTurnAttempt(
   const {
     preparedMemory,
     agentConversationKey,
+    workspace,
     runtimePlanDecision,
     sandboxUnavailableFallback,
     workLifecycle,
@@ -1746,6 +1766,7 @@ async function runTurnAttempt(
       })
       .catch(() => undefined);
   }
+  let workspaceBillingRunId: string | undefined;
   let usageRecorder: InteractiveUsageRecorder | undefined;
   /** The answer's usage terminal, written while the reply is delivered. */
   let usageRecording: Promise<void> | undefined;
@@ -1756,13 +1777,14 @@ async function runTurnAttempt(
       turn,
       assignment,
       requestedModel: resolvedModel ?? null,
-      ...(engineRoute?.source === 'native_engine' ? { engine: engineRoute.engine } : {}),
+      ...(workspace ? { engine: 'antigravity' as const } : engineRoute?.source === 'native_engine' ? { engine: engineRoute.engine } : {}),
       operationId: statusGeneration,
-      executionId: options.usageExecutionId ?? `exec:${statusGeneration}:1`,
+      executionId: workspace ? `exec:${statusGeneration}:antigravity` : options.usageExecutionId ?? `exec:${statusGeneration}:1`,
       store: options.usageStore ?? options.appStores?.usage ?? getUsageStore(platformEnv),
       ...(options.flueDispatch?.flueSettlement
         ? { replaySettlementAt: options.flueDispatch.flueSettlement.settledAt } : {}),
-      billingRunId: () => options.flueDispatch?.dispatchReceipt?.submissionId ?? options.flueDispatch?.earlySubmissionId,
+      billingRunId: () => workspace ? workspaceBillingRunId :
+        options.flueDispatch?.dispatchReceipt?.submissionId ?? options.flueDispatch?.earlySubmissionId,
       runSteps: () => stepsTracker?.steps(),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(platformEnv ? { platformEnv } : {}),
@@ -1957,17 +1979,19 @@ async function runTurnAttempt(
    * receipt goes, through the ordinary delivery finish. No failure text, and
    * no replayed pull-request answer: what already happened is in the note.
    */
-  const endStopped = async (facts: SlackStopNoteFacts): Promise<void> => {
+  const endStopped = async (facts: SlackStopNoteFacts, alreadySettled = false): Promise<void> => {
     stoppedEnding = true;
     await agentViewPresentation?.recordExecutionStopped().catch(() => {
       console.warn('[chickpea] stopped Slack plan rows could not be recorded');
     });
-    await workLifecycle?.settleExecution({
-      outcome: 'failed',
-      rawStatus: 'flue_stopped',
-      safeFailureCode: 'run_stopped',
-    });
-    await usageRecorder?.recordStopped();
+    if (!alreadySettled) {
+      await workLifecycle?.settleExecution({
+        outcome: 'failed',
+        rawStatus: workspace ? 'whole_turn_stopped' : 'flue_stopped',
+        safeFailureCode: 'run_stopped',
+      });
+      await usageRecorder?.recordStopped();
+    }
     await statusTurn.prepareFinal();
     const midRunReplies = await agentViewPresentation?.midRunReplies().catch(() => undefined) ?? [];
     await presenter.deliverFinal(
@@ -1986,7 +2010,7 @@ async function runTurnAttempt(
     !memoryCommand && turn.interactionIntent?.disposition !== 'react_only';
   if (!dispatchExpected || engineRoute?.source !== 'native_engine' || runtimePlanDecision?.runtimePlan.agentId !== assignment.agentId ||
       runtimePlanDecision.runtimePlan.model !== resolvedModel) await discardPrediction();
-  const turnEnvelope = dispatchExpected && options.replayText === undefined &&
+  const turnEnvelope = !workspace && dispatchExpected && options.replayText === undefined &&
       !stoppedBeforeDispatch && !options.flueDispatch?.dispatchEnvelope
     ? turnEnvelopeBuilder(runtimePlanDecision?.runtimePlan, settingsStore, options.appStores?.config, platformEnv, timeline)
     : {};
@@ -2537,7 +2561,7 @@ async function runTurnAttempt(
       text = options.replayText;
     } else {
       try {
-        if (!options.agentPrompt && !options.flueDispatch) {
+        if (!workspace && !options.agentPrompt && !options.flueDispatch) {
           throw new Error('Durable Flue dispatch state is unavailable.');
         }
         let prepareProgressiveRelay:
@@ -2580,7 +2604,50 @@ async function runTurnAttempt(
         const reviewSession = review.session;
         const stepsTracking = await stepsModule;
         try {
-          agentResult = await (options.agentPrompt ?? flueTurnDriver.execute)({
+          // Start the lease check beside settlement, whichever driver owns it.
+          const onSettlementObserved = (settled: AgentDispatchResult) => {
+            if (!plainAnswer(settled)) return;
+            if (preparedMemory) {
+              settledLeaseCheck = preparedMemory.validateLease();
+              settledLeaseCheck.catch(() => undefined);
+            }
+            if (!handedBack && options.replayTerminalResult === undefined) {
+              earlyDisplaySurfaces = readDisplaySurfaces(settled.displayComponents ?? []);
+            }
+          };
+          if (workspace) {
+            // Even an observational Work lane needs a recorded execution
+            // before the host can claim a subscription launch.
+            if (!await executionPrepared || !workLifecycle?.hasExecution || !options.runId) {
+              throw new AgentPromptFailure('agent');
+            }
+            let dispatched = false;
+            agentResult = await workspace.execute({
+              message: executionPrompt, turnId: statusGeneration,
+              execution: { runId: options.runId, executionId: workLifecycle.executionId, fence: workLifecycle.fencingToken },
+              ...(options.observationSignal && { observationSignal: options.observationSignal }),
+              onDispatchSent() {
+                dispatched = true;
+                options.onDispatchSent?.();
+              },
+              onObservationStarted() {
+                workspaceBillingRunId = options.runId;
+                options.onObservationStarted?.();
+              },
+              onSettlementObserved,
+            }).catch(async error => {
+              const stopped = await workspace.stopIfRequested().catch(() => {
+                throw new AgentPromptFailure('agent', 500, true);
+              });
+              if (stopped) {
+                if (options.stopEnding) throw new AgentRunAborted();
+                throw new AgentPromptFailure('agent', 500, true);
+              }
+              if (dispatched) throw new AgentPromptFailure('agent', 500, true);
+              throw error;
+            });
+            workspaceBillingRunId = options.runId;
+          } else agentResult = await (options.agentPrompt ?? flueTurnDriver.execute)({
             message: executionPrompt,
             state: options.flueDispatch!,
             ...(engineRoute?.source === 'native_engine' ? { firstStart: {
@@ -2632,17 +2699,7 @@ async function runTurnAttempt(
               options.onTurnWork?.(work);
             },
             ...(options.onStalledRead ? { onStalledRead: options.onStalledRead } : {}),
-            // What the reply waits for starts beside its settlement record.
-            onSettlementObserved: (settled) => {
-              if (!plainAnswer(settled)) return;
-              if (preparedMemory) {
-                settledLeaseCheck = preparedMemory.validateLease();
-                settledLeaseCheck.catch(() => undefined);
-              }
-              if (!handedBack && options.replayTerminalResult === undefined) {
-                earlyDisplaySurfaces = readDisplaySurfaces(settled.displayComponents ?? []);
-              }
-            },
+            onSettlementObserved,
             ...(options.codingTaskStarted ? { codingTaskStarted: true } : {}),
             onConversationChunk: (chunk, submissionId) => {
               options.onConversationChunk?.(chunk, submissionId);
@@ -2689,7 +2746,7 @@ async function runTurnAttempt(
         }
         const settling = workLifecycle?.settleExecution({
           outcome: 'succeeded',
-          rawStatus: 'flue_succeeded',
+          rawStatus: workspace ? 'whole_turn_succeeded' : 'flue_succeeded',
           ...(agentResult.flueSubmissionRef
             ? { flueSubmissionRef: agentResult.flueSubmissionRef }
             : {}),
@@ -2731,6 +2788,7 @@ async function runTurnAttempt(
             await endStopped(facts);
             return;
           }
+          if (workspace) throw new AgentPromptFailure('agent', 500, true);
           stopping = false;
         }
         await agentViewPresentation?.recordExecutionFailure(
@@ -2739,7 +2797,7 @@ async function runTurnAttempt(
         const modelNotInvoked = agentFailureBeforeModelInvocation(err);
         await workLifecycle?.settleExecution({
           outcome: modelNotInvoked ? 'not_submitted' : 'failed',
-          rawStatus: modelNotInvoked ? 'model_not_invoked' : 'flue_failed',
+          rawStatus: modelNotInvoked ? 'model_not_invoked' : workspace ? 'whole_turn_failed' : 'flue_failed',
           safeFailureCode: agentFailureSafeCode(err),
         });
         await usageRecorder?.recordFailure();
@@ -2972,7 +3030,7 @@ async function runTurnAttempt(
     }
     // Access ended: only a coding turn's recovered notice still posts, never the draft.
     if (!leaseValid && recoveredText) text = recoveredText;
-    if (installationContext) {
+    if (installationContext && !workspace) {
       text = renderSlackSelfMention(text, installationContext.botUserId);
     }
     review.answer = text;
@@ -3008,9 +3066,19 @@ async function runTurnAttempt(
     const approvals = terminalResult === 'answer' && surfaceState.executeUiSurface
       ? findHostApprovals(approvalTurn).catch(() => [])
       : undefined;
+    if (workspace) {
+      if (await workspace.stopIfRequested()) {
+        stopping = true;
+        const facts = await options.stopEnding?.finish();
+        if (!facts) throw new AgentPromptFailure('agent', 500, true);
+        await endStopped(facts, true);
+        return;
+      }
+      await workspace.confirmDelivery();
+    }
     await presenter.deliverFinal(
       text,
-      'markdown',
+      workspace ? 'plain_text' : 'markdown',
       terminalResult === 'failure' ? 'error' : 'complete',
       displayComponents
         ? { ...(tablePresentation ? { table: tablePresentation } : {}), components: displayComponents }
@@ -3264,8 +3332,8 @@ async function createSlackShadowLifecycle(input: {
   canonicalModel: string;
   /** Absent for a turn the host answers without a Flue instance. */
   flueInstanceRef?: string;
-  /** The owner's subscription pays, so the run names no catalog route and no key. */
-  nativeEngine: boolean;
+  /** The subscription pays, so the run names no catalog route and no key. */
+  subscription: boolean;
   platformEnv: PlatformEnv | undefined;
   workStore?: WorkStore;
   settingsStore?: SettingsStore;
@@ -3274,9 +3342,11 @@ async function createSlackShadowLifecycle(input: {
 }): Promise<ShadowWorkLifecycle | undefined> {
   try {
     const store = input.workStore ?? getWorkStore(input.platformEnv);
-    const providerAuthRoute = await resolveProviderAuthRoute(
+    const routeEvidence = input.subscription ? {} : safeRuntimeModelRouteEvidence(
       input.canonicalModel,
-      input.settingsStore ?? getSettingsStore(input.platformEnv),
+      await resolveProviderAuthRoute(input.canonicalModel, input.settingsStore ?? getSettingsStore(input.platformEnv)),
+      input.assignment.modelCredential,
+      input.platformEnv,
     );
     // Awaited here so a rejection reaches the catch: in observe mode a resume
     // whose execution was never created (its first attempt hit a slow store)
@@ -3289,12 +3359,7 @@ async function createSlackShadowLifecycle(input: {
       agentName: input.assignment.agent.id,
       canonicalModel: input.canonicalModel,
       ...(input.flueInstanceRef ? { flueInstanceRef: input.flueInstanceRef } : {}),
-      routeEvidence: input.nativeEngine ? {} : safeRuntimeModelRouteEvidence(
-        input.canonicalModel,
-        providerAuthRoute,
-        input.assignment.modelCredential,
-        input.platformEnv,
-      ),
+      routeEvidence,
       ...(input.resumeSettled ? { resumeSettled: true } : {}),
     }, {
       mode: input.mode,

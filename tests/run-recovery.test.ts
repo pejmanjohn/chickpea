@@ -7,6 +7,8 @@ import { isDeliveredOnboardingReply } from '../src/admin/onboarding-proof.ts';
 import { compileRuntimePlanV2 } from '../src/agents/runtime-plan.ts';
 import { configureHostedActivity, resetHostedActivityForTests } from '../src/config/hosted-activity.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
+import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
+import { admitWorkspaceTurn, configureWorkspaceTurnHost } from '../src/slack/workspace-turn-host.ts';
 import {
   configurePlatformFunding,
   resetPlatformFundingForTests,
@@ -1857,6 +1859,150 @@ test('failure classification uses the newest immutable RunExecution', async () =
   }
 });
 
+test('a ledger-owned workspace job cannot create a second execution after an interruption', async t => {
+  for (const interrupted of [false, true]) {
+    const db = openStateDb(':memory:');
+    t.after(() => db.close());
+    const work = new WorkStoreLogic(db, { now: () => NOW });
+    const turns = new TurnJobStoreLogic(db, () => NOW);
+    const admission = work.admitShadowRun(prepareSubmitRun(submission('workspace')));
+    const job = turnJob(admission.run.id, 'workspace');
+    job.assignment.workspaceTurnKey = 'workspace_turn_fixture';
+    job.assignment.modelUnavailable = true;
+    turns.enqueue(job);
+    if (interrupted) turns.recordAttempt(job.id, 1);
+    const executeTurn = t.mock.fn(async () => { throw new Error('unknown outcome'); });
+    const handler = createLedgerSlackRunHandler({
+      work: work as unknown as WorkStore, turns, client: {} as WebClient, executeTurn, now: () => NOW,
+    });
+    const claim = work.claimNextInteractiveRun({
+      ownerId: 'first_worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: NOW,
+    });
+    assert(claim);
+    assert.deepEqual(await handler(claim), {
+      kind: 'recovery_required', reasonCode: 'workspace_turn_reconciliation_required',
+    });
+    assert.equal(executeTurn.mock.callCount(), interrupted ? 0 : 1);
+    assert.equal(turns.runnerView(job.id).status, 'recovery_required');
+  }
+});
+
+for (const scenario of ['delivered', 'pending', 'missing host', 'withdrawn', 'replaced', 'authorized'] as const) {
+  test(`a workspace delivery interrupted before cleanup respects the Work receipt and host (${scenario})`, async t => {
+    const delivery = scenario === 'delivered' || scenario === 'pending' ? scenario : 'failed';
+    const { platformEnv } = hostedCanary(t);
+    configureInstallationAdmission(async () => 'admitted');
+    t.after(() => {
+      configureWorkspaceTurnHost(undefined);
+      resetInstallationAdmissionForTests();
+    });
+    let profileGeneration = 'first';
+    const checked: unknown[] = [];
+    configureWorkspaceTurnHost({
+      read: async scope => ({
+        ...scope, kind: 'subscription', profileGeneration, profileRef: 'fixture', runnerId: 'runner',
+        selectionRevision: 'selection', policyRevision: 'policy', catalogRevision: 'catalog',
+      }),
+      catalog: async () => assert.fail(), connect: async () => assert.fail(),
+      async confirmRedelivery({ execution, turnId, approvedOutput, renderedPayload, turn }) {
+        checked.push({ execution, turnId, approvedOutput, payload: JSON.parse(renderedPayload).payload,
+          member: turn.actorMembershipId });
+        return scenario === 'authorized';
+      },
+    });
+    const db = openStateDb(':memory:');
+    t.after(() => db.close());
+    let clock = NOW;
+    const now = () => ++clock;
+    const work = new WorkStoreLogic(db, { now });
+    const turns = new TurnJobStoreLogic(db, now);
+    const input = submission('workspace-delivery');
+    const model = 'google/gemini-4-neon';
+    input.safeConfig.configuredModel = model;
+    const { run } = work.admitShadowRun(prepareSubmitRun(input));
+    const job = turnJob(run.id, 'workspace-delivery');
+    job.turn.actorMembershipId = 'membership_canary';
+    job.turn.speaker = { kind: 'chickpea_as_agent' };
+    const pinned = await admitWorkspaceTurn({
+      ...job.assignment, runtimeContract: 'chickpea-v1', model,
+      modelAttribution: { providerId: 'google', source: 'pinned' },
+    }, platformEnv);
+    assert(pinned?.workspaceTurnKey);
+    job.assignment = pinned;
+    assert(turns.enqueue(job));
+    const claim = () => work.claimNextInteractiveRun({
+      ownerId: 'worker', authorityEpoch: 1, leaseDurationMs: 30_000, claimedAt: now(),
+    });
+    const first = claim();
+    assert(first?.phase === 'execute');
+    const payload = { channel: job.turn.channelId, thread_ts: job.turn.threadTs, text: 'Persisted answer' };
+    const executeTurn = t.mock.fn(async () => {
+      const lifecycle = lifecycleFor(work, run.id, first.fencingToken, now, model);
+      await lifecycle.prepareExecution('Prepared input');
+      await lifecycle.markInvoked();
+      await lifecycle.settleExecution({ outcome: 'succeeded', rawStatus: 'whole_turn_succeeded' });
+      const method = 'slack_chat_post_message';
+      const attemptId = await lifecycle.beforeDelivery({
+        method, approvedOutput: payload.text, renderedPayload: JSON.stringify({ method, payload }),
+      });
+      if (delivery === 'delivered') {
+        await lifecycle.afterDelivery({ attemptId, outcome: delivery, deliveryRef: 'slack:C_canary:100.002' });
+      } else if (delivery === 'failed') {
+        await lifecycle.afterDelivery({ attemptId, outcome: delivery, safeFailureCode: 'slack_rate_limited' });
+      }
+      throw new Error('interrupted before closing the turn');
+    });
+    const postMessage = t.mock.fn(async (_payload: unknown) => ({ ok: true, ts: '100.003' }));
+    const handler = createLedgerSlackRunHandler({
+      work: work as unknown as WorkStore, turns, now, executeTurn,
+      client: { chat: { postMessage } } as unknown as WebClient,
+      platformEnv,
+    });
+    const outcome = await handler(first);
+    const persisted = work.getRun(run.id);
+    assert(persisted?.deliveryAttemptId);
+    assert.equal(persisted.deliveryStatus, delivery);
+    const hold = { kind: 'recovery_required', reasonCode: 'workspace_turn_reconciliation_required' };
+    if (delivery === 'delivered') {
+      assert.deepEqual(outcome, { kind: 'completed' });
+      assert.equal(persisted.status, 'settled');
+      assert.equal(turns.runnerView(job.id).status, 'done');
+    } else if (delivery === 'pending') {
+      assert.deepEqual(outcome, hold);
+      assert.equal(turns.runnerView(job.id).status, 'recovery_required');
+    } else {
+      assert.equal(persisted.status, 'response_ready');
+      assert.deepEqual(outcome, { kind: 'requeue', reasonCode: 'confirmed_delivery_failure' });
+      assert.equal(turns.runnerView(job.id).status, 'pending');
+      work.releaseRunLease({
+        runId: run.id, ownerId: first.leaseOwner, fencingToken: first.fencingToken,
+        outcome: 'requeue', reasonCode: 'confirmed_delivery_failure', releasedAt: now(),
+      });
+      if (scenario === 'missing host') configureWorkspaceTurnHost(undefined);
+      if (scenario === 'replaced') profileGeneration = 'second';
+      const second = claim();
+      assert(second?.phase === 'delivery');
+      const redelivery = await handler(second);
+      assert.deepEqual(checked, scenario === 'authorized' || scenario === 'withdrawn' ? [{
+        execution: { runId: run.id, executionId: work.latestRunExecution(run.id)?.id, fence: second.fencingToken },
+        turnId: job.id, approvedOutput: payload.text, payload, member: job.turn.actorMembershipId,
+      }] : []);
+      if (scenario === 'authorized') {
+        assert.deepEqual(redelivery, { kind: 'completed' });
+        assert.equal(turns.runnerView(job.id).status, 'done');
+        assert.equal(work.getRun(run.id)?.deliveryStatus, 'delivered');
+      } else {
+        assert.deepEqual(redelivery, hold);
+        assert.equal(turns.runnerView(job.id).status, 'recovery_required');
+        assert.equal(work.getRun(run.id)?.deliveryAttemptId, persisted.deliveryAttemptId);
+      }
+    }
+    assert.equal(executeTurn.mock.callCount(), 1);
+    assert.equal(work.listRunExecutions(run.id).length, 1);
+    assert.deepEqual(postMessage.mock.calls.map(call => call.arguments[0]), scenario === 'authorized' ? [payload] : []);
+  });
+}
+
 test('known-safe pre-submit failures stop at the bounded turn-attempt ceiling', async () => {
   let clock = NOW;
   const db = openStateDb(':memory:');
@@ -1909,6 +2055,7 @@ function lifecycleFor(
   runId: string,
   fencingToken: number,
   now: () => number,
+  canonicalModel = 'local-stub/canary',
 ): ShadowWorkLifecycle {
   return new ShadowWorkLifecycle({
     store: work as unknown as WorkStore,
@@ -1916,7 +2063,7 @@ function lifecycleFor(
     attemptNumber: fencingToken,
     fencingToken,
     agentName: 'agent_canary',
-    canonicalModel: 'local-stub/canary',
+    canonicalModel,
     sensitivity: 'public',
     routeEvidence: {},
     now,

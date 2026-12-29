@@ -116,6 +116,7 @@ const LAZY_MODULES: Record<string, string> = {
   'src/management/mcp-v5/setup-reason.ts': 'get_setup_status reading a failed setup (management/mcp-v5/reads.ts)',
   'src/browser/approval.ts': "browser_open's or browser_act's first call (browser/tools.ts)",
   'src/slack/turn-plan-reads.ts': "a turn's hand-off and begin (cloudflare.ts, slack/thread-runner.ts)",
+  'src/slack/workspace-turn-runtime.ts': 'a selected Slack workspace turn or delivery (slack/workspace-turn-host.ts)',
   'src/observability/turn-timeline.ts': "a turn's latency record (slack/thread-runner.ts, slack/run-turn.ts)",
   'src/slack/turn-envelope-builder.ts': "the runner prepares its Agent dispatch (slack/run-turn.ts)",
   'src/config/turn-read-batch.ts': "a thread runner's first turn, or a state store's first read batch (cloudflare.ts)",

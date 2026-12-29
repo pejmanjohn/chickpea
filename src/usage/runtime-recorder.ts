@@ -41,8 +41,8 @@ interface InteractiveUsageRecorderOptions {
   turn: NormalizedSlackTurn;
   assignment: ResolvedAssignment;
   requestedModel: string | null;
-  /** The native engine that answers this turn on its owner's plan. Its row names no stored credential and no price. */
-  engine?: NativeEngineId;
+  /** A subscription turn names the harness and records no API credential or price. */
+  engine?: NativeEngineId | 'antigravity';
   operationId: string;
   executionId: string;
   runId?: string;
@@ -53,7 +53,7 @@ interface InteractiveUsageRecorderOptions {
   writeBudgetMs?: number;
   now?: () => number;
   onPersistence?: (event: UsagePersistenceEvent) => void;
-  /** A saved Flue settlement is being delivered again, not a new model call. */
+  /** The coordinator is delivering a previously settled reply again. */
   replaySettlementAt?: number;
   /** Read as each terminal is built: the dispatch sets it once accepted. */
   billingRunId?: () => string | undefined;
