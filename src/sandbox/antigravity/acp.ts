@@ -277,7 +277,8 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
     prompting = false;
     if (result.stopReason !== 'end_turn' || !answer.trim() || toolId) throw new Error('Incomplete ACP turn.');
     await allowed();
-    if (read && !read.accepts(answer.trim())) throw new Error('Unverified reply.');
+    if (read && !await read.verifyReply(answer.trim())) throw new Error('Unverified reply.');
+    signal.throwIfAborted();
     // The selected session model is not a backend model receipt.
     return { text: answer.trim(), returnedModel: null, usage: usageOf(result) };
   }

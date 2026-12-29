@@ -1,0 +1,170 @@
+import { randomUUID } from 'node:crypto';
+import * as v from 'valibot';
+
+import { MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-catalog.ts';
+
+const name = v.pipe(v.string(), v.minLength(1), v.maxLength(256));
+const text = v.pipe(v.string(), v.maxLength(16_384), v.check(value => !!value.trim()));
+const data = v.record(v.string(), v.unknown());
+const binding = { version: v.literal(1), id: v.pipe(v.string(), v.uuid()) };
+const header = { ...binding, sequence: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_READS + 1)) };
+const description = v.strictObject({
+  ...binding, context: v.boolean(),
+  tools: v.pipe(v.array(v.strictObject({
+    name, description: v.pipe(v.string(), v.minLength(1), v.maxLength(1024)), inputSchema: data,
+  })), v.minLength(1), v.maxLength(128)),
+});
+const request = v.variant('kind', [
+  v.strictObject({ ...header, kind: v.literal('read'), callId: name, name, args: data }),
+  v.strictObject({ ...header, kind: v.literal('review'), text }),
+]);
+const readResult = v.strictObject({
+  ...header, kind: v.literal('result'), output: text, next: v.picklist(['read', 'reply', 'either']),
+});
+const reviewed = v.strictObject({ ...header, kind: v.literal('reviewed') });
+type Access = { signal: AbortSignal; authorize(): Promise<boolean> };
+type Exchange = (request: unknown, signal: AbortSignal) => Promise<unknown>;
+
+function unavailable(): never {
+  throw new Error('Read session unavailable.');
+}
+
+// Messages here are plain JSON on a dedicated transport per execution.
+// Its owner must enforce the byte limit before decoding and close both ends
+// on disconnect. A lost operation has no retry or fresh-session fallback.
+function parse<S extends v.GenericSchema>(schema: S, value: unknown, bytes = 131_072): v.InferOutput<S> {
+  try {
+    const json = JSON.stringify(value);
+    if (json && Buffer.byteLength(json) <= bytes) {
+      const result = v.safeParse(schema, JSON.parse(json));
+      if (result.success) return result.output;
+    }
+  } catch { /* Do not expose transport or parsing details. */ }
+  return unavailable();
+}
+
+/** Chickpea keeps the trusted catalog, permission checks and answer review.
+ * Only the descriptor and exchange messages belong on the runner connection.
+ * Check approved against the actual observed answer before settlement. */
+export function createReadSession(catalog: ApprovedReadCatalog, access: Access) {
+  const id = randomUUID();
+  const descriptor = parse(description, {
+    version: 1, id, tools: catalog.tools, context: catalog.reviewWithoutRead !== undefined,
+  }, 524_288);
+  const names = new Set(descriptor.tools.map(tool => tool.name));
+  if (names.size !== descriptor.tools.length || access.signal.aborted) return unavailable();
+  const calls = new Set<string>();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([stop.signal, access.signal, AbortSignal.timeout(120_000)]);
+  let review: ReviewReply | string | undefined = catalog.reviewWithoutRead;
+  let accepted: string | undefined;
+  let busy = false;
+
+  function close() {
+    review = undefined;
+    accepted = undefined;
+    stop.abort();
+  }
+
+  async function check() {
+    if (signal.aborted || await access.authorize() !== true || signal.aborted) unavailable();
+  }
+
+  async function exchange(message: unknown) {
+    if (busy || accepted !== undefined || signal.aborted) {
+      close();
+      return unavailable();
+    }
+    busy = true;
+    try {
+      const value = parse(request, message);
+      if (value.id !== id || value.sequence !== calls.size + 1) return unavailable();
+      const address = { version: 1, id, sequence: value.sequence } as const;
+      await check();
+      if (value.kind === 'review') {
+        const decision = typeof review === 'function' ? await review(value.text, signal) : value.text === review;
+        if (decision !== true) return unavailable();
+        await check();
+        accepted = value.text;
+        return { ...address, kind: 'reviewed' } as const;
+      }
+
+      if (typeof review === 'string' || calls.size >= MAX_READS || calls.has(value.callId) || !names.has(value.name) ||
+          Buffer.byteLength(JSON.stringify(value.args)) > 32_768) return unavailable();
+      review = undefined;
+      calls.add(value.callId);
+      const remainingAfter = MAX_READS - calls.size;
+      const execute = catalog.prepare(value.name, value.args, { callId: value.callId, remainingAfter });
+      if (!execute || signal.aborted) return unavailable();
+      const result = await execute(signal);
+      const { output, expectedReply, reviewReply, more } = result;
+      if (!v.is(text, output)) return unavailable();
+      let next: 'read' | 'reply' | 'either';
+      if (more === true && remainingAfter && expectedReply === undefined && reviewReply === undefined) {
+        next = 'read';
+      } else if (more === undefined && typeof reviewReply === 'function' && expectedReply === undefined) {
+        review = reviewReply;
+        next = remainingAfter ? 'either' : 'reply';
+      } else if (more === undefined && reviewReply === undefined && v.is(text, expectedReply)) {
+        review = expectedReply;
+        next = 'reply';
+      } else return unavailable();
+      await check();
+      return { ...address, kind: 'result', output, next } as const;
+    } catch {
+      close();
+      return unavailable();
+    } finally {
+      busy = false;
+    }
+  }
+
+  return {
+    descriptor, exchange, close,
+    approved(value: string) { return !signal.aborted && accepted !== undefined && accepted === value; },
+  };
+}
+
+/** One runner-side mirror. Only the matching ACP permission and MCP call
+ * can invoke the prepared read. All decisions remain with the owner. */
+export function sessionCatalog(raw: unknown, exchange: Exchange): ApprovedReadCatalog {
+  const { id, tools, context } = parse(description, raw, 524_288);
+  const names = new Set(tools.map(tool => tool.name));
+  if (names.size !== tools.length) return unavailable();
+  const calls = new Set<string>();
+  let state: 'read' | 'reply' | 'either' | 'closed' = context ? 'either' : 'read';
+
+  function reviewer(sequence: number): ReviewReply {
+    return async (answer, signal) => {
+      if (state !== 'either' && state !== 'reply' || sequence !== calls.size + 1 || signal.aborted) return false;
+      state = 'closed';
+      const value = await exchange({ version: 1, id, sequence, kind: 'review', text: answer }, signal);
+      const reply = parse(reviewed, value);
+      return !signal.aborted && reply.id === id && reply.sequence === sequence;
+    };
+  }
+
+  return {
+    tools,
+    ...(context && { reviewWithoutRead: reviewer(1) }),
+    prepare(name, args, { callId, remainingAfter }) {
+      if (state !== 'read' && state !== 'either' || !names.has(name) || calls.has(callId) ||
+          calls.size >= MAX_READS || remainingAfter !== MAX_READS - calls.size - 1) return;
+      state = 'closed';
+      calls.add(callId);
+      const sequence = calls.size;
+      const command = parse(request, { version: 1, id, sequence, kind: 'read', name, args, callId });
+      let available = true;
+      return async signal => {
+        if (!available || signal.aborted) return unavailable();
+        available = false;
+        const result = parse(readResult, await exchange(command, signal));
+        if (signal.aborted || result.id !== id || result.sequence !== sequence ||
+            remainingAfter === 0 && result.next !== 'reply') return unavailable();
+        state = result.next;
+        return state === 'read' ? { output: result.output, more: true }
+          : { output: result.output, reviewReply: reviewer(sequence + 1) };
+      };
+    },
+  };
+}

@@ -49,7 +49,7 @@ test('a dependent read needs a fresh decision after both the previous result and
   assert.equal((await post(bridge, valid)).status, 403);
   assert.equal((await post(bridge, next)).status, 200);
   assert.equal(bridge.complete('next'), true);
-  assert(bridge.accepts('2031-09-06 Q73'));
+  assert(await bridge.verifyReply('2031-09-06 Q73'));
   assert.equal(bridge.permission(permission('again', shipment.name, replacement), 'again'), undefined);
   assert.deepEqual(calls, [order, replacement]);
 });
@@ -157,7 +157,7 @@ test('a different tool can finish the turn only with its own arguments and host 
   assert.equal((await post(bridge, { name: alias, arguments: { parcel: { id: replacement, fields: ['date'] } } })).status, 403);
   assert.equal((await post(bridge, { name: alias, arguments: parcel })).status, 200);
   assert(bridge.complete('details'));
-  assert(bridge.accepts('Q73'));
+  assert(await bridge.verifyReply('Q73'));
   assert.deepEqual(calls, [order, name]);
 });
 
@@ -202,7 +202,7 @@ test('the host can save the last grant for a final read even when the peer refre
   assert.equal(bridge.permission(permission('last', shipment.name, replacement), 'last'), 'single');
   assert.equal((await post(bridge, { ...valid, arguments: { order: replacement } })).status, 200);
   assert(bridge.complete('last'));
-  assert(bridge.accepts('Shipped'));
+  assert(await bridge.verifyReply('Shipped'));
   assert.equal(calls.length, 12);
 });
 
@@ -269,25 +269,25 @@ test('each grant retires the preceding review and requires completion, including
   }, access());
   t.after(() => bridge.close());
   let prior = 'prior';
-  assert(bridge.accepts(prior));
+  assert(await bridge.verifyReply(prior));
   for (let i = 1; i <= 12; i++) {
     const id = String(i);
     assert.equal(bridge.permission(permission(id), id), 'single');
-    assert(!bridge.accepts(prior));
+    assert(!await bridge.verifyReply(prior));
     assert.equal((await post(bridge, valid)).status, 200);
-    assert(!bridge.accepts(id));
+    assert(!await bridge.verifyReply(id));
     assert(bridge.complete(id));
-    assert(bridge.accepts(id));
+    assert(await bridge.verifyReply(id));
     assert.equal(bridge.ready(), i < 12);
     prior = id;
   }
   assert.equal(bridge.permission(permission('extra'), 'extra'), undefined);
-  assert(!bridge.accepts(' '.repeat(5)));
-  assert(!bridge.accepts('x'.repeat(16_385)));
-  assert(!bridge.accepts(bridge.server.url));
-  assert(!bridge.accepts(bridge.server.headers[0]!.value));
+  assert(!await bridge.verifyReply(' '.repeat(5)));
+  assert(!await bridge.verifyReply('x'.repeat(16_385)));
+  assert(!await bridge.verifyReply(bridge.server.url));
+  assert(!await bridge.verifyReply(bridge.server.headers[0]!.value));
   bridge.revoke();
-  assert(!bridge.accepts(prior));
+  assert(!await bridge.verifyReply(prior));
   assert.deepEqual(seen, Array.from({ length: 12 }, (_, i) => String(i + 1)));
 });
 
@@ -309,7 +309,7 @@ test('fixed cp_ names remain literal and the catalog allows exactly 76 requests'
   assert.equal(fixed.permission(permission('one', name), 'one'), 'single');
   assert.equal((await post(fixed, { ...valid, name })).status, 200);
   assert(fixed.complete('one'));
-  assert(fixed.accepts('Q73'));
+  assert(await fixed.verifyReply('Q73'));
 
   const bridge = await openReadCatalog(orders().catalog, access());
   t.after(() => bridge.close());
@@ -331,7 +331,7 @@ test('an ambiguous read decision cannot return output or restore prior review', 
     assert.equal(bridge.permission(permission(), 'call'), 'single');
     assert.equal((await post(bridge, valid)).status, 403);
     assert(!bridge.complete('call'));
-    assert(!bridge.accepts('ok'));
+    assert(!await bridge.verifyReply('ok'));
   }
 });
 

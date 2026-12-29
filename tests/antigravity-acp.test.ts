@@ -55,10 +55,10 @@ test('the bridge grants only the exact proxied read once, with a separate per-se
   const results = await Promise.all([post(bridge, valid), post(bridge, valid)]);
   assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
   assert.equal(state.reads, 1);
-  assert(bridge.accepts('2031-09-06 Q73'));
-  assert(!bridge.accepts('2031-09-06 Q73 + private draft'));
+  assert(await bridge.verifyReply('2031-09-06 Q73'));
+  assert(!await bridge.verifyReply('2031-09-06 Q73 + private draft'));
   bridge.revoke();
-  assert(!bridge.accepts('2031-09-06 Q73'));
+  assert(!await bridge.verifyReply('2031-09-06 Q73'));
   assert.equal((await post(bridge, {}, 'tools/list')).status, 403);
 });
 
