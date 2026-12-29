@@ -57,15 +57,15 @@ that leaves either engine without a choice cannot replace the last good copy.
 Gemini models never go in the hosted catalog: a `google/` entry makes every
 released installation reject the whole document.
 
-1. Add the model to `GEMINI_MODELS` in `src/config/gemini-models.ts`, copied
+1. Add the model to `OFFERED_GEMINI_MODELS` in `src/config/gemini-models.ts`, copied
    from Pi's `GOOGLE_MODELS` when Pi ships it.
 2. Check that Pi sends a `thinkingLevel`, not a token budget, for the id.
-   Pi 1.3 and later send a level for Gemini 4 and later models.
-   `tests/gemini-provider.test.ts` checks the level that Argon sends at each
-   effort.
+   Pi 1.5.2 misses unversioned IDs and lacks Google's XHIGH level. Recheck
+   the compatibility code in `src/config/gemini-payload.ts` on Pi upgrades.
+   `tests/gemini-provider.test.ts` compares multi-turn requests with Carbon.
 3. Add its price to a new catalog file, as for any model.
-4. Update the unsupported-model text in `src/config/model-readiness.ts` and
-   the Admin onboarding note if the model changes the recommended choices.
+4. The unsupported-model text follows the offered list. Update the Admin
+   onboarding note if the model changes the recommended choices.
 
 Hosted credits charge only for models that have a reviewed list price in
 `src/usage/pricing/catalogs/`. A model without one runs with the customer's own

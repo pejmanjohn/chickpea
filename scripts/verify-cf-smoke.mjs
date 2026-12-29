@@ -1378,6 +1378,7 @@ async function main() {
       `HTTP ${catalogMode.status} ${JSON.stringify(catalogMode.body?.catalog ?? {})}`,
     );
     const { listActiveCatalogModels } = await loadTsModule('src/model-catalog/catalog.ts');
+    const { GEMINI_SUGGESTIONS } = await loadTsModule('src/config/gemini-models.ts');
     const expectedProviderModels = (lane, fakeModelIds) => {
       const catalogIds = listActiveCatalogModels(lane).map(({ id }) => id);
       return {
@@ -1426,8 +1427,8 @@ async function main() {
       `${JSON.stringify(providerSummaries.openai)} expected=${expectedOpenAi.modelCount}`,
     );
     check(
-      providerSummaries.google?.status === 'stored' && providerSummaries.google?.modelCount === 3,
-      'providers GET lists the three reviewed Gemini models after the key check',
+      providerSummaries.google?.status === 'stored' && providerSummaries.google?.modelCount === GEMINI_SUGGESTIONS.length,
+      'providers GET lists the reviewed Gemini models after the key check',
       JSON.stringify(providerSummaries.google),
     );
     const connection = await adminFetch(baseUrl, '/admin/api/providers/openai/connection');

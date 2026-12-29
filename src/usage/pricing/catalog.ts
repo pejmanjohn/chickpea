@@ -18,6 +18,7 @@ import { PRICE_CATALOGS_2026_11_06_GEMINI } from './catalogs/2026-11-06-gemini.t
 import { PRICE_CATALOGS_2026_12_25_REVIEW } from './catalogs/2026-12-25-review.ts';
 import { PRICE_CATALOGS_2026_12_27_REVIEW } from './catalogs/2026-12-27-review.ts';
 import { PRICE_CATALOGS_2026_12_28_REVIEW } from './catalogs/2026-12-28-review.ts';
+import { PRICE_CATALOGS_2026_12_29_GEMINI } from './catalogs/2026-12-29-gemini.ts';
 import type { UsagePriceRate, UsagePriceVersion } from './types.ts';
 
 export const RELEASE_PRICE_CATALOGS: UsagePriceVersion[] = [
@@ -33,6 +34,7 @@ export const RELEASE_PRICE_CATALOGS: UsagePriceVersion[] = [
   ...PRICE_CATALOGS_2026_12_25_REVIEW,
   ...PRICE_CATALOGS_2026_12_27_REVIEW,
   ...PRICE_CATALOGS_2026_12_28_REVIEW,
+  ...PRICE_CATALOGS_2026_12_29_GEMINI,
 ];
 
 export function installReleasePriceCatalogs(db: StateDb): UsagePriceVersion[] {

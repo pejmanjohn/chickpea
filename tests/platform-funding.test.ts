@@ -15,6 +15,7 @@ import { start } from '@flue/runtime/node';
 import { Hono } from 'hono';
 
 import { createAdminRoutes } from '../src/admin/routes.ts';
+import { GEMINI_SUGGESTIONS } from '../src/config/gemini-models.ts';
 import {
   compileRuntimePlanV2,
   frozenModelCredential,
@@ -1300,10 +1301,9 @@ test('a credits installation offers Gemini only when the host funds Google', asy
     (await read<{ unavailable: string | null }>(`/admin/api/models/readiness?modelId=${encodeURIComponent(modelId)}`)).unavailable;
   const platformCredential = () =>
     resolveModelCredentialAttribution('google/gemini-3.8-flash', hostedEnv('inst_credits'), settings, usageStore);
-  const GEMINI = ['google/gemini-4-carbon', 'google/gemini-3.8-flash', 'google/gemini-3.5-flash-lite'];
 
   await withEnv(NO_DEPLOYMENT_KEYS, async () => {
-    t.mock.timers.setTime(Date.UTC(2026, 11, 28));
+    t.mock.timers.setTime(EVERY_PRICE_IN_EFFECT);
     const withoutGoogle = new Set(EVERY_PROVIDER_FUNDED.fundedProviders);
     withoutGoogle.delete('google');
     fakePort({ fundedProviders: withoutGoogle });
@@ -1311,7 +1311,7 @@ test('a credits installation offers Gemini only when the host funds Google', asy
     assert.deepEqual((await read<{ models: unknown[] }>('/admin/api/providers/google/models')).models, []);
     assert.ok((await read<{ providers: Array<{ id: string; platformFunded?: boolean }> }>('/admin/api/providers')).providers
       .every((card) => card.id !== 'google' || !card.platformFunded), 'the Google card is not marked as Chickpea\'s');
-    for (const model of GEMINI) assert.equal(await unavailable(model), 'funding_not_offered', model);
+    for (const model of GEMINI_SUGGESTIONS) assert.equal(await unavailable(model), 'funding_not_offered', model);
     assert.equal(await platformCredential(), null, 'no platform:google credential registers');
     await assert.rejects(
       resolveRuntimeModel('agent', 'google/gemini-3.8-flash', { settings, env: hostedEnv('inst_credits') }),
@@ -1331,12 +1331,12 @@ test('a credits installation offers Gemini only when the host funds Google', asy
     );
 
     fakePort();
-    assert.deepEqual((await gemini())?.suggestions, GEMINI, 'with Google funded, every priced Gemini model is listed');
+    assert.deepEqual((await gemini())?.suggestions, GEMINI_SUGGESTIONS, 'with Google funded, every priced Gemini model is listed');
     assert.equal((await gemini())?.configured, true);
-    for (const model of GEMINI) assert.equal(await unavailable(model), null, model);
+    for (const model of GEMINI_SUGGESTIONS) assert.equal(await unavailable(model), null, model);
     assert.deepEqual(
       (await read<{ models: Array<{ id: string }> }>('/admin/api/providers/google/models')).models.map(({ id }) => `google/${id}`),
-      GEMINI,
+      GEMINI_SUGGESTIONS,
     );
     assert.equal((await platformCredential())?.credentialRefId, 'platform:google');
     assert.deepEqual(

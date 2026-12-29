@@ -20,12 +20,35 @@ const carbon: Model<'google-generative-ai'> = {
   cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
 };
 
+// https://ai.google.dev/gemini-api/docs/models/gemini-4-neon
+// https://ai.google.dev/gemini-api/docs/models/gemini-helium
+// Both share Carbon's unified context, synchronous cap and Pi input types.
+const neon: Model<'google-generative-ai'> = {
+  ...carbon,
+  id: 'gemini-4-neon',
+  name: 'Gemini Neon',
+  thinkingLevelMap: { ...carbon.thinkingLevelMap, xhigh: 'xhigh' },
+  cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+};
+
+const helium: Model<'google-generative-ai'> = {
+  ...carbon,
+  id: 'gemini-helium',
+  name: 'Gemini Helium',
+  thinkingLevelMap: { ...neon.thinkingLevelMap, minimal: 'minimal' },
+  cost: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 },
+};
+
 /** The only Gemini models Chickpea offers, in picker order. */
 export const OFFERED_GEMINI_MODELS = {
   'gemini-4-carbon': carbon,
+  'gemini-4-neon': neon,
+  'gemini-helium': helium,
   'gemini-3.8-flash': GOOGLE_MODELS['gemini-3.8-flash'],
   'gemini-3.5-flash-lite': { ...GOOGLE_MODELS['gemini-3.5-flash-lite'], name: 'Gemini 3.5 Flash-Lite' },
 } as const satisfies Record<string, Model<'google-generative-ai'>>;
+
+export const GEMINI_SUGGESTIONS = Object.keys(OFFERED_GEMINI_MODELS).map((id) => `google/${id}`);
 
 // Existing Google projects can still call Argon. Keep its id and name for
 // saved selections. https://ai.google.dev/gemini-api/docs/deprecations#gemini-4-models

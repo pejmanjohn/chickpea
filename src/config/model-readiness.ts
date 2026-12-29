@@ -1,7 +1,7 @@
 import { engineModel } from '../model-catalog/engines.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
-import { isGeminiModelId, LEGACY_GEMINI_MODEL } from './gemini-models.ts';
+import { isGeminiModelId, LEGACY_GEMINI_MODEL, OFFERED_GEMINI_MODELS } from './gemini-models.ts';
 import { deploymentServesManyInstallations } from './installation-scope.ts';
 import {
   modelProviderUnavailable,
@@ -124,7 +124,8 @@ export async function activeCatalogCompatibilityError(
 }
 
 export const GEMINI_UNSUPPORTED_TEXT =
-  'Chickpea does not offer this Gemini model. Choose Gemini Carbon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.';
+  'Chickpea does not offer this Gemini model. Choose ' +
+  new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.values(OFFERED_GEMINI_MODELS).map(({ name }) => name)) + '.';
 
 export function workersAiStatus(env: PlatformEnv | undefined): ProviderKeySource {
   // Deployment-funded: not offered to an installation of a deployment serving many.

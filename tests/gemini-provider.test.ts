@@ -8,7 +8,7 @@ import type { FlueExecutionContext, FlueExecutionOperation } from '@flue/runtime
 import { resolveModel } from '@flue/runtime/internal';
 
 import { CHICKPEA_SLACK_AGENT_NAME } from '../src/agents/names.ts';
-import { GEMINI_MODELS } from '../src/config/gemini-models.ts';
+import { GEMINI_MODELS, OFFERED_GEMINI_MODELS, type GeminiModelId } from '../src/config/gemini-models.ts';
 import {
   decorateGeminiPayloadStreams,
   GEMINI_STORE_OPT_OUT,
@@ -32,7 +32,8 @@ import { withEnv } from './helpers/env.ts';
 import { FAKE_PROVIDER_KEYS, FakeProvidersBackend } from './helpers/fake-providers.ts';
 
 const BASE_URL = 'https://gemini.fake/v1beta';
-const REVIEWED = ['gemini-4-carbon', 'gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-argon'];
+const REVIEWED = Object.keys(GEMINI_MODELS) as GeminiModelId[];
+const NEW_MODELS = ['gemini-4-neon', 'gemini-helium'] as const;
 
 interface CapturedRequest {
   url: string;
@@ -40,15 +41,19 @@ interface CapturedRequest {
   body: Record<string, unknown>;
 }
 
-async function withGeminiWire<T>(run: (requests: CapturedRequest[]) => Promise<T>): Promise<T> {
+async function withGeminiWire<T>(
+  run: (requests: CapturedRequest[]) => Promise<T>,
+  firstParts?: object[],
+): Promise<T> {
   const requests: CapturedRequest[] = [];
   const previous = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
     requests.push({ url: request.url, headers: request.headers, body: await request.json() as Record<string, unknown> });
+    const parts = requests.length === 1 && firstParts ? firstParts : [{ text: 'ok' }];
     const chunk = {
-      candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
-      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, totalTokenCount: 4 },
+      candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 1, thoughtsTokenCount: 2, totalTokenCount: 6 },
     };
     return new Response(`data: ${JSON.stringify(chunk)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
   }) as typeof fetch;
@@ -96,6 +101,107 @@ test('Gemini Carbon streams with a level, the synchronous output limit and impli
   }
 });
 
+test('Neon and Helium send every supported level, including XHIGH and Helium MINIMAL', async () => {
+  for (const id of NEW_MODELS) {
+    const model = GEMINI_MODELS[id];
+    assert.equal(model.contextWindow, 1_048_576);
+    assert.deepEqual(model.input, ['text', 'image']);
+    assert.deepEqual(model.cost, id === 'gemini-4-neon'
+      ? { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 }
+      : { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 0 });
+    for (const effort of [undefined, 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      const { thinking } = await sentThinking(id, effort);
+      const minimum = id === 'gemini-helium' ? 'MINIMAL' : 'LOW';
+      const expected = !effort || effort === 'minimal' ? minimum : effort === 'max' ? 'XHIGH' : effort.toUpperCase();
+      assert.equal(thinking?.thinkingLevel, expected, `${id} at ${effort}`);
+      assert.equal(thinking?.thinkingBudget, undefined);
+    }
+  }
+});
+
+async function toolConversation(id: GeminiModelId, reasoning: 'low' | 'high' | 'xhigh') {
+  const model = { ...GEMINI_MODELS[id], baseUrl: BASE_URL };
+  const streams = decorateGeminiPayloadStreams(googleGenerativeAIApi());
+  const history = normalizeContext({
+    tools: [{
+      name: 'lookup', description: 'Look up a file',
+      parameters: { type: 'object', properties: { file: { type: 'string' } }, required: ['file'] },
+      constrainedSampling: { type: 'json_schema', strict: 'require' },
+    }],
+    messages: [{ role: 'user', content: 'Read the chart.', timestamp: 1 }],
+  });
+  const call = { id: 'call_7', name: 'lookup', args: { file: 'chart' } };
+  const thoughtSignature = 'c2lnbmF0dXJl';
+  const image = { mimeType: 'image/png', data: 'YWJj' };
+  return withGeminiWire(async requests => {
+    const turn = async () => {
+      const stream = streams.streamSimple(model, history, {
+        apiKey: 'synthetic-gemini-key', maxRetries: 0, reasoning,
+        onPayload: (payload, observed) => {
+          assert.equal(observed.id, id);
+          assert.equal((payload as { model: string }).model, id);
+        },
+        onProviderStreamEvent: (_, observed) => { assert.equal(observed.id, id); },
+      });
+      for await (const event of stream) {
+        if ('partial' in event) assert.equal(event.partial.model, id);
+      }
+      const result = await stream.result();
+      assert.equal(result.model, id);
+      assert.equal(result.usage.output, 3, result.errorMessage ?? 'output includes thinking tokens');
+      return result;
+    };
+    const assistant = await turn();
+    assert.equal(assistant.stopReason, 'toolUse');
+    history.messages.push(assistant, {
+      role: 'toolResult', toolCallId: call.id, toolName: call.name, isError: false, timestamp: 2,
+      content: [{ type: 'text', text: 'Chart' }, { type: 'image', ...image }],
+    });
+    assert.equal((await turn()).stopReason, 'stop');
+    assert.equal(assistant.model, id, 'replay leaves the transcript intact');
+    assert.equal(requests.length, 2);
+    for (const { url, body } of requests) {
+      assert.equal(url, `${BASE_URL}/models/${id}:streamGenerateContent?alt=sse`);
+      assert.equal(body.store, false);
+      assert.equal(body.cachedContent, undefined);
+      assert.deepEqual(body.generationConfig, {
+        maxOutputTokens: 65_536, thinkingConfig: { includeThoughts: true, thinkingLevel: reasoning.toUpperCase() },
+      });
+      assert.deepEqual(body.toolConfig, { functionCallingConfig: { mode: 'VALIDATED' } });
+    }
+    assert.deepEqual(requests[1]!.body.contents, [
+      { role: 'user', parts: [{ text: 'Read the chart.' }] },
+      { role: 'model', parts: [{ functionCall: call, thoughtSignature }] },
+      { role: 'user', parts: [{ functionResponse: {
+        name: call.name, id: call.id, response: { output: 'Chart' }, parts: [{ inlineData: image }],
+      } }] },
+    ]);
+    return requests.map(({ body }) => body);
+  }, [{ functionCall: call, thoughtSignature }]);
+}
+
+test('Neon and Helium match Carbon across a signed tool call and its image result', async () => {
+  for (const effort of ['low', 'high'] as const) {
+    const carbon = await toolConversation('gemini-4-carbon', effort);
+    for (const id of NEW_MODELS) assert.deepEqual(await toolConversation(id, effort), carbon, id);
+  }
+  assert.deepEqual(await toolConversation('gemini-helium', 'xhigh'), await toolConversation('gemini-4-neon', 'xhigh'));
+});
+
+test('Helium retains its real model ID on a failed request', async () => {
+  const model = { ...GEMINI_MODELS['gemini-helium'], baseUrl: BASE_URL };
+  const streams = decorateGeminiPayloadStreams(googleGenerativeAIApi());
+  await withGeminiWire(async requests => {
+    const result = await streams.stream(model, context(), {
+      apiKey: 'synthetic-gemini-key',
+      onPayload: () => { throw new Error('stop before sending'); },
+    }).result();
+    assert.equal(result.stopReason, 'error');
+    assert.equal(result.model, model.id);
+    assert.equal(requests.length, 0);
+  });
+});
+
 test('Gemini 4 Argon sends the requested thinking level and never a token budget', async () => {
   const expected: Array<[ModelThinkingLevel | undefined, string]> = [
     ['low', 'LOW'],
@@ -114,9 +220,10 @@ test('Gemini 4 Argon sends the requested thinking level and never a token budget
   assert.equal(thinking?.includeThoughts, true, 'thought summaries stay on');
 });
 
-test('each reviewed Gemini model reaches Google exactly as Pi builds it, plus the request-log opt-out', async () => {
+test('versioned Gemini models reach Google exactly as Pi builds them, plus the request-log opt-out', async () => {
   const streams = googleGenerativeAIApi();
-  for (const modelId of REVIEWED as (keyof typeof GEMINI_MODELS)[]) {
+  for (const modelId of REVIEWED) {
+    if (modelId === 'gemini-helium') continue;
     for (const effort of ['low', 'high', undefined] as const) {
       const model = { ...GEMINI_MODELS[modelId], baseUrl: BASE_URL } as Model<Api>;
       const plain = await withGeminiWire(async (requests) => {
@@ -134,7 +241,7 @@ test('each reviewed Gemini model reaches Google exactly as Pi builds it, plus th
 
 test('the request-log opt-out ships on and reaches Google as a top-level store: false', async () => {
   assert.equal(GEMINI_STORE_OPT_OUT, true);
-  for (const modelId of REVIEWED as (keyof typeof GEMINI_MODELS)[]) {
+  for (const modelId of REVIEWED) {
     const { body } = await sentThinking(modelId, 'medium');
     assert.equal(body.store, false, modelId);
     assert.equal(JSON.stringify(body).match(/"store"/g)?.length, 1, `${modelId} sends store once, at the top level`);
@@ -183,7 +290,10 @@ test('Carbon has its own metadata and the earlier Gemini entries keep theirs', (
 
 test('the Google provider registers only the reviewed Gemini models, with their names', () => {
   registerBuiltinPiProvider('google');
-  assert.deepEqual(Object.keys(GEMINI_MODELS), REVIEWED);
+  assert.deepEqual(Object.keys(OFFERED_GEMINI_MODELS), [
+    'gemini-4-carbon', ...NEW_MODELS, 'gemini-3.8-flash', 'gemini-3.5-flash-lite',
+  ]);
+  assert.deepEqual(REVIEWED, [...Object.keys(OFFERED_GEMINI_MODELS), 'gemini-4-argon']);
   for (const id of REVIEWED) {
     const model = resolveModel(`google/${id}`);
     assert.equal(model.api, 'google-generative-ai');
@@ -197,11 +307,13 @@ test('the Google provider registers only the reviewed Gemini models, with their 
   }
 });
 
-test('each reviewed Gemini model offers low, medium and high effort', async () => {
+test('only Neon and Helium add xhigh to the offered Gemini efforts', async () => {
   const settings = new SqliteSettingsStore(':memory:');
   try {
     for (const id of REVIEWED) {
-      assert.deepEqual(await resolveModelEfforts(`google/${id}`, { settings }), ['low', 'medium', 'high'], id);
+      const efforts = ['low', 'medium', 'high'];
+      if (id === 'gemini-4-neon' || id === 'gemini-helium') efforts.push('xhigh');
+      assert.deepEqual(await resolveModelEfforts(`google/${id}`, { settings }), efforts, id);
     }
     assert.deepEqual(await resolveModelEfforts('google/gemini-2.5-flash', { settings }), []);
   } finally {
@@ -217,7 +329,7 @@ test('a Gemini model outside the reviewed set is refused by name', async () => {
     }
     assert.equal(
       await activeCatalogCompatibilityError('google/gemini-2.5-pro', 'api_key', settings),
-      'Chickpea does not offer this Gemini model. Choose Gemini Carbon, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.',
+      'Chickpea does not offer this Gemini model. Choose Gemini Carbon, Gemini Neon, Gemini Helium, Gemini 3.8 Flash, or Gemini 3.5 Flash-Lite.',
     );
   } finally {
     settings.close();
@@ -231,11 +343,8 @@ test('Gemini key validation sends the key in a header, never the URL, and lists 
   try {
     await withEnv({ GEMINI_API_URL: BASE_URL }, async () => {
       const models = await validateProviderApiKey('google', FAKE_PROVIDER_KEYS.google);
-      assert.deepEqual(models, [
-        { id: 'gemini-4-carbon', display_name: 'Gemini Carbon', context_length: 1_048_576 },
-        { id: 'gemini-3.8-flash', display_name: 'Gemini 3.8 Flash', context_length: 1_048_576 },
-        { id: 'gemini-3.5-flash-lite', display_name: 'Gemini 3.5 Flash-Lite', context_length: 1_048_576 },
-      ]);
+      assert.deepEqual(models, Object.values(OFFERED_GEMINI_MODELS).map(({ id, name, contextWindow }) =>
+        ({ id, display_name: name, context_length: contextWindow })));
       const [call] = fake.callsFor('/v1beta/models');
       assert.equal(call?.method, 'GET');
       assert.equal(call?.url, `${BASE_URL}/models`);
@@ -277,19 +386,22 @@ test('a turn on the registered Google provider carries the key in x-goog-api-key
     invalidateProviderKeyCache();
     configureModelAccessResolver(installationModelAccessResolver);
     registerBuiltinPiProvider('google');
-    const model = resolveModel('google/gemini-3.8-flash');
-    const requests = await withGeminiWire(async (sent) => {
-      await withStatelessModelAccess('google/gemini-3.8-flash', { env: undefined, runId: 'gemini-wire', purpose: 'reply' }, async () => {
-        const { providerStreamsForModel } = await import('../src/config/pi-provider.ts');
-        const result = await providerStreamsForModel(model).streamSimple(model, context(), { maxRetries: 0 }).result();
-        assert.equal(result.stopReason, 'stop', result.errorMessage ?? 'the stream ended without stopping');
+    for (const id of [...NEW_MODELS, 'gemini-3.8-flash']) {
+      const model = resolveModel(`google/${id}`);
+      const requests = await withGeminiWire(async (sent) => {
+        await withStatelessModelAccess(`google/${id}`, { env: undefined, runId: 'gemini-wire', purpose: 'reply' }, async () => {
+          const { providerStreamsForModel } = await import('../src/config/pi-provider.ts');
+          const result = await providerStreamsForModel(model).streamSimple(model, context(), { maxRetries: 0 }).result();
+          assert.equal(result.stopReason, 'stop', result.errorMessage ?? 'the stream ended without stopping');
+          assert.equal(result.model, id);
+        });
+        return sent;
       });
-      return sent;
-    });
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0]!.url, `${BASE_URL}/models/gemini-3.8-flash:streamGenerateContent?alt=sse`);
-    assert.equal(requests[0]!.headers.get('x-goog-api-key'), key);
-    assert.equal(requests[0]!.url.includes(key), false);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0]!.url, `${BASE_URL}/models/${id}:streamGenerateContent?alt=sse`);
+      assert.equal(requests[0]!.headers.get('x-goog-api-key'), key);
+      assert.equal(requests[0]!.url.includes(key), false);
+    }
   });
   invalidateProviderKeyCache();
 });

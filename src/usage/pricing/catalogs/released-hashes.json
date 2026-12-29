@@ -121,5 +121,9 @@
   "anthropic-claude-sonnet-5-6_2026-12-28-review": "5306aeb1c43c50c023e16bf7f3a7d97e8d4242b2fa78f5c217b775b551b9c909",
   "openai-gpt-6.3-astra_2026-12-28-review": "54f3113b94a4ab90a24640b129088a1c3a0bc110816307c84d4f2bb332ccb9b4",
   "openai-gpt-6.2-sol_2026-12-28-review": "a953335e4048baf0509373ceba97b4edaab74b560bbd07a27f645048cc51d518",
-  "openai-gpt-6.2-astra_2026-12-28-review": "6b7a5669ffc65cc7fb69fddfb3ef0dc79d1aa19aa09897a3378ff78348470750"
+  "openai-gpt-6.2-astra_2026-12-28-review": "6b7a5669ffc65cc7fb69fddfb3ef0dc79d1aa19aa09897a3378ff78348470750",
+  "google-gemini-4-neon_2026-12-29": "c94fccb7f7080d5df9ad6460449eeeb1aeaeda3d81812bd63c05690f448dd4fc",
+  "google-gemini-4-neon_2027-01-12": "1c7d63e0bd54e710bfe06e0c192e1adfd391f1d4fe892b4e1b5a3c493a076713",
+  "google-gemini-helium_2026-12-29": "a14f9168e5c9c40a7e420143a460d8115a974cfbbd1fa482ee7cff84933e2f99",
+  "google-gemini-helium_2027-01-12": "2501117058323ddf892faf6e0484cb3139d88cf55bdbbbc98d8e8f5ae6613ad9"
 }
