@@ -9,6 +9,9 @@ import {
   boundedDisplayName, slackFileSummaries, slackMessageText, type SlackFileSummary,
 } from './message-text.ts';
 import { isBoardPost } from '../board/slack-marker.ts';
+import { slackTimestampUnits } from './timestamp.ts';
+
+export { slackTimestampUnits } from './timestamp.ts';
 
 /**
  * Who wrote a context row, derived by the host from Slack's author fields:
@@ -440,12 +443,6 @@ function triggerMessage(turn: NormalizedSlackTurn): SlackContextMessage {
 function parseSlackTs(ts: string): number {
   const parsed = Number(ts);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-export function slackTimestampUnits(timestamp: string): bigint | null {
-  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(timestamp);
-  if (!match?.[1]) return null;
-  return BigInt(match[1]) * 1_000_000n + BigInt((match[2] ?? '').padEnd(6, '0'));
 }
 
 function formatSlackTs(seconds: number): string {
