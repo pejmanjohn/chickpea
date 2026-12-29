@@ -5,6 +5,7 @@ import { getIdentityStore, getSlackStateStore, getWorkStore } from '../config/st
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
 import { personRequestText, personRequestTextSource } from './agent-asks.ts';
+import { slackCanvasService } from './canvases/tools.ts';
 import { slackReadingService } from './reading/tools.ts';
 import { messagePrincipal } from './run-principal.ts';
 import { slackConversationKind } from './thread-key.ts';
@@ -52,6 +53,12 @@ function readerAssignment(assignment: ResolvedAssignment) {
 type Reader = Parameters<typeof wholeTurnReaders>[0];
 
 export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 'execute'> {
+  /** Opt in for channel turns when the pinned catalog and host policy
+   * cover canvas reads. For a page with nextOffset, return more: true
+   * and include the continuation in the screened output. If a page
+   * changes, cannot fit or becomes unavailable mid-read, the only
+   * approvable expectedReply is CANVAS_INCOMPLETE_REPLY. */
+  includeCanvas?: boolean;
   /** The host's live grant for this running execution, independent of the observer. */
   authorized(): Promise<boolean>;
 }
@@ -107,6 +114,12 @@ export function workspaceSlackReaders(context: WorkspaceReadContext, policy: Wor
   return wholeTurnReaders({
     ...(policy.reviewWithoutRead && { reviewWithoutRead: policy.reviewWithoutRead }),
     service: () => slackReadingService(plan, principal, env, speaker),
+    ...(policy.includeCanvas === true && principal.conversationKind === 'channel' && {
+      canvas: {
+        workspaceId: principal.workspaceId,
+        service: (signal: AbortSignal) => slackCanvasService(plan, principal, env, signal),
+      },
+    }),
     async execute({ read, ...call }) {
       // Task admission may take time. Check again when the host actually
       // starts the read and after screening, before releasing the result.

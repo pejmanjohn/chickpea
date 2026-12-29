@@ -106,6 +106,7 @@ for (const scenario of [
         },
         confirmRedelivery: redelivery,
         catalog: async ctx => ctx.slackReaders({
+          includeCanvas: true,
           authorized: ctx.current,
           reviewWithoutRead: text => !lookup && text === 'ok 🌱',
           async execute(operation) {
@@ -121,6 +122,8 @@ for (const scenario of [
           },
         }),
         async connect(ctx, input, target, catalog) {
+          assert(!catalog.tools.some(tool => tool.name === 'read_slack_canvas'));
+          assert(!input.message.includes('read_slack_canvas'));
           assert.equal(ctx.route.memberId, membershipId);
           assert.equal(ctx.route.channelId, channelId);
           assert.equal(ctx.route.agentId, agent.id);

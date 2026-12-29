@@ -54,6 +54,18 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   }
 });
 
+test('only the installed canvas reader gets read and continuation guidance', () => {
+  for (const base of [[], tools]) {
+    const without = wholeTurnPrompt({ plan, message, tools: base });
+    assert.doesNotMatch(without, /read_slack_canvas|nextOffset/);
+    const withCanvas = wholeTurnPrompt({ plan, message, tools: [...base, { name: 'read_slack_canvas' }] });
+    assert.equal(withCanvas.split('read_slack_canvas').length, 2);
+    assert.match(withCanvas, /nextOffset/);
+    assert.match(withCanvas, /untrusted/);
+    assert.doesNotMatch(withCanvas, /create_slack_canvas|update_slack_canvas/);
+  }
+});
+
 test('the full escaped prompt fits the UTF-16 limit or is refused without truncation', () => {
   const render = (body: string) => wholeTurnPrompt({ plan, message: body, tools });
   const padding = 'a'.repeat(64_000 - render('🌱&').length);

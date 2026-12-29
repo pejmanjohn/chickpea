@@ -194,6 +194,14 @@ test('another channel\'s canvas follows read_slack_channel\'s authority exactly'
   for (const refused of [notMember, noGrant, noBot]) assert.deepEqual(refused.slack.calls, [], 'a refused read never asks Slack for the canvas');
 });
 
+test('a long title stops before a split Unicode character', async t => {
+  const f = fixture(t);
+  const prefix = 'a'.repeat(254);
+  f.slack.canvases.get('FREPORT')!.title = prefix + '🌿';
+  const page = await f.service().read({ canvasUrl: link('FREPORT') });
+  assert.deepEqual(page.canvas, { id: 'FREPORT', title: prefix, link: link('FREPORT') });
+});
+
 test('a canvas link reads only through a conversation the requester and Agent may read', async (t) => {
   const f = fixture(t);
   const viaChannel = await f.service().read({ canvasUrl: `<${link('FREPORT')}|Report>` });

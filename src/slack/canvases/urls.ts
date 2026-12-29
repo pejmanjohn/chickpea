@@ -1,4 +1,11 @@
+import { resolveSlackReadTarget } from '../reading/links.ts';
 import { CANVAS_ID, SlackCanvasError } from './types.ts';
+
+export function canvasChannelTarget(value: string): string {
+  const target = /^<?https:/.test(value.trim()) ? resolveSlackReadTarget({ link: value }) : resolveSlackReadTarget({ channel: value });
+  if (target.ts) throw new SlackCanvasError('invalid_target', 'Pass a channel, not a message.');
+  return target.channelId;
+}
 
 export function parseSlackCanvasUrl(value: string, workspaceId: string): string {
   const trimmed = value.trim().replace(/^<([^|>]+)(\|[^>]*)?>$/, '$1');
