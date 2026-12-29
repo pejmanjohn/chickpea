@@ -9,10 +9,13 @@ import type { TagStateStores } from '../state/tag-state-stores.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
+import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
 import { slackConversationKey } from './thread-key.ts';
 import { prepareSlackShadowAdmission } from './work-admission.ts';
 import type { TurnJob } from './turn-job-types.ts';
-import { wholeTurnCheckpoint, wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget } from './whole-turn-driver.ts';
+import {
+  wholeTurnCheckpoint, WholeTurnFailure, wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget,
+} from './whole-turn-driver.ts';
 
 type Stores = Pick<TagStateStores, 'config' | 'identity' | 'turnJobs' | 'work'>;
 
@@ -194,11 +197,12 @@ function local(
 export function wholeTurnAuthority(
   stores: Stores, env: PlatformEnv, lease: WholeTurnLease, clock: () => number = Date.now,
 ) {
-  const { executionId } = lease;
+  const { runId, executionId, leaseOwner } = lease;
+  const owner = { runId, executionId, leaseOwner };
 
   const current: WholeTurnHost['current'] = async target => {
     const grant = await checkGrant(env, clock, () => lease.grant(target.key));
-    try { return grant && local(stores, env, lease, target, grant, clock())?.authority; }
+    try { return grant && local(stores, env, owner, target, grant, clock())?.authority; }
     catch { return undefined; }
   };
 
@@ -209,7 +213,7 @@ export function wholeTurnAuthority(
       return stores.work.claimRunExecutionInvocation({
         executionId, fencingToken: target.fence, invokedAt: clock(),
       }, () => {
-        const live = local(stores, env, lease, target, grant, clock());
+        const live = local(stores, env, owner, target, grant, clock());
         return live !== undefined && live.message === message && lease.reserved(live.authority.target) === true;
       });
     } catch { return false; }
@@ -236,44 +240,58 @@ interface PublicationLease extends Lease {
   checkpoint(key: string): unknown;
 }
 
+// Never store a method the ordinary Slack retry path can deliver. Activation
+// also requires exclusive ownership of input preparation, delivery and Stop.
+const method = 'whole_turn_private_reply';
+
+export function wholeTurnReply(turn: Pick<TurnJob['turn'], 'channelId' | 'threadTs'>, answer: string) {
+  const approvedOutput = canonicalSlackReplyText(answer, 'plain_text');
+  const text = escapeSlackControlCharacters(approvedOutput);
+  if (!text.trim() || text.length > 4_000) throw new WholeTurnFailure('unsupported');
+  const payload = {
+    channel: turn.channelId, thread_ts: turn.threadTs, text,
+    mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none',
+  };
+  return { approvedOutput, renderedPayload: JSON.stringify({ method, payload }) };
+}
+
 /** Disabled pilot only. One final plain-text DM. No alternate methods, extra
  * fields or rerendering. Only the delivery fence may advance on a retry.
  * The sink starts the post immediately and owns normal receipt finalization.
- * If it throws, the pending attempt must be reconciled before any retry. */
+ * A refusal never authorizes requeue. The caller must inspect Work for a
+ * winning claim or hold for recovery. A throwing sink leaves an uncertain
+ * attempt. Reconcile that receipt before any retry. */
 export async function publishWholeTurn(
   stores: Stores, env: PlatformEnv, lease: PublicationLease, target: WholeTurnTarget,
   send: (attemptId: string, renderedPayload: string) => Promise<void>, clock: () => number = Date.now,
 ): Promise<boolean> {
-  const { runId, fencingToken } = lease;
+  const { runId, executionId, leaseOwner, fencingToken } = lease;
   if (typeof send !== 'function') return false;
-  const method = 'slack_chat_post_message';
   const attemptId = opaqueId('delivery', JSON.stringify(['whole-turn', runId, fencingToken]));
   const permit = await checkGrant(env, clock, () => lease.permit(target.key, fencingToken));
-  if (!permit || permit.deliveryFence !== fencingToken || lease.runId !== runId || lease.fencingToken !== fencingToken) return false;
+  if (!permit || permit.deliveryFence !== fencingToken) return false;
   const { work } = stores;
   let body: string | undefined;
   try {
     const won = work.claimRunDelivery({ runId, fencingToken, method, attemptId, startedAt: clock() }, run => {
       const now = clock();
       const grant = { admitted: permit.target, route: permit.route, expiresAt: permit.expiresAt };
-      const live = local(stores, env, lease, target, grant, now, { fence: fencingToken });
+      const live = local(stores, env, { runId, executionId, leaseOwner }, target, grant, now, { fence: fencingToken });
       if (!live || !run.policyApprovedOutputRef || !run.renderedPayloadRef) return false;
       const settled = wholeTurnCheckpoint(target, lease.checkpoint(target.key));
       if (settled?.kind !== 'settled' || settled.receipt.receiptId !== permit.receiptId) return false;
       const approved = work.getContent(run.policyApprovedOutputRef, now);
       const rendered = work.getContent(run.renderedPayloadRef, now);
-      if (approved?.sensitivity !== 'private' || approved.body !== settled.answer.text ||
-          rendered?.sensitivity !== 'private' || !rendered.body || sha256HexNode(rendered.body) !== permit.renderDigest) return false;
-      const payload = {
-        channel: live.turn.channelId, thread_ts: live.turn.threadTs, text: approved.body,
-        mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none',
-      };
-      if (rendered.body !== JSON.stringify({ method, payload })) return false;
+      const expected = wholeTurnReply(live.turn, settled.answer.text);
+      if (approved?.sensitivity !== 'private' || approved.body !== expected.approvedOutput ||
+          rendered?.sensitivity !== 'private' || rendered.body !== expected.renderedPayload ||
+          sha256HexNode(rendered.body) !== permit.renderDigest) return false;
       body = rendered.body;
       return true;
     });
     if (!won || !body) return false;
   } catch { return false; }
-  await send(attemptId, body);
+  try { await send(attemptId, body); }
+  catch { throw new WholeTurnFailure('delivery_unknown'); }
   return true;
 }

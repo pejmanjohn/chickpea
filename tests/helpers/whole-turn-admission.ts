@@ -53,7 +53,7 @@ export async function setup(t: TestContext) {
 
 export async function admitted(t: TestContext, apiRoute = false) {
   const { job, stores, env, suspend } = await setup(t);
-  const flags = { installed: true, now: Date.now(), grant: true, grantDelay: 0, starts: 0, observations: 0 };
+  const flags = { installed: true, now: Date.now(), grant: true, grantDelay: 0, starts: 0, observations: 0, answer: 'Synthetic reply' };
   resetInstallationAdmissionForTests({ now: () => flags.now });
   configureInstallationAdmission(async () => flags.installed ? 'admitted' : 'refused');
   t.after(() => resetInstallationAdmissionForTests());
@@ -110,7 +110,7 @@ export async function admitted(t: TestContext, apiRoute = false) {
   const journal: WholeTurnJournal = {
     async edit(key, apply) {
       return db.transaction(() => {
-        assert.deepEqual(key, target);
+        assert.deepEqual(key, { ...target, fence: key.fence });
         assert.equal(work.getRun(run.id)?.fencingToken, key.fence);
         const { result, entry } = apply(saved(key.key));
         if (entry) db.run('INSERT OR REPLACE INTO pilot_reservations VALUES (?, ?)', key.key, JSON.stringify(entry));
@@ -127,7 +127,7 @@ export async function admitted(t: TestContext, apiRoute = false) {
     },
     async observe() {
       flags.observations++;
-      return { text: 'Synthetic reply', returnedModel: null, usage: null };
+      return { text: flags.answer, returnedModel: null, usage: null };
     },
     async lookup() { return undefined; },
     async stop() {},

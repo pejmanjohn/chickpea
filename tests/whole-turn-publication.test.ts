@@ -1,32 +1,30 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { sha256HexNode } from '../src/security/digest.ts';
-import { publishWholeTurn } from '../src/slack/whole-turn-admission.ts';
+import { publishWholeTurn, wholeTurnReply } from '../src/slack/whole-turn-admission.ts';
+import { parsePersistedEnvelope } from '../src/slack/web-client-presenter.ts';
 import { admitted } from './helpers/whole-turn-admission.ts';
 
 type Lease = Parameters<typeof publishWholeTurn>[2];
 
-async function ready(t: TestContext, change: Record<string, unknown> = {}, approvedOutput?: string) {
+async function ready(t: TestContext, change: Record<string, unknown> = {}, approvedOutput?: string, rawAnswer?: string) {
   const f = await admitted(t);
   const { work } = f.stores;
+  if (rawAnswer) f.flags.answer = rawAnswer;
   const answer = await f.execute();
   const { runId } = work.getRunExecution(f.executionId)!;
   const fencingToken = f.target.fence;
   const now = f.flags.now;
-  const text = approvedOutput ?? answer.text;
+  const reply = wholeTurnReply(f.job.turn, approvedOutput ?? answer.text);
   work.settleRunExecution({
     executionId: f.executionId, fencingToken, finishedAt: now, modelInvocationStatus: 'settled', outcome: 'succeeded',
   });
-  const renderedPayload = JSON.stringify({
-    method: 'slack_chat_post_message',
-    payload: {
-      channel: f.job.turn.channelId, thread_ts: f.job.turn.threadTs, text,
-      mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none', ...change,
-    },
-  });
+  const envelope = JSON.parse(reply.renderedPayload);
+  Object.assign(envelope.payload, change);
+  const renderedPayload = JSON.stringify(envelope);
   work.recordRunResponse({
     runId, fencingToken, executionId: f.executionId, recordedAt: now, sensitivity: 'private',
-    approvedOutput: text, renderedPayload,
+    approvedOutput: reply.approvedOutput, renderedPayload,
   });
   // Disable further launches. The publisher gets a different, one-attempt permit.
   f.flags.grant = false;
@@ -80,13 +78,16 @@ test('one release per fence, then a fresh delivery owner can retry a confirmed f
   });
   assert.equal(done.terminalDisposition, 'succeeded');
   assert.equal(await f.publish(next), false);
+  f.flags.grant = true;
+  await assert.rejects(f.execute(), { kind: 'authority' });
   assert.equal(f.flags.starts, 1);
   assert.equal(f.flags.observations, 1);
 });
 
 test('an uncertain post stays pending until reconciled and an unknown receipt bars retry', async t => {
   const f = await ready(t);
-  await assert.rejects(f.publish(f.lease, async () => { throw new Error('lost acknowledgement'); }), /lost acknowledgement/);
+  await assert.rejects(f.publish(f.lease, async () => { throw new Error('private post diagnostics'); }),
+    { kind: 'delivery_unknown', message: 'Whole-turn delivery unconfirmed.' });
   const pending = f.work.getRun(f.runId)!;
   assert.equal(pending.deliveryStatus, 'pending');
   assert.equal(await f.publish(), false);
@@ -147,7 +148,7 @@ for (const fault of ['stop', 'suspend', 'stall', 'transfer', 'lease expiry']) {
   });
 }
 
-test('revocation after a confirmed failure suppresses even an approved retry on a new lease', async t => {
+async function deliveryTakeover(t: TestContext) {
   const f = await ready(t);
   assert(await f.publish());
   const { runId, work, now, lease } = f;
@@ -163,9 +164,40 @@ test('revocation after a confirmed failure suppresses even an approved retry on 
   });
   assert(claim && claim.phase === 'delivery');
   f.permit.deliveryFence = claim.fencingToken;
-  f.suspend();
-  assert.equal(await f.publish({ ...lease, leaseOwner: claim.leaseOwner, fencingToken: claim.fencingToken }), false);
-  assert.equal(f.sent.length, 1);
-  assert.equal(work.getRun(runId)?.deliveryStatus, 'failed');
-  assert.equal(f.flags.starts, 1);
+  return { ...f, next: { ...lease, leaseOwner: claim.leaseOwner, fencingToken: claim.fencingToken } };
+}
+
+for (const action of ['membership suspension', 'journal Stop', 'job Stop']) {
+  test(action + ' after delivery takeover suppresses a retry with a current permit', async t => {
+    const f = await deliveryTakeover(t);
+    if (action === 'membership suspension') f.suspend();
+    if (action === 'journal Stop') {
+      await f.host.revoke({ ...f.target, fence: f.next.fencingToken });
+      assert.equal(f.saved(f.target.key).checkpoint.kind, 'stopped');
+    }
+    if (action === 'job Stop') {
+      // The current steering writer serves legacy rows only. Simulate the
+      // required ledger owner's durable Stop without a journal tombstone.
+      const stop = { schemaVersion: 1, role: 'stopped', source: 'typed', stopperUserId: f.job.turn.userId,
+        cutoffTs: '1800000000.000002', stoppedAt: f.flags.now };
+      f.stores.config.db.run('UPDATE turn_jobs SET stop_json = ? WHERE id = ?', JSON.stringify(stop), f.job.id);
+      assert.equal(f.stores.turnJobs.getPendingByRunId(f.runId)?.stop?.role, 'stopped');
+      assert.equal(f.saved(f.target.key).checkpoint.kind, 'settled');
+    }
+    assert.equal(await f.publish(f.next), false);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.work.getRun(f.runId)?.deliveryStatus, 'failed');
+  });
+}
+
+test('the pilot render is credential-safe and cannot be delivered by the ordinary retry parser', async t => {
+  const marker = 'xoxb-' + 'a'.repeat(24);
+  const f = await ready(t, {}, undefined, '<@U1234> & <!here> ' + marker);
+  assert.throws(() => parsePersistedEnvelope(f.renderedPayload));
+  assert(await f.publish());
+  const payload = JSON.parse(f.sent[0]!.body).payload;
+  assert.equal(payload.text, '&lt;@U1234&gt; &amp; &lt;!here&gt; [credential redacted]');
+  assert.equal(payload.channel, f.job.turn.channelId);
+  assert.equal(payload.thread_ts, f.job.turn.threadTs);
+  assert.throws(() => wholeTurnReply(f.job.turn, '&'.repeat(801)), { kind: 'unsupported' });
 });

@@ -71,7 +71,9 @@ export interface WholeTurnHost {
   /** All mutations recheck the fence, Stop and binding at commit. */
   recordReceipt(target: WholeTurnTarget, value: WholeTurnReceipt): Promise<void>;
   settle(target: WholeTurnTarget, value: WholeTurnReceipt, result: WholeTurnAnswer): Promise<void>;
-  /** Revoke starts, tools and publication durably, even before claim. */
+  /** Revoke starts, tools and publication durably, even before claim.
+   * After delivery takeover the state owner uses the current Work fence
+   * with the original address. No execution lease is revived. */
   revoke(target: WholeTurnTarget): Promise<void>;
 }
 
@@ -89,6 +91,7 @@ export interface WholeTurnRunner {
 
 const failures = {
   invalid: 'Invalid whole-turn record.',
+  delivery_unknown: 'Whole-turn delivery unconfirmed.',
   model: 'Whole-turn model changed.',
   receipt: 'Whole-turn receipt mismatch.',
   unavailable: 'Whole-turn runner unavailable.',
