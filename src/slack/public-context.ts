@@ -122,7 +122,7 @@ export interface SlackPublicDelivery {
 export async function recordDeliveredSlackAgentMessage(
   store: SlackPublicContextWriter,
   turn: Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'threadTs'>,
-  assignment: Pick<ResolvedAssignment, 'runtimeContract' | 'agentId'>,
+  assignment: Pick<ResolvedAssignment, 'runtimeContract' | 'agentId' | 'workspaceTurnKey'>,
   delivery: SlackPublicDelivery,
 ): Promise<void> {
   if (assignment.runtimeContract !== 'chickpea-v1') return;
@@ -133,6 +133,7 @@ export async function recordDeliveredSlackAgentMessage(
     messageTs: delivery.messageTs,
     role: 'agent',
     agentId: assignment.agentId,
+    ...(assignment.workspaceTurnKey ? { wholeTurn: true } : {}),
     // Later turns read this row in place of Slack's copy; quoting it must not ask.
     text: slackReadbackText(delivery.text),
     ...(delivery.images?.length ? { images: delivery.images } : {}),
@@ -444,11 +445,12 @@ export function retainedContextMessage(
 function retainedAuthor(
   entry: SlackPublicContextEntry,
   fetched: SlackContextMessage | undefined,
-): Pick<SlackContextMessage, 'userId' | 'authorName' | 'agentId'> {
+): Pick<SlackContextMessage, 'userId' | 'authorName' | 'agentId' | 'wholeTurn'> {
   if (entry.role === 'agent') {
     const authorName = entry.authorName ?? fetched?.authorName;
     return {
       userId: agentContextUserId(entry.agentId),
+      ...(entry.wholeTurn && { wholeTurn: true }),
       ...(entry.agentId ? { agentId: entry.agentId } : {}),
       ...(authorName ? { authorName } : {}),
     };

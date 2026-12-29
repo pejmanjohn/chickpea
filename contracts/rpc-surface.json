@@ -24819,6 +24819,7 @@
         "rootTs": "string",
         "text": "string",
         "updatedAt": "number",
+        "wholeTurn?": "true",
         "workspaceId": "string"
       }
     },
@@ -24843,6 +24844,7 @@
         "role": "#SlackPublicContextRole",
         "rootTs": "string",
         "text": "string",
+        "wholeTurn?": "true",
         "workspaceId": "string"
       }
     },
