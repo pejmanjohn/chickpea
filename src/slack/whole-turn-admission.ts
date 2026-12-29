@@ -6,12 +6,16 @@ import { activeConnectionMembership, connectionActorMatches } from '../connectio
 import { requireInstallationScope } from '../config/installation-scope.ts';
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import type { TagStateStores } from '../state/tag-state-stores.ts';
+import { sha256HexNode } from '../security/digest.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
+import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
 import { slackConversationKey } from './thread-key.ts';
 import { prepareSlackShadowAdmission } from './work-admission.ts';
 import type { TurnJob } from './turn-job-types.ts';
-import { wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget } from './whole-turn-driver.ts';
+import {
+  wholeTurnCheckpoint, WholeTurnFailure, wholeTurnTarget, type WholeTurnHost, type WholeTurnRoute, type WholeTurnTarget,
+} from './whole-turn-driver.ts';
 
 type Stores = Pick<TagStateStores, 'config' | 'identity' | 'turnJobs' | 'work'>;
 
@@ -91,15 +95,100 @@ export interface WholeTurnGrant {
   expiresAt: number;
 }
 
-interface WholeTurnLease {
+interface Lease {
   runId: RunId;
   executionId: RunExecutionId;
   leaseOwner: string;
+}
+
+interface WholeTurnLease extends Lease {
   grant(key: string): Promise<WholeTurnGrant | undefined>;
   /** Synchronous, from this same state database. Only the exact pending
    * launch reservation can return true. Stop always revokes it.
    * Use a plain read. Node transactions cannot nest. */
   reserved(target: WholeTurnTarget): boolean;
+}
+
+async function checkGrant<T>(env: PlatformEnv, clock: () => number, read: () => Promise<T | undefined>) {
+  try {
+    const start = clock();
+    if (await installationRefusesWork(env)) return undefined;
+    const grant = await read();
+    if (!grant || await installationRefusesWork(env)) return undefined;
+    const elapsed = clock() - start;
+    if (elapsed >= 0 && elapsed < INSTALLATION_ADMISSION_TTL_MS) return grant;
+  } catch { /* Grant or registry unavailable. Never forward a host error. */ }
+  return undefined;
+}
+
+function local(
+  stores: Stores, env: PlatformEnv, { runId, executionId, leaseOwner }: Lease, target: WholeTurnTarget,
+  grant: WholeTurnGrant, now: number, delivery?: { fence: number },
+) {
+  if (!Number.isSafeInteger(now) || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now ||
+      !isDeepStrictEqual(grant.admitted, target)) return undefined;
+  const job = stores.turnJobs.getPendingByRunId(runId);
+  if (!job || job.runId !== runId || job.executionAuthority !== 'ledger' || job.stop || job.fold ||
+      job.executor || job.handoff || job.earlyEngine || job.recoveryReason || job.agentInstanceId || job.dispatchStartedAt !== undefined ||
+      job.dispatchEnvelope || job.dispatchReceipt ||
+      job.runtimePlan || job.flueSettlement) return undefined;
+  const owner = wholeTurnOwner(stores, env, job);
+  const { route } = grant;
+  if (!owner || route.installationId !== owner.installationId || route.workspaceId !== owner.workspaceId ||
+      route.memberId !== owner.memberId || route.agentId !== owner.agentId ||
+      route.agentRevision !== owner.agentRevision) return undefined;
+
+  const canonicalModel = 'google/' + route.model;
+  if (job.assignment.model !== canonicalModel || job.assignment.effort !== route.effort ||
+      (job.assignment.agent.modelEffort && job.assignment.agent.modelEffort !== route.effort) ||
+      (job.assignment.agent.model && job.assignment.agent.model !== canonicalModel)) return undefined;
+  const { work } = stores;
+  const run = work.getRun(runId);
+  const { turn } = job;
+  if (!run) return undefined;
+  const expected = prepareSlackShadowAdmission({
+    turn, assignment: job.assignment, sourceVisibility: 'private', admittedAt: run.createdAt, executionAuthority: 'ledger',
+  });
+  if (run.kind !== 'interactive' || run.executionAuthority !== 'ledger' ||
+      run.coordinatorKind !== 'interactive' || run.triggerKind !== 'slack_dm_message' ||
+      run.actorTrustTier !== 'member' || run.actorRef !== expected.run.actorRef || run.id !== expected.run.id ||
+      run.sourceContextWatermark !== expected.run.sourceContextWatermark || run.bindingId !== expected.binding.id ||
+      run.workId !== expected.work.id || run.effectiveCapabilityDigest !== expected.run.effectiveCapabilityDigest ||
+      run.leaseOwner !== leaseOwner || !run.leaseUntil || run.leaseUntil <= now ||
+      !run.preparedInputRef || !run.triggerContentRef) return undefined;
+  const binding = work.getBinding(run.bindingId);
+  const conversation = work.getWork(run.workId);
+  const attempt = work.latestRunExecution(run.id);
+  if (!binding || binding.lifecycle !== 'active' || binding.adapterKind !== 'slack' ||
+      binding.workId !== run.workId || binding.sourceVisibility !== 'private' ||
+      binding.externalConversationId !== expected.binding.externalConversationId ||
+      binding.externalAccountId !== expected.binding.externalAccountId ||
+      binding.generation !== expected.binding.generation || binding.configMode !== 'resolve_each_run' ||
+      !conversation || conversation.lifecycle !== 'open' || conversation.maximumSensitivity !== 'private' ||
+      !attempt || attempt.id !== executionId || attempt.attemptNumber !== 1 || attempt.agentName !== 'slack-thread' ||
+      attempt.fencingToken !== target.fence || attempt.executorKind !== 'agent' ||
+      attempt.canonicalModel !== canonicalModel || attempt.flueInstanceRef || attempt.flueSubmissionRef ||
+      attempt.providerAuthRoute !== null || attempt.modelCredentialRef !== null || attempt.modelCredentialVersion !== null ||
+      attempt.catalogSource !== null || attempt.catalogRevision !== null || attempt.catalogDigest !== null || attempt.compiledProfile !== null) return undefined;
+  if (delivery) {
+    if (run.status !== 'response_ready' || run.fencingToken !== delivery.fence || delivery.fence < target.fence ||
+        attempt.outcome !== 'succeeded' || attempt.modelInvocationStatus !== 'settled') return undefined;
+  } else if (run.status !== 'executing' || run.fencingToken !== target.fence || attempt.outcome !== 'pending' ||
+      !['ready', 'invoked'].includes(attempt.modelInvocationStatus)) return undefined;
+  const question = work.getContent(run.triggerContentRef, now);
+  const prepared = work.getContent(run.preparedInputRef, now);
+  if (!question || question.sensitivity !== 'private' || question.body !== turn.text ||
+      !prepared || prepared.sensitivity !== 'private' || !prepared.body) return undefined;
+  const conversationKey = slackConversationKey(turn);
+  const admitted = wholeTurnTarget({
+    turnId: job.id, conversationKey, requestedModel: route.model, message: prepared.body,
+    route, execution: { runId, executionId, fence: target.fence },
+  });
+  if (!isDeepStrictEqual(admitted, target)) return undefined;
+  return {
+    authority: { target: admitted, actorId: owner.memberId, ownerId: owner.memberId, route, conversationKey, turnId: job.id },
+    message: prepared.body, turn,
+  };
 }
 
 /** An isolated pilot must supply its own grant and reservation. There is
@@ -109,100 +198,100 @@ export function wholeTurnAuthority(
   stores: Stores, env: PlatformEnv, lease: WholeTurnLease, clock: () => number = Date.now,
 ) {
   const { runId, executionId, leaseOwner } = lease;
-
-  async function checkGrant(target: WholeTurnTarget) {
-    try {
-      const start = clock();
-      if (await installationRefusesWork(env)) return undefined;
-      const grant = await lease.grant(target.key);
-      if (!grant || await installationRefusesWork(env)) return undefined;
-      const elapsed = clock() - start;
-      if (elapsed >= 0 && elapsed < INSTALLATION_ADMISSION_TTL_MS) return grant;
-    } catch { /* Grant or registry unavailable. Never forward a host error. */ }
-    return undefined;
-  }
-
-  function local(target: WholeTurnTarget, grant: WholeTurnGrant, now: number) {
-    if (!Number.isSafeInteger(now) || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now ||
-        !isDeepStrictEqual(grant.admitted, target)) return undefined;
-    const job = stores.turnJobs.getPendingByRunId(runId);
-    if (!job || job.runId !== runId || job.executionAuthority !== 'ledger' || job.stop || job.fold ||
-        job.executor || job.handoff || job.earlyEngine || job.recoveryReason || job.agentInstanceId || job.dispatchStartedAt !== undefined ||
-        job.dispatchEnvelope || job.dispatchReceipt ||
-        job.runtimePlan || job.flueSettlement) return undefined;
-    const owner = wholeTurnOwner(stores, env, job);
-    const { route } = grant;
-    if (!owner || route.installationId !== owner.installationId || route.workspaceId !== owner.workspaceId ||
-        route.memberId !== owner.memberId || route.agentId !== owner.agentId ||
-        route.agentRevision !== owner.agentRevision) return undefined;
-
-    const canonicalModel = 'google/' + route.model;
-    if (job.assignment.model !== canonicalModel || job.assignment.effort !== route.effort ||
-        (job.assignment.agent.modelEffort && job.assignment.agent.modelEffort !== route.effort) ||
-        (job.assignment.agent.model && job.assignment.agent.model !== canonicalModel)) return undefined;
-    const { work } = stores;
-    const run = work.getRun(runId);
-    const { turn } = job;
-    if (!run) return undefined;
-    const expected = prepareSlackShadowAdmission({
-      turn, assignment: job.assignment, sourceVisibility: 'private', admittedAt: run.createdAt, executionAuthority: 'ledger',
-    });
-    if (run.kind !== 'interactive' || run.executionAuthority !== 'ledger' ||
-        run.coordinatorKind !== 'interactive' || run.triggerKind !== 'slack_dm_message' ||
-        run.actorTrustTier !== 'member' || run.actorRef !== expected.run.actorRef || run.id !== expected.run.id ||
-        run.sourceContextWatermark !== expected.run.sourceContextWatermark || run.bindingId !== expected.binding.id ||
-        run.workId !== expected.work.id || run.effectiveCapabilityDigest !== expected.run.effectiveCapabilityDigest ||
-        run.status !== 'executing' || run.leaseOwner !== leaseOwner || !run.leaseUntil || run.leaseUntil <= now ||
-        run.fencingToken !== target.fence || !run.preparedInputRef || !run.triggerContentRef) return undefined;
-    const binding = work.getBinding(run.bindingId);
-    const conversation = work.getWork(run.workId);
-    const attempt = work.latestRunExecution(run.id);
-    if (!binding || binding.lifecycle !== 'active' || binding.adapterKind !== 'slack' ||
-        binding.workId !== run.workId || binding.sourceVisibility !== 'private' ||
-        binding.externalConversationId !== expected.binding.externalConversationId ||
-        binding.externalAccountId !== expected.binding.externalAccountId ||
-        binding.generation !== expected.binding.generation || binding.configMode !== 'resolve_each_run' ||
-        !conversation || conversation.lifecycle !== 'open' || conversation.maximumSensitivity !== 'private' ||
-        !attempt || attempt.id !== executionId || attempt.attemptNumber !== 1 || attempt.agentName !== 'slack-thread' ||
-        attempt.fencingToken !== target.fence || attempt.outcome !== 'pending' || attempt.executorKind !== 'agent' ||
-        attempt.canonicalModel !== canonicalModel || attempt.flueInstanceRef || attempt.flueSubmissionRef ||
-        attempt.providerAuthRoute !== null || attempt.modelCredentialRef !== null || attempt.modelCredentialVersion !== null ||
-        attempt.catalogSource !== null || attempt.catalogRevision !== null || attempt.catalogDigest !== null || attempt.compiledProfile !== null ||
-        !['ready', 'invoked'].includes(attempt.modelInvocationStatus)) return undefined;
-    const question = work.getContent(run.triggerContentRef, now);
-    const prepared = work.getContent(run.preparedInputRef, now);
-    if (!question || question.sensitivity !== 'private' || question.body !== turn.text ||
-        !prepared || prepared.sensitivity !== 'private' || !prepared.body) return undefined;
-    const conversationKey = slackConversationKey(turn);
-    const admitted = wholeTurnTarget({
-      turnId: job.id, conversationKey, requestedModel: route.model, message: prepared.body,
-      route, execution: { runId, executionId, fence: target.fence },
-    });
-    if (!isDeepStrictEqual(admitted, target)) return undefined;
-    return {
-      authority: { target: admitted, actorId: owner.memberId, ownerId: owner.memberId, route, conversationKey, turnId: job.id },
-      message: prepared.body,
-    };
-  }
+  const owner = { runId, executionId, leaseOwner };
 
   const current: WholeTurnHost['current'] = async target => {
-    const grant = await checkGrant(target);
-    try { return grant && local(target, grant, clock())?.authority; }
+    const grant = await checkGrant(env, clock, () => lease.grant(target.key));
+    try { return grant && local(stores, env, owner, target, grant, clock())?.authority; }
     catch { return undefined; }
   };
 
   async function claim(target: WholeTurnTarget, message: string) {
-    const grant = await checkGrant(target);
+    const grant = await checkGrant(env, clock, () => lease.grant(target.key));
     if (!grant) return false;
     try {
       return stores.work.claimRunExecutionInvocation({
         executionId, fencingToken: target.fence, invokedAt: clock(),
       }, () => {
-        const live = local(target, grant, clock());
+        const live = local(stores, env, owner, target, grant, clock());
         return live !== undefined && live.message === message && lease.reserved(live.authority.target) === true;
       });
     } catch { return false; }
   }
 
   return { current, claim };
+}
+
+/** The host must reauthorize consent, owner generation, destination and
+ * connection access for this exact render. This cannot authorize a launch. */
+interface PublicationPermit {
+  target: WholeTurnTarget;
+  route: WholeTurnRoute;
+  receiptId: string;
+  deliveryFence: number;
+  renderDigest: string;
+  expiresAt: number;
+}
+
+interface PublicationLease extends Lease {
+  fencingToken: number;
+  permit(key: string, deliveryFence: number): Promise<PublicationPermit | undefined>;
+  /** Plain synchronous read of the protected entry on this same database. */
+  checkpoint(key: string): unknown;
+}
+
+// Never store a method the ordinary Slack retry path can deliver. Activation
+// also requires exclusive ownership of input preparation, delivery and Stop.
+const method = 'whole_turn_private_reply';
+
+export function wholeTurnReply(turn: Pick<TurnJob['turn'], 'channelId' | 'threadTs'>, answer: string) {
+  const approvedOutput = canonicalSlackReplyText(answer, 'plain_text');
+  const text = escapeSlackControlCharacters(approvedOutput);
+  if (!text.trim() || text.length > 4_000) throw new WholeTurnFailure('unsupported');
+  const payload = {
+    channel: turn.channelId, thread_ts: turn.threadTs, text,
+    mrkdwn: false, unfurl_links: false, unfurl_media: false, parse: 'none',
+  };
+  return { approvedOutput, renderedPayload: JSON.stringify({ method, payload }) };
+}
+
+/** Disabled pilot only. One final plain-text DM. No alternate methods, extra
+ * fields or rerendering. Only the delivery fence may advance on a retry.
+ * The sink starts the post immediately and owns normal receipt finalization.
+ * A refusal never authorizes requeue. The caller must inspect Work for a
+ * winning claim or hold for recovery. A throwing sink leaves an uncertain
+ * attempt. Reconcile that receipt before any retry. */
+export async function publishWholeTurn(
+  stores: Stores, env: PlatformEnv, lease: PublicationLease, target: WholeTurnTarget,
+  send: (attemptId: string, renderedPayload: string) => Promise<void>, clock: () => number = Date.now,
+): Promise<boolean> {
+  const { runId, executionId, leaseOwner, fencingToken } = lease;
+  if (typeof send !== 'function') return false;
+  const attemptId = opaqueId('delivery', JSON.stringify(['whole-turn', runId, fencingToken]));
+  const permit = await checkGrant(env, clock, () => lease.permit(target.key, fencingToken));
+  if (!permit || permit.deliveryFence !== fencingToken) return false;
+  const { work } = stores;
+  let body: string | undefined;
+  try {
+    const won = work.claimRunDelivery({ runId, fencingToken, method, attemptId, startedAt: clock() }, run => {
+      const now = clock();
+      const grant = { admitted: permit.target, route: permit.route, expiresAt: permit.expiresAt };
+      const live = local(stores, env, { runId, executionId, leaseOwner }, target, grant, now, { fence: fencingToken });
+      if (!live || !run.policyApprovedOutputRef || !run.renderedPayloadRef) return false;
+      const settled = wholeTurnCheckpoint(target, lease.checkpoint(target.key));
+      if (settled?.kind !== 'settled' || settled.receipt.receiptId !== permit.receiptId) return false;
+      const approved = work.getContent(run.policyApprovedOutputRef, now);
+      const rendered = work.getContent(run.renderedPayloadRef, now);
+      const expected = wholeTurnReply(live.turn, settled.answer.text);
+      if (approved?.sensitivity !== 'private' || approved.body !== expected.approvedOutput ||
+          rendered?.sensitivity !== 'private' || rendered.body !== expected.renderedPayload ||
+          sha256HexNode(rendered.body) !== permit.renderDigest) return false;
+      body = rendered.body;
+      return true;
+    });
+    if (!won || !body) return false;
+  } catch { return false; }
+  try { await send(attemptId, body); }
+  catch { throw new WholeTurnFailure('delivery_unknown'); }
+  return true;
 }
