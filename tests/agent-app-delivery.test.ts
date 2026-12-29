@@ -1386,12 +1386,13 @@ const C2_POSTS = [
 /**
  * One read of #C2 by an Agent answering the Owner in #C1: its result, or its refusal, and the bot tokens its Slack reads
  * used. An `ownBot` run is admitted from a mention of Support's own bot in #C1, so its stored speaker is that bot, and
- * `admitted` runs once it is; any other run has no stored speaker.
+ * `admitted` runs once it is; a supplied job uses its admitted speaker. Otherwise there is no stored speaker.
  */
 async function readC2(h: Harness, agentId: string, run: {
   ownBot?: boolean;
   admitted?: () => unknown;
   expectedSpeaker?: import('../src/slack/speaker.ts').SlackSpeaker;
+  job?: PendingTurnJob;
 } = {}): Promise<{
   authors?: Array<[string, string | null]>; refused?: SlackReadError; tokens: Array<string | undefined>;
 }> {
@@ -1402,7 +1403,7 @@ async function readC2(h: Harness, agentId: string, run: {
       createdByMembershipId: h.ownerMembershipId, channelLabel: 'refunds', channelIsPrivate: false,
     }, 0);
   }
-  let turnJobId = 'job_read';
+  let turnJobId = run.job?.id ?? 'job_read';
   if (run.ownBot) {
     const ts = `${Math.floor(Date.now() / 1_000)}.${String(1100 + h.calls.length).padStart(6, '0')}`;
     assert.equal((await h.deliver('events', channelMessage(ts, `<@${AGENT_BOT_USER}> what is in refunds?`).app, { settle: true })).status, 200);
@@ -1429,6 +1430,23 @@ async function readC2(h: Harness, agentId: string, run: {
     return { refused: error, tokens: tokens() };
   }
 }
+
+test('a pinned Slack reader uses each app when its speaker still matches', async t => withHarness(t, async h => {
+  const support = await readC2(h, 'agent_support', {
+    ownBot: true, expectedSpeaker: { kind: 'own_bot', botUserId: AGENT_BOT_USER },
+  });
+  assert.equal(support.authors?.length, 4);
+  assert.deepEqual(support.tokens, [AGENT_BOT]);
+
+  const ts = '1900001700.000100';
+  const request = channelMessage(ts, '<!subteam^SFINANCE|@finance> what is in refunds?');
+  assert.equal((await h.deliverToChickpea(request.chickpea)).status, 200);
+  const job = await pendingTurn(h.stores, row => row.turn.messageTs === ts && row.assignment.agentId === 'agent_finance');
+  assert.ok(job);
+  const finance = await readC2(h, 'agent_finance', { job, expectedSpeaker: { kind: 'chickpea_as_agent' } });
+  assert.equal(finance.authors?.length, 4);
+  assert.deepEqual(finance.tokens, [MAIN_BOT]);
+}, { history: C2_POSTS }));
 
 test('a pinned Slack reader refuses a missing, changed or replaced speaker', async t => withHarness(t, async h => {
   for (const run of [
