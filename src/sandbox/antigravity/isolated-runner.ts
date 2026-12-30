@@ -38,8 +38,15 @@ function unavailable(): never {
 /** The host owns the one durable claim and the receipt. Detaching a
  * listener must not detach the tools or permit another launch. */
 export function isolatedAntigravityRunner(assignment: IsolatedAssignment): WholeTurnRunner {
+  return prepareIsolatedAntigravityRunner(assignment).runner;
+}
+
+/** The installation can bind the checked session to its invocation before
+ * the first guest frame. The identifier grants no access. Only start can
+ * claim the assignment, and only a current assignment may open the session. */
+export function prepareIsolatedAntigravityRunner(assignment: IsolatedAssignment) {
   const openSession = prepareReadSession(assignment.catalog);
-  return assignedRunner(assignment, async (message, lifetime, current) => {
+  const runner = assignedRunner(assignment, async (message, lifetime, current) => {
     const closed = new AbortController();
     const signal = AbortSignal.any([lifetime, closed.signal]);
     const revoke = () => closed.abort();
@@ -104,4 +111,5 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
       revoke();
     }
   });
+  return Object.freeze({ runner, sessionId: openSession.sessionId });
 }

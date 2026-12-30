@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nativeToolName } from '../src/agents/native-tool-name.ts';
-import { isolatedAntigravityRunner } from '../src/sandbox/antigravity/isolated-runner.ts';
+import { isolatedAntigravityRunner, prepareIsolatedAntigravityRunner } from '../src/sandbox/antigravity/isolated-runner.ts';
 import { runIsolatedAntigravityTurn } from '../src/sandbox/antigravity/isolated-turn.ts';
 import type { ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
 import { prepareReadSession, sessionCatalog } from '../src/sandbox/antigravity/read-session.ts';
@@ -116,4 +116,42 @@ test('a prepared session opens once and original callbacks still consult live st
   available = false;
   await assert.rejects(async () => result.reviewReply!('Friday', access.signal), /unavailable/);
   assert(!owner.approved('Friday'));
+});
+
+test('the owner can bind exactly the session the guest will see before the first launch', async () => {
+  for (const allowed of [true, false]) {
+    const events: string[] = [];
+    const prepare = (): ReturnType<typeof prepareIsolatedAntigravityRunner> => prepareIsolatedAntigravityRunner({
+      target, signal: AbortSignal.timeout(10_000),
+      current: async () => true,
+      async authorized() { events.push('check'); return true; },
+      catalog: { tools: [tool], prepare: () => undefined, reviewWithoutRead: text => text === 'ok 🌱' },
+      async claim(_target, _message, receipt) {
+        assert.notEqual(receipt.receiptId, prepared.sessionId);
+        events.push('claim');
+        return allowed;
+      },
+      execute(request, access) {
+        events.push('dispatch');
+        assert.equal(request.descriptor.id, prepared.sessionId);
+        return runIsolatedAntigravityTurn(request, { ...access, async launch() { return peer('context').channel; } });
+      },
+    });
+    const prepared = prepare();
+    assert(Object.isFrozen(prepared));
+    assert.notEqual(prepared.sessionId, prepare().sessionId);
+    assert.deepEqual(events, []);
+    const start = () => prepared.runner.start(target, 'Check the calendar.');
+    if (allowed) {
+      const receipt = await start();
+      assert.equal((await prepared.runner.observe(target, receipt)).text, 'ok 🌱');
+      assert.deepEqual(events.slice(0, 3), ['claim', 'check', 'dispatch']);
+    } else {
+      await assert.rejects(start);
+      assert.deepEqual(events, ['claim']);
+    }
+    await assert.rejects(start);
+    assert.equal(events.filter(event => event === 'claim').length, 1);
+    assert.equal(events.filter(event => event === 'dispatch').length, Number(allowed));
+  }
 });
