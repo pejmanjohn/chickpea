@@ -350,38 +350,41 @@ export class WebChatStoreLogic {
    * read can throw. The caller must leave the hold in place on failure.
    */
   heldWorkspaceTurn(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    return this.db.transaction(() => this.heldWorkspaceTurnInTransaction(runId, expected, passed));
+  }
+
+  /** The installation already holds its transaction when recording usage. */
+  heldWorkspaceTurnInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
     if (!this.supported || !expected || !passed) return;
-    return this.db.transaction(() => {
-      const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
-      if (!job) return;
-      const { turn, assignment } = job;
-      const { workspaceId, channelId, actorMembershipId, userId, agentId } = expected;
-      if (turn.workspaceId !== workspaceId || turn.channelId !== channelId || turn.actorMembershipId !== actorMembershipId ||
-          turn.userId !== userId || assignment.agentId !== agentId) return;
-      const conversation = this.live(workspaceId, channelId);
-      if (!conversation || conversation.agentId !== agentId || conversation.membershipId !== actorMembershipId ||
-          conversation.slackUserId !== userId || conversation.rootTs !== turn.threadTs) return;
-      const facts = this.authorityFacts(conversation, true);
-      if (!webChatMembershipIsActive(facts) || facts.agentRevision !== assignment.agent.revision ||
-          !sameAuthority(passed, webChatAuthority(facts))) return;
-      try {
-        const message = this.shown(conversation, turn.messageTs);
-        // Web sends keep the original text. The queued DM was normalized without Slack blocks.
-        if (message?.author !== userId || preserveSlackRichTextLinks(message.text, undefined) !== turn.text ||
-            message.files?.length ||
-            (message.threadTs ?? message.ts) !== turn.threadTs || !message.clientMessageId ||
-            !CLIENT_MESSAGE_ID.test(message.clientMessageId) ||
-            turn.eventId !== `web:${channelId}:${message.clientMessageId}`) return;
-        const record = this.sendRecord(conversation, turn.messageTs);
-        if (!record || 'judging' in record || record.admitted.turnId !== job.id ||
-            !Number.isSafeInteger(record.admitted.at) || record.admitted.browser !== undefined ||
-            record.admitted.proposal !== undefined) return;
-        return job;
-      } catch {
-        // An unreadable send cannot identify a held request.
-        return;
-      }
-    });
+    const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
+    if (!job) return;
+    const { turn, assignment } = job;
+    const { workspaceId, channelId, actorMembershipId, userId, agentId } = expected;
+    if (turn.workspaceId !== workspaceId || turn.channelId !== channelId || turn.actorMembershipId !== actorMembershipId ||
+        turn.userId !== userId || assignment.agentId !== agentId) return;
+    const conversation = this.live(workspaceId, channelId);
+    if (!conversation || conversation.agentId !== agentId || conversation.membershipId !== actorMembershipId ||
+        conversation.slackUserId !== userId || conversation.rootTs !== turn.threadTs) return;
+    const facts = this.authorityFacts(conversation, true);
+    if (!webChatMembershipIsActive(facts) || facts.agentRevision !== assignment.agent.revision ||
+        !sameAuthority(passed, webChatAuthority(facts))) return;
+    try {
+      const message = this.shown(conversation, turn.messageTs);
+      // Web sends keep the original text. The queued DM was normalized without Slack blocks.
+      if (message?.author !== userId || preserveSlackRichTextLinks(message.text, undefined) !== turn.text ||
+          message.files?.length ||
+          (message.threadTs ?? message.ts) !== turn.threadTs || !message.clientMessageId ||
+          !CLIENT_MESSAGE_ID.test(message.clientMessageId) ||
+          turn.eventId !== `web:${channelId}:${message.clientMessageId}`) return;
+      const record = this.sendRecord(conversation, turn.messageTs);
+      if (!record || 'judging' in record || record.admitted.turnId !== job.id ||
+          !Number.isSafeInteger(record.admitted.at) || record.admitted.browser !== undefined ||
+          record.admitted.proposal !== undefined) return;
+      return job;
+    } catch {
+      // An unreadable send cannot identify a held request.
+      return;
+    }
   }
 
   /** What a person's send recorded on its message (WebSendRecord). Undefined for a send only stored. */

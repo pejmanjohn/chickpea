@@ -19,7 +19,7 @@ export function hasWorkspaceTurnHost(model: string | undefined) {
 
 // The queued job pins the exact decision, without storing profile material.
 // The accompanying modelUnavailable blocks ordinary preparation on old hosts.
-function key(selection: SelectedWorkspaceTurn) {
+export function workspaceTurnKeyFor(selection: SelectedWorkspaceTurn) {
   return opaqueId('workspace_turn_v1', JSON.stringify(selection));
 }
 
@@ -38,7 +38,7 @@ export async function admitWorkspaceTurn(
   const selected = await selectWorkspaceTurn(env, host.read, { workspaceId, model, ...(effort && { effort }) });
   if (!selected || configured !== host || previous?.modelUnavailable && !previous.workspaceTurnKey) return refused;
   if (selected.kind === 'ordinary') return previous?.workspaceTurnKey ? refused : undefined;
-  const pin = key(selected);
+  const pin = workspaceTurnKeyFor(selected);
   if (modelRoute || modelCredential || previous && previous.workspaceTurnKey !== pin) return refused;
   return { ...refused, workspaceTurnKey: pin };
 }
@@ -46,7 +46,7 @@ export async function admitWorkspaceTurn(
 // Pin this registration across the lazy import as well as later reads.
 function binding() {
   const host = configured;
-  return { host, current: () => configured === host, key };
+  return { host, current: () => configured === host, key: workspaceTurnKeyFor };
 }
 
 export async function confirmWorkspaceRedelivery(request: Redelivery) {
