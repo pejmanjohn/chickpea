@@ -328,6 +328,7 @@ import type {
 } from './state/object-host.ts';
 import type { InstallationWorkspaceObject } from './state/object-inventory.ts';
 import { ResidencyHold, storeResidencyHoldMs } from './state/residency-hold.ts';
+import { createWorkspaceTurnRecovery } from './slack/workspace-turn-host.ts';
 import { stateStoreHostFunctions, type StateStoreHostRpc } from './state/state-store-host.ts';
 import type { TestRunLifecycle } from './state/test-run-lifecycle.ts';
 import type {
@@ -1289,8 +1290,18 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.host().chickpeaHostCancelPendingWork(request);
   }
 
+  private readonly recoverWorkspaceTurn = createWorkspaceTurnRecovery(
+    stores => this.stores === stores,
+    task => (this.ctx as DurableObjectState & { waitUntil(work: Promise<unknown>): void }).waitUntil(task),
+  );
+
+  async chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }) {
+    return this.host().chickpeaHostRecoverWorkspaceTurn(request);
+  }
+
   private host(): StateStoreHostRpc {
     return stateStoreHostFunctions({
+      recoverWorkspaceTurn: this.recoverWorkspaceTurn,
       env: this.env as PlatformEnv,
       storage: this.ctx.storage,
       restoreContext: this.ctx,

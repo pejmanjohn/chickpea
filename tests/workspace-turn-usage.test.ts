@@ -19,7 +19,8 @@ import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-tu
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
-import { workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
+import { configureWorkspaceTurnHost, createWorkspaceTurnRecovery, workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
+import type { WorkspaceTurnHost } from '../src/slack/workspace-turn-runtime.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -41,7 +42,7 @@ async function fixture(t: TestContext, direct = false, ownBot = false, withReply
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
-    CHICKPEA_TENANCY: 'installation', ...(withReply && { SLACK_TAG_PUBLIC_URL: origin }),
+    CHICKPEA_TENANCY: 'installation', DO_NOT_TRACK: '1', ...(withReply && { SLACK_TAG_PUBLIC_URL: origin }),
   }, tenancy);
   configureInstallationAdmission(async () => 'admitted');
   configurePlatformFunding({
@@ -617,6 +618,162 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
 const observationSteps = ['usage', 'usage closed'];
 const publicationSteps = [...observationSteps, 'publication', 'publication closed'];
 const postSteps = [...observationSteps, 'publication', 'post', 'publication closed'];
+
+function registeredRecovery(t: TestContext, w: VisibleSlack) {
+  const { request, steps } = coordinator(w, 'owner');
+  const { stores, env, runId, read } = w.request;
+  const tasks: Promise<unknown>[] = [];
+  let live = true;
+  const recoverOriginal = createWorkspaceTurnRecovery(
+    current => current === stores && live, task => { tasks.push(task); },
+  );
+  const unexpected = (): never => { steps.push('unexpected execution'); assert.fail(); };
+  const host: WorkspaceTurnHost = {
+    read, catalog: unexpected, connect: unexpected,
+    recovery(input) {
+      steps.push(input.stores === stores && input.env === env && input.installationId === 'installation_1' &&
+        input.runId === runId ? 'factory' : 'unexpected owner');
+      return { openUsage: request.openUsage, openPublication: request.openPublication };
+    },
+  };
+  configureWorkspaceTurnHost(host);
+  t.after(() => configureWorkspaceTurnHost(undefined));
+  return { host, request, steps, tasks, erase() { live = false; },
+    recover: (id: string = runId) => recoverOriginal(env, stores, id) };
+}
+
+test('the installation owner retains one recovery and refuses a concurrent duplicate', async t => {
+  const w = await visibleSlack(t, false, true, 'unmeasured');
+  const owner = registeredRecovery(t, w);
+  assert.deepEqual(await Promise.all([owner.recover(), owner.recover()]), [true, false]);
+  assert.equal(owner.tasks.length, 1);
+  assert.deepEqual(owner.steps, ['factory', ...postSteps]);
+  assert.equal(w.claims(), 1);
+  assert.deepEqual(w.posts, [w.renderedPayload]);
+  const done = w.snapshot();
+  assert.equal(done.run?.deliveryRef, w.deliveryRef);
+  assert.equal(done.queue?.status, 'done');
+  assert.equal(done.usage.measurements.length, 1);
+  assert.equal(done.usage.measurements[0]?.runExecutionId, w.executionId);
+  assert.deepEqual(done.calls, [['context', 'done', w.deliveryRef], ['activity', 'done', w.deliveryRef, 'installation_1']]);
+  await checkFollowUp(w);
+});
+
+test('a refused owner lifetime starts no recovery even after the import resolves', async t => {
+  const w = await visibleSlack(t, false, true, 'unmeasured');
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  const { env, stores, runId } = w.request;
+  const recoverOriginal = createWorkspaceTurnRecovery(() => true, task => {
+    owner.tasks.push(task);
+    throw new Error('Owner is shutting down');
+  });
+  assert.equal(await recoverOriginal(env, stores, runId), false);
+  assert.deepEqual(await Promise.all(owner.tasks), [false]);
+  assert.deepEqual(owner.steps, []);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('a registration replaced by the last usage check cannot commit a measurement', async t => {
+  const w = await visibleSlack(t, true, false, 'unmeasured');
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  const open = owner.request.openUsage;
+  let checks = 0;
+  owner.request.openUsage = async subject => {
+    const grant = await open(subject);
+    assert(grant);
+    const current = grant.currentInTransaction.bind(grant);
+    grant.currentInTransaction = (...args) => {
+      const valid = current(...args);
+      if (++checks === 3) configureWorkspaceTurnHost(owner.host);
+      return valid;
+    };
+    return grant;
+  };
+  assert.equal(await owner.recover(), false);
+  assert.equal(checks, 3);
+  assert.deepEqual(owner.steps, ['factory', ...observationSteps]);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('a stale registration closes the arriving usage grant without observing the answer', async t => {
+  const w = await visibleSlack(t, true, false, 'unmeasured');
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  const open = owner.request.openUsage;
+  owner.request.openUsage = async subject => {
+    const grant = await open(subject);
+    configureWorkspaceTurnHost(undefined);
+    // Reinstalling the same host must not revive its outstanding grant.
+    configureWorkspaceTurnHost(owner.host);
+    return grant;
+  };
+  w.request.host.readSettlement = async () => { owner.steps.push('unexpected read'); return undefined; };
+  assert.equal(await owner.recover(), false);
+  assert.deepEqual(owner.steps, ['factory', ...observationSteps]);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('erasing the installation store during observation prevents recording usage', async t => {
+  const w = await visibleSlack(t, false, false, 'unmeasured');
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  const read = w.request.host.readSettlement;
+  w.request.host.readSettlement = async target => {
+    const saved = await read(target);
+    owner.erase();
+    owner.steps.push('erased');
+    return saved;
+  };
+  assert.equal(await owner.recover(), false);
+  assert.deepEqual(owner.steps, ['factory', 'usage', 'erased', 'usage closed']);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('a host replaced at the final publication check cannot consume the grant', async t => {
+  const w = await visibleSlack(t, true);
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  let checks = 0;
+  const open = owner.request.openPublication;
+  owner.request.openPublication = async subject => {
+    const grant = await open(subject);
+    assert(grant);
+    const { publicationHost } = grant;
+    const current = publicationHost.currentInTransaction.bind(publicationHost);
+    publicationHost.currentInTransaction = (...args) => {
+      const allowed = current(...args);
+      // Two checks bracket the read. The third precedes consumption in the claim transaction.
+      if (++checks === 3) configureWorkspaceTurnHost({ ...owner.host });
+      return allowed;
+    };
+    return grant;
+  };
+  assert.equal(await owner.recover(), false);
+  assert.equal(checks, 3);
+  assert.deepEqual(owner.steps, ['factory', ...publicationSteps]);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('a missing host, missing factory or malformed run ID starts no recovery', async t => {
+  const w = await visibleSlack(t);
+  const before = w.snapshot();
+  const owner = registeredRecovery(t, w);
+  for (const invalid of ['', w.request.runId.slice(0, -1), w.request.runId + '0', 'run_' + 'A'.repeat(40)]) {
+    assert.equal(await owner.recover(invalid), false);
+  }
+  const { read, catalog, connect } = owner.host;
+  configureWorkspaceTurnHost({ read, catalog, connect });
+  assert.equal(await owner.recover(), false);
+  configureWorkspaceTurnHost(undefined);
+  assert.equal(await owner.recover(), false);
+  assert.equal(owner.tasks.length, 0);
+  assert.deepEqual(owner.steps, []);
+  assert.deepEqual(w.snapshot(), before);
+});
 
 // Refusal must precede either grant. This check has no host or sender.
 async function expectNoGrant(w: VisibleSlack, env = w.request.env) {

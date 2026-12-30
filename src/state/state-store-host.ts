@@ -50,6 +50,9 @@ export interface StateSandboxCensus {
 
 /** The state store's host functions: every object's, its inventory, and its own pending work. */
 export interface StateStoreHostRpc extends Omit<InstallationObjectHostRpc, 'chickpeaHostCancelPendingWork'> {
+  /** One original run. False or a failed RPC does not rule out a visible
+   * post. Inspect durable state without repeating the request. */
+  chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }): Promise<boolean>;
   chickpeaHostInventory(
     request: ObjectHostRequest & { cursor?: string | null; limit?: number },
   ): Promise<InstallationObjectInventoryPage>;
@@ -76,6 +79,7 @@ export function stateStoreHostFunctions(store: {
   readonly restoreContext?: HostObjectRestoreContext;
   readonly stores: () => TagStateStores;
   readonly onErased: () => void;
+  readonly recoverWorkspaceTurn?: (env: PlatformEnv, stores: TagStateStores, runId: string) => Promise<boolean>;
   readonly stopAgents?: (agents: readonly AgentStopTarget[]) => Promise<{ stopped: number; notStopped: number }>;
   /** Where a cancelled occurrence's settlement is reported (the log, by default). */
   readonly persistenceTelemetrySink?: RoutinePersistenceTelemetrySink;
@@ -107,6 +111,10 @@ export function stateStoreHostFunctions(store: {
       assertOwner: ({ installationId }) => assertBinding(installationId),
       quiesce: async () => quiesceStateStoreForRestore(store.stores()),
     }),
+    async chickpeaHostRecoverWorkspaceTurn(request) {
+      const local = stores(request);
+      return store.recoverWorkspaceTurn?.(store.env as PlatformEnv, local, request.runId) ?? false;
+    },
     async chickpeaHostInventory(request) {
       return stores(request).objectInventory.list(request);
     },
