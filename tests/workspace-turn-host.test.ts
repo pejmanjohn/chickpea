@@ -713,6 +713,40 @@ test('promotion and resumption refuse a change of connection or payer', async t 
   });
 });
 
+test('Slack admission keeps the current channel revision on each selected workspace job', async t => {
+  setup(t, async requested => ({ ...selection, ...requested }));
+  await withAdmissionFixture(async ({ admission, enqueued, stores, gateway }) => {
+    const { config } = stores;
+    const agent = await config.getAgent('agent_support');
+    await config.updateAgent(agent.id, { model: antigravityModel }, agent.revision);
+    const target = { workspaceId: 'T1', channelId: 'C1' };
+    const channel = { ...target, label: 'support', lifecycle: 'active' as const };
+    await config.putChannel(channel, 0);
+    await config.putAgentChannelGrant({
+      ...target, agentId: agent.id, status: 'active', createdByMembershipId: agent.creatorMembershipId!,
+      channelLabel: channel.label, channelIsPrivate: false,
+    }, 0);
+    const call = gateway.call.bind(gateway);
+    t.mock.method(gateway, 'call', async (...args: Parameters<typeof call>) => args[0] === 'conversations.info'
+      ? { channel: {
+          id: target.channelId, team_id: 'T1', name: channel.label, is_channel: true,
+          is_member: true, is_private: false, is_archived: false,
+        } }
+      : call(...args));
+    const root = '5200.000100';
+    for (const index of [0, 1]) {
+      if (index) await config.putChannel(channel, 1);
+      const turn = dmTurn(index ? '5200.000200' : root, '<!subteam^SSUPPORT|@support> Give me the status.', {
+        channelId: target.channelId, channelType: 'channel', source: 'app_mention', threadTs: root,
+      });
+      assert.equal((await admitSlackTurn(await admission(turn, { platformEnv: env }))).kind, 'admitted');
+      const assignment = enqueued[index]?.assignment;
+      assert(assignment?.workspaceTurnKey);
+      assert.equal(assignment.channelRevision, index + 1);
+    }
+  });
+});
+
 test('Slack DM admission consults the Google API credential only after an explicit ordinary choice', async t => {
   let choice: WorkspaceTurnSelection['kind'] | undefined = 'subscription';
   setup(t, async requested => choice === 'subscription' ? { ...selection, ...requested } :
@@ -731,6 +765,7 @@ test('Slack DM admission consults the Google API credential only after an explic
       const assignment = enqueued[index]?.assignment;
       assert(assignment);
       assert.equal(!!assignment.workspaceTurnKey, choice === 'subscription');
+      assert.equal(assignment.channelRevision, undefined);
       assert.equal(assignment.modelUnavailable, choice === 'ordinary' ? undefined : true);
       assert.equal(assignment.modelRoute?.payer, choice === 'ordinary' ? 'workspace-key' : undefined);
       assert.equal(read.mock.calls.some(call => call.arguments[0] === 'google'), choice === 'ordinary');
