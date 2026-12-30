@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { antigravityModelId } from '../config/whole-turn-selection.ts';
+import { shadowRunExecutionId } from '../work/lifecycle.ts';
+import type { RunId } from '../work/types.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { addColumnIfMissing, installLedgerLinks } from '../state/schema-links.ts';
 import { promisify } from '../state/async-facade.ts';
@@ -345,50 +349,145 @@ export class UsageStoreLogic {
         }
         return requiredDetail(this.getOperation(input.operationId));
       }
-      const recordedAt = this.now();
-      this.db.run(
-        `INSERT INTO usage_measurements (${MEASUREMENT_COLUMNS}) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        )`,
-        input.executionId,
-        input.operationId,
-        input.runExecutionId ?? null,
-        input.status,
-        input.observedAt,
-        input.providerRoute,
-        input.requestedProvider,
-        input.requestedModel,
-        input.returnedProvider,
-        input.returnedModel,
-        input.credentialRefId,
-        input.credentialVersion,
-        input.usageCompleteness,
-        input.inputTokens,
-        input.outputTokens,
-        input.cacheReadTokens ?? null,
-        input.cacheWriteTokens ?? null,
-        input.totalTokens,
-        input.usageUnknownReason,
-        input.estimateCompleteness,
-        input.estimateAmountMicros,
-        input.estimateCurrency,
-        input.priceVersionId,
-        input.priceUnknownReason,
-        recordedAt,
-        input.billingRunId ?? null,
-      );
-      this.db.run(
-        `UPDATE usage_operations
-         SET status = ?, finished_at = MAX(COALESCE(finished_at, 0), ?), updated_at = ?
-         WHERE operation_id = ?`,
-        input.status,
-        input.finishedAt,
-        recordedAt,
-        input.operationId,
-      );
+      this.insertTerminalInTransaction(input);
       if (input.billingRunId) this.priceUnreportedRun(input.billingRunId);
       return requiredDetail(this.getOperation(input.operationId));
     });
+  }
+
+  /** State owner only. A missing admission cannot be reconstructed from a completion. */
+  hasWorkspaceTurnAdmission(admission: AdmitUsageOperationInput): boolean {
+    return this.workspaceTurnAdmission(admission) !== undefined;
+  }
+
+  private workspaceTurnAdmission(raw: AdmitUsageOperationInput): UsageOperation | undefined {
+    let input: AdmitUsageOperationInput;
+    try {
+      input = normalizeAdmitUsageOperation(raw);
+    } catch (error) {
+      if (error instanceof UsageStateError) return;
+      throw error;
+    }
+    if (input.operationKind !== 'interactive_turn' || !input.runId || input.sourceId !== input.operationId ||
+        !input.workspaceId || !input.agentId || input.executionPrincipalId !== input.agentId ||
+        !input.requesterMembershipId || !input.channelId || !input.slackMessageTs || !input.slackThreadTs ||
+        input.operationId !== `msg:${input.channelId}:${input.slackMessageTs}` ||
+        input.conversationKind === 'unknown' || input.routineId || input.routineLabel || input.routineRunId ||
+        input.requestedProvider !== 'antigravity' || input.requestedModel !== antigravityModelId ||
+        input.credentialRefId !== null || input.credentialVersion !== null) return;
+
+    // getOperationByRunId only returns the newest. A second operation, even
+    // an older one, makes the original charge attribution ambiguous.
+    const rows = this.db.all(
+      `SELECT ${OPERATION_COLUMNS} FROM usage_operations WHERE run_id = ? LIMIT 2`,
+      input.runId,
+    ) as unknown as OperationRow[];
+    if (rows.length !== 1 || !rows[0]) return;
+    const operation = mapOperation(rows[0]);
+    // Ordinary admission replay permits a legacy row without coordinates.
+    if (!operation.slackMessageTs || !operation.slackThreadTs || !sameAdmission(operation, input)) return;
+    if (operation.status === 'admitted' ? operation.finishedAt !== null :
+        operation.status !== 'completed' || operation.finishedAt === null) return;
+    return operation;
+  }
+
+  /**
+   * Local state owner only, after observing one sealed completion. The final
+   * check reads the same held job, Work execution and grant synchronously
+   * in this transaction. Never re-admit, fill a link, reprice or unhold.
+   */
+  reconcileWorkspaceTurn(
+    admission: AdmitUsageOperationInput,
+    terminal: RecordUsageTerminalInput,
+    currentInTransaction: () => boolean,
+  ): 'recorded' | 'existing' | undefined {
+    let input: RecordUsageTerminalInput;
+    try {
+      input = normalizeRecordUsageTerminal(terminal);
+    } catch (error) {
+      if (error instanceof UsageStateError) return;
+      throw error;
+    }
+    return this.db.transaction(() => {
+      const operation = this.workspaceTurnAdmission(admission);
+      if (!operation?.runId || input.operationId !== operation.operationId ||
+          input.executionId !== `exec:${operation.operationId}:antigravity` ||
+          input.runExecutionId !== shadowRunExecutionId(operation.runId as RunId, 1) ||
+          input.billingRunId !== operation.runId || input.status !== 'completed' ||
+          input.observedAt !== input.finishedAt || input.finishedAt < operation.startedAt ||
+          input.requestedProvider !== operation.requestedProvider || input.requestedModel !== operation.requestedModel ||
+          input.providerRoute !== 'antigravity' || input.credentialRefId !== null || input.credentialVersion !== null ||
+          (input.returnedModel === null ? input.returnedProvider !== null :
+            input.returnedProvider !== 'google' || input.returnedModel !== antigravityModelId) ||
+          (input.usageCompleteness === 'not_reported' && input.usageUnknownReason !== 'usage_not_reported') ||
+          input.estimateCompleteness !== 'not_priced' || input.priceUnknownReason !== 'price_unknown') return;
+
+      const rows = this.db.all(
+        `SELECT ${MEASUREMENT_COLUMNS} FROM usage_measurements
+         WHERE operation_id = ? OR execution_id = ? OR run_execution_id = ? OR billing_run_id = ?
+         LIMIT 2`,
+        input.operationId, input.executionId, input.runExecutionId, input.billingRunId,
+      ) as unknown as MeasurementRow[];
+      if (rows.length > 1) return;
+      if (rows[0]) {
+        const existing = mapMeasurement(rows[0]);
+        // Ordinary replay permits price changes and missing billing links.
+        // Compare every field here, keeping the first observation's times.
+        const { status, finishedAt: _finishedAt, ...fields } = input;
+        if (operation.status !== 'completed' || operation.finishedAt !== existing.observedAt ||
+            existing.observedAt < operation.startedAt || !isDeepStrictEqual(existing, {
+              ...fields, operationStatus: status, observedAt: existing.observedAt, recordedAt: existing.recordedAt,
+            })) return;
+        return currentInTransaction() === true ? 'existing' : undefined;
+      }
+      if (operation.status !== 'admitted' || currentInTransaction() !== true) return;
+      this.insertTerminalInTransaction(input);
+      return 'recorded';
+    });
+  }
+
+  private insertTerminalInTransaction(input: RecordUsageTerminalInput): void {
+    const recordedAt = this.now();
+    this.db.run(
+      `INSERT INTO usage_measurements (${MEASUREMENT_COLUMNS}) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      )`,
+      input.executionId,
+      input.operationId,
+      input.runExecutionId ?? null,
+      input.status,
+      input.observedAt,
+      input.providerRoute,
+      input.requestedProvider,
+      input.requestedModel,
+      input.returnedProvider,
+      input.returnedModel,
+      input.credentialRefId,
+      input.credentialVersion,
+      input.usageCompleteness,
+      input.inputTokens,
+      input.outputTokens,
+      input.cacheReadTokens ?? null,
+      input.cacheWriteTokens ?? null,
+      input.totalTokens,
+      input.usageUnknownReason,
+      input.estimateCompleteness,
+      input.estimateAmountMicros,
+      input.estimateCurrency,
+      input.priceVersionId,
+      input.priceUnknownReason,
+      recordedAt,
+      input.billingRunId ?? null,
+    );
+    this.db.run(
+      `UPDATE usage_operations
+       SET status = ?, finished_at = MAX(COALESCE(finished_at, 0), ?), updated_at = ?
+       WHERE operation_id = ?`,
+      input.status,
+      input.finishedAt,
+      recordedAt,
+      input.operationId,
+    );
   }
 
   recordConnectorUsage(raw: RecordConnectorUsageInput): ConnectorUsageRecord {

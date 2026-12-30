@@ -65,6 +65,77 @@ interface InteractiveUsageRecorderOptions {
   runSteps?: () => RunStepsSummary | undefined;
 }
 
+// Shared with the installation's held-turn check. Project the same fields
+// without starting a recorder, readmitting the operation or scheduling I/O.
+export function interactiveUsageAdmission(
+  options: Pick<InteractiveUsageRecorderOptions,
+    'turn' | 'assignment' | 'operationId' | 'runId' | 'platformEnv' | 'processEnv' | 'requestedModel' | 'engine'>,
+  now: () => number,
+): AdmitUsageOperationInput {
+  const requested = splitModelSpecifier(options.requestedModel);
+  const credential = options.engine ? undefined : options.assignment.modelCredential;
+  const direct = slackTurnSurface(options.turn) === 'direct';
+  // A UI answer's or a setup wake's ts is the host's time, not a message; the thread is one.
+  const sourceMessageTs = options.turn.uiResponse || options.turn.setupWake
+    ? options.turn.threadTs
+    : options.turn.reactionTargetTs ?? options.turn.messageTs;
+  return {
+    operationId: options.operationId,
+    operationKind: 'interactive_turn',
+    sourceId: options.operationId,
+    ...(options.runId ? { runId: options.runId } : {}),
+    startedAt: slackTimestampMs(options.turn.messageTs) ?? now(),
+    installationId: usageInstallationId(options.platformEnv, options.processEnv),
+    workspaceId: options.turn.workspaceId,
+    agentId: options.assignment.agentId,
+    agentLabel: options.assignment.agent.name,
+    channelId: options.turn.channelId,
+    channelLabel: direct ? null : (options.assignment.channelLabel ?? options.turn.channelId),
+    conversationKind: direct ? 'direct_message' : 'named_channel',
+    ...(validSlackTs(sourceMessageTs) ? {
+      slackMessageTs: sourceMessageTs,
+      ...(validSlackTs(options.turn.threadTs) ? { slackThreadTs: options.turn.threadTs } : {}),
+    } : {}),
+    requesterMembershipId: options.turn.actorMembershipId ?? null,
+    executionPrincipalId: options.assignment.agentId,
+    ...modelPolicyUsage(options.assignment.modelAttribution),
+    // A terminal with no returned provider falls back to this one, so an engine turn must not name the API's.
+    requestedProvider: options.engine ?? requested.provider,
+    requestedModel: requested.model,
+    credentialRefId: credential?.credentialRefId ?? null,
+    credentialVersion: credential?.version ?? null,
+  };
+}
+
+export function interactiveSuccessFields(
+  result: Pick<AgentDispatchResult, 'reportedUsage' | 'returnedModel' | 'usageCompleteness'>,
+  requestedProvider: AdmitUsageOperationInput['requestedProvider'],
+  engine: InteractiveUsageRecorderOptions['engine'],
+) {
+  const returned = result.returnedModel;
+  const usage = result.reportedUsage;
+  const unknownReason: UsageUnknownReason | null = result.usageCompleteness === 'complete'
+    ? null
+    : result.usageCompleteness === 'partial'
+      ? 'usage_partial'
+      : 'usage_not_reported';
+  return {
+    status: 'completed' as const,
+    // A whole-turn reply can identify its Gemini model. That names the
+    // returned provider below, without changing the subscription route.
+    providerRoute: engine === 'antigravity' ? 'antigravity' : returned?.provider ?? requestedProvider,
+    returnedProvider: returned?.provider ?? null,
+    returnedModel: returned?.id ?? null,
+    usageCompleteness: result.usageCompleteness,
+    inputTokens: usage?.inputTokens ?? null,
+    outputTokens: usage?.outputTokens ?? null,
+    cacheReadTokens: usage?.cacheReadTokens ?? null,
+    cacheWriteTokens: usage?.cacheWriteTokens ?? null,
+    totalTokens: usage?.totalTokens ?? null,
+    usageUnknownReason: unknownReason,
+  };
+}
+
 export class InteractiveUsageRecorder {
   private readonly admission: AdmitUsageOperationInput;
   private readonly budgetMs: number;
@@ -80,39 +151,7 @@ export class InteractiveUsageRecorder {
     this.now = options.now ?? Date.now;
     this.budgetMs = boundedBudget(options.writeBudgetMs);
     this.runExecutionId = options.runExecutionId;
-    const requested = splitModelSpecifier(options.requestedModel);
-    const credential = options.engine ? undefined : options.assignment.modelCredential;
-    const direct = slackTurnSurface(options.turn) === 'direct';
-    // A UI answer's or a setup wake's ts is the host's time, not a message; the thread is one.
-    const sourceMessageTs = options.turn.uiResponse || options.turn.setupWake
-      ? options.turn.threadTs
-      : options.turn.reactionTargetTs ?? options.turn.messageTs;
-    this.admission = {
-      operationId: options.operationId,
-      operationKind: 'interactive_turn',
-      sourceId: options.operationId,
-      ...(options.runId ? { runId: options.runId } : {}),
-      startedAt: slackTimestampMs(options.turn.messageTs) ?? this.now(),
-      installationId: usageInstallationId(options.platformEnv, options.processEnv),
-      workspaceId: options.turn.workspaceId,
-      agentId: options.assignment.agentId,
-      agentLabel: options.assignment.agent.name,
-      channelId: options.turn.channelId,
-      channelLabel: direct ? null : (options.assignment.channelLabel ?? options.turn.channelId),
-      conversationKind: direct ? 'direct_message' : 'named_channel',
-      ...(validSlackTs(sourceMessageTs) ? {
-        slackMessageTs: sourceMessageTs,
-        ...(validSlackTs(options.turn.threadTs) ? { slackThreadTs: options.turn.threadTs } : {}),
-      } : {}),
-      requesterMembershipId: options.turn.actorMembershipId ?? null,
-      executionPrincipalId: options.assignment.agentId,
-      ...modelPolicyUsage(options.assignment.modelAttribution),
-      // A terminal with no returned provider falls back to this one, so an engine turn must not name the API's.
-      requestedProvider: options.engine ?? requested.provider,
-      requestedModel: requested.model,
-      credentialRefId: credential?.credentialRefId ?? null,
-      credentialVersion: credential?.version ?? null,
-    };
+    this.admission = interactiveUsageAdmission(options, this.now);
   }
 
   async admit(): Promise<void> {
@@ -129,28 +168,10 @@ export class InteractiveUsageRecorder {
 
   async recordSuccess(result: AgentDispatchResult): Promise<void> {
     if (this.terminalInput) return;
-    const returned = result.returnedModel;
-    const usage = result.reportedUsage;
-    const unknownReason: UsageUnknownReason | null = result.usageCompleteness === 'complete'
-      ? null
-      : result.usageCompleteness === 'partial'
-        ? 'usage_partial'
-        : 'usage_not_reported';
-    const terminal = this.baseTerminal({
-      status: 'completed',
-      // A whole-turn reply can identify its Gemini model. That names the
-      // returned provider below, without changing the subscription route.
-      providerRoute: this.options.engine === 'antigravity' ? 'antigravity' : returned?.provider ?? this.admission.requestedProvider,
-      returnedProvider: returned?.provider ?? null,
-      returnedModel: returned?.id ?? null,
-      usageCompleteness: result.usageCompleteness,
-      inputTokens: usage?.inputTokens ?? null,
-      outputTokens: usage?.outputTokens ?? null,
-      cacheReadTokens: usage?.cacheReadTokens ?? null,
-      cacheWriteTokens: usage?.cacheWriteTokens ?? null,
-      totalTokens: usage?.totalTokens ?? null,
-      usageUnknownReason: unknownReason,
-    }, usage?.cacheWrite1hTokens ?? null);
+    const terminal = this.baseTerminal(
+      interactiveSuccessFields(result, this.admission.requestedProvider, this.options.engine),
+      result.reportedUsage?.cacheWrite1hTokens ?? null,
+    );
     this.terminalInput = terminal;
     this.workerTerminals = (result.codingWorkerUsage ?? []).map((record, index) =>
       this.codingWorkerTerminal(record, index, terminal.finishedAt));
