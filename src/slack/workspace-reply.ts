@@ -1,8 +1,13 @@
 import { isDeepStrictEqual as same } from 'node:util';
+import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
+import { installationScopeOf } from '../config/installation-scope.ts';
 import type { StateDb } from '../state/state-db.ts';
+import type { ProductTelemetryCapture } from '../telemetry/client.ts';
+import { recordDeliveredSlackAgentMessage } from './public-context.ts';
 import { observeHeldWorkspaceTurn, type WorkspaceTurnRecovery } from './workspace-turn-usage.ts';
 
 export interface Publication extends Omit<WorkspaceTurnRecovery, 'host' | 'currentInTransaction'> {
+  productTelemetry?: ProductTelemetryCapture;
   /** Fresh publication permission. Observation alone cannot release the answer. */
   publicationHost: WorkspaceTurnRecovery['host'] & Pick<WorkspaceTurnRecovery, 'currentInTransaction'>;
   /** The ordinary runner's explicit override, including null to omit the link. */
@@ -20,6 +25,41 @@ export interface Publication extends Omit<WorkspaceTurnRecovery, 'host' | 'curre
     target: Publication['binding']['target'], receipt: Publication['binding']['receipt'], renderDigest: string,
     completedAt: number,
   ): boolean;
+}
+
+type HeldJob = NonNullable<ReturnType<Publication['stores']['turnJobs']['heldWorkspaceTurn']>>;
+
+// Call synchronously on return from the receipt commit. The local context
+// store writes before the first await. Keep it outside that transaction so
+// a deleted Agent or retired conversation cannot undo confirmed delivery.
+// Only single-part plain replies without files or cards reach this path.
+export async function completeReply(
+  { config, job, messageTs, approvedOutput, released, env, productTelemetry }: {
+    config: Publication['stores']['config'];
+    job: HeldJob;
+    messageTs: string;
+    approvedOutput: string;
+    released: boolean;
+    env: Publication['env'];
+    productTelemetry: ProductTelemetryCapture | undefined;
+  },
+) {
+  const { turn, assignment } = job;
+  try {
+    await recordDeliveredSlackAgentMessage(config, turn, assignment, { messageTs, text: approvedOutput });
+  } catch { /* A lost thread record is never grounds to repeat the post. */ }
+  // A late Stop or fold can keep the job held after the message is visible.
+  if (!released) return;
+  try {
+    productTelemetry?.capture({
+      event: 'run_completed', workspaceId: turn.workspaceId, agentId: assignment.agentId,
+      triggerKind: 'interactive', outcome: 'succeeded',
+    });
+  } catch { /* Product telemetry is independent of hosted activity. */ }
+  try {
+    const scope = installationScopeOf(env);
+    if (scope) await reportInteractiveDelivery(scope.installationId);
+  } catch { /* The job and delivery are already final. */ }
 }
 
 export function plainReply(intent: unknown) {

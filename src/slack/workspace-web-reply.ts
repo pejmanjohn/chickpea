@@ -12,7 +12,7 @@ import { localSlackPublicUrl } from './credentials.ts';
 import { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
 import { TurnJobStoreLogic } from './turn-jobs.ts';
-import { commitTogether, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
+import { commitTogether, completeReply, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
 import { renderAnswer, writeAnswer } from './workspace-web-presentation.ts';
 
 const firstExecution = [
@@ -85,7 +85,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       const digest = sha256HexNode(renderedPayload);
       const { target, receipt } = observed.binding;
 
-      commitTogether(db, tx => {
+      const messageTs = commitTogether(db, tx => {
         const at = now();
         requireCommit(Number.isSafeInteger(at) && at >= measurement.observedAt &&
           request.stores === stores && request.runId === runId && request.publicationHost === host &&
@@ -147,10 +147,14 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
         requireCommit(row?.status === 'done' && row.delivered === 1 &&
           same(work.listAuditEvents(runId).map(event => event.eventType).sort(), delivered) &&
           same(usage.getOperationByRunId(runId), measured));
+        return ts;
+      });
+      await completeReply({
+        config, job, env, approvedOutput, messageTs, released: true, productTelemetry: input.productTelemetry,
       });
       return 'delivered' as const;
     } catch {
-      // Neither a callback failure nor a failed commit confirms delivery.
+      // A failed commit or a lost acknowledgement cannot confirm delivery.
       return;
     }
   });

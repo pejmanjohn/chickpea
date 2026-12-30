@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
+import { configureHostedActivity, resetHostedActivityForTests } from '../src/config/hosted-activity.ts';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -10,7 +11,9 @@ import { IdentityStoreLogic } from '../src/identity/store.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
+import { assembleRetainedSlackContext, recordAcceptedSlackHumanMessage } from '../src/slack/public-context.ts';
 import type { SlackPresentationMutation, SlackPresentationOwner } from '../src/slack/run-presentations.ts';
+import { slackContextSinceWatermark } from '../src/slack/thread-continuity.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
@@ -300,14 +303,76 @@ async function visibleChat(
   return { ...held, completedAt, snapshot, permission, claims: () => claims, committed, chunks, blocks, rendered };
 }
 
+function completion(
+  t: TestContext, w: Awaited<ReturnType<typeof visibleChat>>, failure?: 'context' | 'telemetry' | 'activity',
+) {
+  const { config, work, turnJobs } = w.request.stores;
+  const { workspaceId, channelId, threadTs } = w.turn;
+  const context = () => config.listSlackPublicContext(workspaceId, channelId, threadTs);
+  const events: unknown[] = [];
+  const put = config.putSlackPublicContext.bind(config);
+  config.putSlackPublicContext = input => {
+    const run = work.getRun(w.request.runId);
+    events.push(['context', w.committed(), run?.deliveryStatus, turnJobs.runnerView(w.turnId).status, input]);
+    if (failure === 'context') throw new Error('Context unavailable');
+    return put(input);
+  };
+  resetHostedActivityForTests();
+  t.after(() => {
+    config.putSlackPublicContext = put;
+    resetHostedActivityForTests();
+  });
+  configureHostedActivity({
+    async interactiveDelivered(installationId) {
+      events.push(['activity', installationId]);
+      await new Promise(resolve => setImmediate(resolve));
+      events.push('activity settled');
+      if (failure === 'activity') throw new Error('Reporter unavailable');
+    },
+  });
+  function permission(publisher = 0): Publication {
+    return {
+      ...w.permission(),
+      productTelemetry: {
+        capture(event) {
+          events.push(['telemetry', publisher, event]);
+          if (failure === 'telemetry') throw new Error('Telemetry unavailable');
+        },
+      },
+    };
+  }
+  function delivered(messageTs: string, publisher = 0) {
+    assert.deepEqual(events, [
+      ['context', sha256HexNode(w.rendered), 'delivered', 'done', {
+        workspaceId, channelId, rootTs: threadTs, messageTs, role: 'agent',
+        agentId: w.person.agentId, wholeTurn: true, text: w.answer.text,
+      }],
+      ['telemetry', publisher, {
+        event: 'run_completed', workspaceId, agentId: w.person.agentId, triggerKind: 'interactive', outcome: 'succeeded',
+      }],
+      ['activity', 'installation_1'], 'activity settled',
+    ]);
+  }
+  function silent() {
+    assert.deepEqual(events, []);
+    assert.deepEqual(context(), []);
+  }
+  return { context, permission, delivered, silent };
+}
+
 test('only one publisher can finish a measured Web Chat reply with the original Work and billing', async t => {
   const w = await visibleChat(t);
   w.request.stores.turnJobs.recordInteractionIntent(w.turnId, { disposition: 'reply', reason: 'substantive_request' });
   assert.equal(await reconcile(w.request), 'recorded');
   const before = w.snapshot();
-  const { runId, stores: { work } } = w.request;
-  const results = await Promise.all([publish(w.permission()), publish(w.permission())]);
-  assert.deepEqual(results.sort(), ['delivered', undefined]);
+  const { runId, stores: { work, config } } = w.request;
+  const { workspaceId, channelId, threadTs } = w.turn;
+  await recordAcceptedSlackHumanMessage(config, w.turn, { runtimeContract: 'chickpea-v1' });
+  const [human] = config.listSlackPublicContext(workspaceId, channelId, threadTs);
+  assert(human && human.role === 'human');
+  const hooks = completion(t, w);
+  const results = await Promise.all([publish(hooks.permission(1)), publish(hooks.permission(2))]);
+  assert.deepEqual([...results].sort(), ['delivered', undefined]);
   const done = w.snapshot();
   assert.equal(done.publication, sha256HexNode(w.rendered));
   assert.equal(done.job.status, 'done');
@@ -350,11 +415,96 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   assert.equal(p.lifecyclePhase, 'settled');
   assert.equal(p.repairRequired, false);
   const changes = w.changes();
-  assert.equal(await publish(w.permission()), undefined);
+  assert.equal(await publish(hooks.permission(3)), undefined);
   assert.equal(w.changes(), changes);
   assert.deepEqual(w.snapshot(), done);
   assert.equal(w.claims(), 1);
+  hooks.delivered(reply.ts, results.indexOf('delivered') + 1);
+  assert.deepEqual(hooks.context()[0], human);
+
+  const text = 'And the next day?';
+  const follow = w.chat.appendPersonMessage({ workspaceId, channelId, clientMessageId: 'follow', text });
+  assert(follow.ok && follow.message);
+  const next = { ...w.turn, eventId: 'web:' + channelId + ':follow', messageTs: follow.message.ts, text };
+  const retained = await assembleRetainedSlackContext({
+    mode: 'dm_history', truncated: false, degradations: [], messages: [],
+  }, next, { store: config, agentId: w.person.agentId });
+  assert.deepEqual(retained.messages.map(row => row.text), [human.text, reply.text, text]);
+  const delta = slackContextSinceWatermark(retained, human.messageTs, w.person.agentId);
+  assert.deepEqual(delta.messages.map(row => row.text), [reply.text, text]);
+  assert.equal(delta.messages[0]?.ts, reply.ts);
+  assert.equal(delta.messages[0]?.agentId, w.person.agentId);
+  assert.equal(delta.messages[0]?.wholeTurn, true);
 });
+
+const otherInstallation = scopeInstallationEnv({
+  CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1',
+}, { installationId: 'installation_2' });
+
+test('another installation cannot complete the original Web Chat reply', async t => {
+  const w = await visibleChat(t);
+  assert.equal(await reconcile(w.request), 'recorded');
+  const before = w.snapshot();
+  const hooks = completion(t, w);
+  assert.equal(await publish({ ...hooks.permission(), env: otherInstallation }), undefined);
+  hooks.silent();
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+for (const failure of ['context', 'telemetry', 'activity'] as const) {
+  test('a Web Chat ' + failure + ' failure leaves the delivery and other callbacks intact', async t => {
+    const w = await visibleChat(t);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const measured = w.detail();
+    const hooks = completion(t, w, failure);
+    if (failure === 'activity') t.mock.method(console, 'warn', () => {});
+    assert.equal(await publish(hooks.permission()), 'delivered');
+    const done = w.snapshot();
+    assert(done.messages.ok && done.messages.messages?.length === 2);
+    const reply = done.messages.messages[1]!;
+    hooks.delivered(reply.ts);
+    assert.deepEqual(hooks.context().map(row => row.messageTs), failure === 'context' ? [] : [reply.ts]);
+    assert.equal(done.run?.deliveryRef, 'slack:' + w.turn.channelId + ':' + reply.ts);
+    assert.equal(done.queue?.delivered, 1);
+    assert.deepEqual(done.usage, measured);
+    assert.equal(w.claims(), 1);
+  });
+}
+
+for (const change of ['deleted message', 'retired conversation']) {
+  test('a confirmed Web Chat reply cannot restore context for a ' + change, async t => {
+    const w = await visibleChat(t);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const { workspaceId, channelId, threadTs } = w.turn;
+    const { config } = w.request.stores;
+    const seed = config.putSlackPublicContext.bind(config);
+    const hooks = completion(t, w);
+    const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
+    let messageTs: string | undefined;
+    let changed = false;
+    w.db.transaction = <T>(fn: () => T): T => {
+      const result = transaction(fn);
+      if (w.committed()) {
+        w.db.transaction = transaction;
+        const { messages } = w.snapshot();
+        assert(messages.ok && messages.messages?.length === 2);
+        messageTs = messages.messages[1]!.ts;
+        if (change === 'retired conversation') {
+          changed = w.restart()?.generation === 2;
+        } else {
+          seed({ workspaceId, channelId, rootTs: threadTs, messageTs, role: 'app', authorId: 'UBOT', text: 'Echo' });
+          changed = config.deleteSlackPublicContextMessage(workspaceId, channelId, threadTs, messageTs);
+        }
+      }
+      return result;
+    };
+    assert.equal(await publish(hooks.permission()), 'delivered');
+    assert(changed && messageTs);
+    hooks.delivered(messageTs);
+    assert.deepEqual(hooks.context(), []);
+  });
+}
 
 const agentOrigin = 'https://chat.example.invalid';
 const reader = {
@@ -371,8 +521,12 @@ test('a recovered Web Chat reply commits the selected Agent, Work payload and re
   assert(before.presentation?.schemaVersion === 3);
   assert.deepEqual(before.presentation.owner, owner);
 
-  // Observation can open read transactions. Every write, including the
-  // permission and the visible message, must belong to one commit.
+  // The message and its permission commit together. Context follows in
+  // the same tick, outside that transaction, using the original installation.
+  const hooks = completion(t, w);
+  const permission = hooks.permission();
+  let atCommit = 0;
+  let atYield: ReturnType<typeof hooks.context> | undefined;
   const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
   const changes = w.changes();
   const writes: number[] = [];
@@ -381,14 +535,20 @@ test('a recovered Web Chat reply commits the selected Agent, Work payload and re
     const result = transaction(fn);
     const delta = w.changes() - initial;
     if (delta) writes.push(delta);
+    if (!atCommit && w.committed()) {
+      atCommit = w.changes();
+      permission.env = otherInstallation;
+      queueMicrotask(() => { atYield = hooks.context(); });
+    }
     return result;
   };
   try {
-    assert.equal(await publish(w.permission()), 'delivered');
+    assert.equal(await publish(permission), 'delivered');
   } finally {
     w.db.transaction = transaction;
   }
-  assert.deepEqual(writes, [w.changes() - changes]);
+  assert.deepEqual(writes, [atCommit - changes]);
+  assert(w.changes() > atCommit);
   const done = w.snapshot();
   assert.equal(w.claims(), 1);
   assert.equal(done.publication, sha256HexNode(w.rendered));
@@ -399,6 +559,8 @@ test('a recovered Web Chat reply commits the selected Agent, Work payload and re
   assert(done.messages.ok && done.messages.messages?.length === 2);
   const reply = done.messages.messages[1]!;
   assert.equal(reply.author, 'UBOT');
+  hooks.delivered(reply.ts);
+  assert.deepEqual(atYield?.map(row => row.messageTs), [reply.ts]);
   assert.equal(reply.senderName, reader.name);
   assert.equal(reply.senderAvatar, reader.avatarUrl);
   assert.equal(reply.threadTs, w.turn.threadTs);
@@ -448,7 +610,53 @@ for (const [field, owner] of Object.entries(mismatches)) {
     assert(before.presentation?.schemaVersion === 3);
     assert.deepEqual(before.presentation.owner, owner);
     const changes = w.changes();
-    assert.equal(await publish(w.permission()), undefined);
+    const hooks = completion(t, w);
+    assert.equal(await publish(hooks.permission()), undefined);
+    hooks.silent();
+    assert.equal(w.claims(), 0);
+    assert.equal(w.changes(), changes);
+    assert.deepEqual(w.snapshot(), before);
+  });
+}
+
+for (const change of ['name', 'avatar', 'name at commit', 'avatar at commit', 'installation health', 'no public URL']) {
+  test('Web Chat withholds a selected Agent reply after a live sender change / ' + change, async t => {
+    const owner = { kind: 'selected_agent', persona: reader } as const;
+    const w = await visibleChat(t, agentOrigin, agentOrigin, owner);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    assert(before.presentation?.schemaVersion === 3);
+    assert.deepEqual(before.presentation.owner, owner);
+    const hooks = completion(t, w);
+    const permission = hooks.permission();
+    const { config, presentations } = w.request.stores;
+    const agent = config.getAgent(w.person.agentId);
+    const presence = agent.slackPresence!;
+    const patch = change.startsWith('name') ? { name: 'Writer' } :
+      { slackPresence: { ...presence, avatar: { ...presence.avatar, revision: 2 } } };
+    let rechecked = false;
+    if (change.endsWith('at commit')) {
+      // The publisher rereads the presentation inside the commit. Change only
+      // that live sender lookup, keeping the admitted Agent revision intact.
+      const presentation = t.mock.method(presentations, 'get');
+      const read = config.getAgent.bind(config);
+      t.mock.method(config, 'getAgent', (id: string) => {
+        const current = read(id);
+        if (id !== agent.id || presentation.mock.callCount() < 2) return current;
+        rechecked = true;
+        return { ...current, ...patch };
+      });
+    } else if (change === 'installation health') {
+      config.updateWorkspaceInstallation(w.turn.workspaceId, { health: 'needs_attention' });
+    } else if (change === 'no public URL') {
+      permission.publicUrl = null;
+    } else {
+      config.updateAgent(agent.id, patch, agent.revision);
+    }
+    const changes = w.changes();
+    assert.equal(await publish(permission), undefined);
+    assert.equal(rechecked, change.endsWith('at commit'));
+    hooks.silent();
     assert.equal(w.claims(), 0);
     assert.equal(w.changes(), changes);
     assert.deepEqual(w.snapshot(), before);
@@ -496,10 +704,12 @@ test('publication needs a current reply grant even when usage observation remain
   const w = await visibleChat(t);
   assert.equal(await reconcile(w.request), 'recorded');
   const before = w.snapshot();
-  const permission = w.permission();
+  const hooks = completion(t, w);
+  const permission = hooks.permission();
   const read = t.mock.method(permission.publicationHost, 'readSettlement');
   permission.publicationHost.currentInTransaction = () => false;
   assert.equal(await publish(permission), undefined);
+  hooks.silent();
   assert.equal(read.mock.callCount(), 0);
   assert.equal(w.claims(), 0);
   assert.deepEqual(w.snapshot(), before);
@@ -510,7 +720,9 @@ test('a recorded Stop notice prevents recovery even without a pending interactio
   assert.equal(await reconcile(w.request), 'recorded');
   w.db.run('UPDATE turn_jobs SET stop_notice_at = ? WHERE id = ?', Date.now(), w.turnId);
   const before = w.snapshot();
-  assert.equal(await publish(w.permission()), undefined);
+  const hooks = completion(t, w);
+  assert.equal(await publish(hooks.permission()), undefined);
+  hooks.silent();
   assert.equal(w.claims(), 0);
   assert.deepEqual(w.snapshot(), before);
 });
@@ -639,14 +851,16 @@ for (const [stage, statement] of Object.entries({
         throw error;
       }
     };
-    assert.equal(await publish(w.permission()), undefined);
+    const hooks = completion(t, w);
+    assert.equal(await publish(hooks.permission()), undefined);
+    hooks.silent();
     assert(interrupted);
     assert.equal(w.claims(), 1);
     assert.deepEqual(w.snapshot(), before);
   });
 }
 
-test('losing confirmation after commit leaves one durable Web Chat reply and no second authorization', async t => {
+test('losing confirmation after commit leaves one durable Web Chat reply without completion callbacks', async t => {
   const w = await visibleChat(t);
   assert.equal(await reconcile(w.request), 'recorded');
   const measured = w.detail();
@@ -660,14 +874,16 @@ test('losing confirmation after commit leaves one durable Web Chat reply and no 
     }
     return result;
   };
-  assert.equal(await publish(w.permission()), undefined);
+  const hooks = completion(t, w);
+  assert.equal(await publish(hooks.permission()), undefined);
+  hooks.silent();
   assert(lost);
   const after = w.snapshot();
   assert.equal(after.job.status, 'done');
   assert(after.messages.ok && after.messages.messages?.length === 2);
   assert.equal(after.messages.messages[1]?.text, w.answer.text);
   assert.deepEqual(after.usage, measured);
-  assert.equal(await publish(w.permission()), undefined);
-  assert.deepEqual(w.snapshot(), after);
+  assert.equal(after.publication, sha256HexNode(w.rendered));
+  assert.equal(after.run?.deliveryRef, 'slack:' + w.turn.channelId + ':' + after.messages.messages[1]!.ts);
   assert.equal(w.claims(), 1);
 });

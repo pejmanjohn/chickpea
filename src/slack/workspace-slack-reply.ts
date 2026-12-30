@@ -12,7 +12,7 @@ import type { SlackRunPresentationV3 } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
 import { TurnJobStoreLogic } from './turn-jobs.ts';
 import { parseSlackDeliveryRef, type PersistedSlackDeliveryReceipt } from './web-client-presenter.ts';
-import { commitTogether, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
+import { commitTogether, completeReply, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
 import { acknowledgeIntent, projectPost, stageIntent } from './workspace-slack-presentation.ts';
 
 interface SlackPublication extends Publication {
@@ -189,7 +189,7 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
       const coordinate = parseSlackDeliveryRef(result.deliveryRef);
       requireCommit(coordinate && coordinate.channelId === channelId && result.method === method &&
         result.deliveryRef === 'slack:' + channelId + ':' + coordinate.messageTs);
-      return commitTogether(db, tx => {
+      const outcome = commitTogether(db, tx => {
         const at = now();
         requireCommit(Number.isSafeInteger(at) && at >= sending && at < claim.leaseUntil && stillPending());
         acknowledgeIntent(tx, staged, operationId, coordinate.messageTs, at);
@@ -208,6 +208,11 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
         requireCommit(row?.status === 'done' && row.delivered === 1 && row.attempts === 1);
         return 'delivered' as const;
       });
+      await completeReply({
+        config, job, env, approvedOutput, messageTs: coordinate.messageTs,
+        released: outcome === 'delivered', productTelemetry: input.productTelemetry,
+      });
+      return outcome;
     } catch {
       return;
     }

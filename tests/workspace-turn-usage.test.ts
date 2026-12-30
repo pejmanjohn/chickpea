@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { isDeepStrictEqual as same } from 'node:util';
+import { configureHostedActivity, resetHostedActivityForTests } from '../src/config/hosted-activity.ts';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -9,7 +10,9 @@ import { IdentityStoreLogic } from '../src/identity/store.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { selectSlackPresentationOwner, slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
+import { assembleRetainedSlackContext, recordAcceptedSlackHumanMessage } from '../src/slack/public-context.ts';
 import type { SlackPresentationMutation } from '../src/slack/run-presentations.ts';
+import { slackContextSinceWatermark } from '../src/slack/thread-continuity.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
@@ -363,11 +366,13 @@ function admitVisible(
 
 type Publication = Parameters<typeof publish>[0];
 
-async function visibleSlack(t: TestContext, ownBot = false, direct = false) {
+async function visibleSlack(
+  t: TestContext, ownBot = false, direct = false, failure?: 'context' | 'capture' | 'activity',
+) {
   const held = await fixture(t, direct, ownBot, true);
   const { request, db, job, grant, answer, agent } = held;
   const { binding: { target, receipt }, stores, runId } = request;
-  const { turn: { channelId, threadTs }, assignment } = job;
+  const { turn: { workspaceId, channelId, threadTs }, assignment } = job;
   const threadKey = slackAgentThreadKey(job.turn, assignment);
   const completedAt = Date.now();
   const ts = Math.floor(completedAt / 1000) + '.000001';
@@ -391,11 +396,56 @@ async function visibleSlack(t: TestContext, ownBot = false, direct = false) {
   const posts: string[] = [];
   let claims = 0;
   const deliveryRef = 'slack:' + channelId + ':' + ts;
-  function permission(): Publication {
+  const context = () => stores.config.listSlackPublicContext(workspaceId, channelId, threadTs);
+  await recordAcceptedSlackHumanMessage(stores.config, job.turn, assignment);
+  const original = context();
+  assert.equal(original.length, 1);
+  assert.equal(original[0]?.role, 'human');
+
+  // Best-effort callbacks swallow exceptions. Check their order and the
+  // committed state they observed outside the callbacks.
+  const calls: unknown[] = [];
+  function observe(stage: string, ...args: unknown[]) {
+    calls.push([stage, stores.turnJobs.runnerView(job.id).status, stores.work.getRun(runId)?.deliveryRef, ...args]);
+    if (stage === failure) throw new Error('Unavailable ' + stage);
+  }
+  const put = stores.config.putSlackPublicContext.bind(stores.config);
+  stores.config.putSlackPublicContext = input => {
+    if (input.role === 'agent') observe('context');
+    return put(input);
+  };
+  configureHostedActivity({ async interactiveDelivered(id) { observe('activity', id); } });
+  t.after(() => resetHostedActivityForTests());
+
+  function checkCompletion(state: 'none' | 'held' | 'done', caller = 'publisher', deleted = false) {
+    const expected: unknown[] = [];
+    if (state !== 'none') {
+      expected.push(['context', state === 'held' ? 'recovery_required' : 'done', deliveryRef]);
+    }
+    if (state === 'done') {
+      expected.push(['capture', 'done', deliveryRef, caller, {
+        event: 'run_completed', workspaceId, agentId: agent.id, triggerKind: 'interactive', outcome: 'succeeded',
+      }], ['activity', 'done', deliveryRef, 'installation_1']);
+    }
+    assert.deepEqual(calls, expected);
+    const rows = context();
+    if (state === 'none' || deleted || failure === 'context') {
+      assert.deepEqual(rows, original);
+      return;
+    }
+    assert.deepEqual(rows.slice(0, -1), original);
+    const { updatedAt, ...reply } = rows.at(-1)!;
+    assert(Number.isSafeInteger(updatedAt));
+    assert.deepEqual(reply, { workspaceId, channelId, rootTs: threadTs, messageTs: ts,
+      role: 'agent', agentId: agent.id, wholeTurn: true, text: approvedOutput });
+  }
+
+  function permission(caller = 'publisher'): Publication {
     const current: Publication['publicationHost']['currentInTransaction'] = (subject, recorded) =>
       same(subject, target) && same(recorded, receipt) && !committed();
     return {
       ...request, completedAt, leaseOwner: 'publisher',
+      productTelemetry: { capture(event) { observe('capture', caller, event); } },
       publicationHost: {
         currentInTransaction: current,
         current: async subject => same(subject, target) ? structuredClone(grant) : undefined,
@@ -415,13 +465,14 @@ async function visibleSlack(t: TestContext, ownBot = false, direct = false) {
   }
   const snapshot = () => ({
     ...held.snapshot(), usage: held.detail(), publication: committed(), active: stores.slack.isActiveWork(threadKey),
+    context: context(), calls: [...calls],
     presentation: stores.presentations.get(runId), queue: db.get('SELECT * FROM turn_jobs WHERE id = ?', job.id),
     claims: db.all('SELECT * FROM slack_claims ORDER BY key'), content: db.all('SELECT ref FROM ledger_content ORDER BY ref'),
   });
   held.expire();
   assert.equal(await reconcile(request), 'recorded');
   return { ...held, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
-    operationId, deliveryRef, ts, committed };
+    operationId, deliveryRef, ts, committed, checkCompletion };
 }
 
 for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent in main DM']) {
@@ -433,8 +484,10 @@ for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent
     assert(before.active && before.presentation?.schemaVersion === 3);
     assert.equal(before.presentation.owner.kind, own ? 'agent_app' : 'selected_agent');
     assert.equal(before.queue?.status, 'recovery_required');
-    const results = await Promise.all([publish(w.permission()), publish(w.permission())]);
-    assert.deepEqual(results.sort(), ['delivered', undefined]);
+    const callers = ['first', 'second'];
+    const results = await Promise.all(callers.map(caller => publish(w.permission(caller))));
+    assert.deepEqual([...results].sort(), ['delivered', undefined]);
+    w.checkCompletion('done', callers[results.indexOf('delivered')]);
     const done = w.snapshot();
     assert.equal(w.claims(), 1);
     assert.equal(done.publication, w.digest);
@@ -469,8 +522,102 @@ for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent
     assert.deepEqual(w.snapshot(), done);
     assert.equal(w.claims(), 1);
     assert.deepEqual(w.posts, [w.renderedPayload]);
+
+    // A continuing transcript drops its own ordinary replies. This one
+    // came from a different harness, so even the same Agent needs it.
+    const { turn, assignment: { agentId } } = w.job;
+    const messageTs = (Math.floor(w.completedAt / 1000) + 1) + '.000001';
+    const next = { ...turn, eventId: 'Ev_next', text: 'And the next day?', messageTs,
+      threadTs: turn.contextMode === 'dm_history' ? messageTs : turn.threadTs };
+    const context = await assembleRetainedSlackContext({
+      mode: next.contextMode, truncated: false, degradations: [], messages: [],
+    }, next, { store: w.request.stores.config, agentId });
+    assert.deepEqual(context.degradations, []);
+    const delta = slackContextSinceWatermark(context, turn.messageTs, agentId);
+    assert.deepEqual(delta.messages.map(row => row.text), [w.answer.text, next.text]);
+    const [reply] = delta.messages;
+    assert(reply?.wholeTurn && reply.agentId === agentId && reply.ts === w.ts && reply.rootTs === turn.threadTs);
+    assert.deepEqual(slackContextSinceWatermark(context, w.ts, agentId).messages.map(row => row.text), [next.text]);
   });
 }
+
+test('the Slack context write follows the receipt commit before yielding, and publication awaits activity', async t => {
+  const w = await visibleSlack(t);
+  const { stores: { config, work }, runId } = w.request;
+  const permission = w.permission();
+  delete permission.productTelemetry;
+  const order: string[] = [];
+  const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
+  w.db.transaction = <T>(fn: () => T): T => {
+    const value = transaction(fn);
+    if (!order.length && work.getRun(runId)?.deliveryStatus === 'delivered') {
+      order.push('committed');
+      queueMicrotask(() => order.push('yielded'));
+    }
+    return value;
+  };
+  const put = config.putSlackPublicContext.bind(config);
+  config.putSlackPublicContext = input => {
+    const entry = put(input);
+    order.push('recorded');
+    return entry;
+  };
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  configureHostedActivity({ async interactiveDelivered(id) {
+    order.push(id);
+    entered.resolve();
+    await release.promise;
+  } });
+  const publication = publish(permission).then(result => { order.push('returned'); return result; });
+  try {
+    await Promise.race([entered.promise, publication]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(order.slice(0, 2), ['committed', 'recorded']);
+    assert(order.includes('yielded') && order.includes('installation_1'));
+    assert(!order.includes('returned'));
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  } finally { release.resolve(); }
+  assert.equal(await publication, 'delivered');
+  assert.equal(order.at(-1), 'returned');
+});
+
+for (const failure of ['context', 'capture', 'activity'] as const) {
+  test('a failed Slack ' + failure + ' callback preserves the delivery and the other callbacks', async t => {
+    const w = await visibleSlack(t, false, false, failure);
+    const usage = w.detail();
+    assert.equal(await publish(w.permission()), 'delivered');
+    w.checkCompletion('done');
+    const after = w.snapshot();
+    assert.equal(after.run?.deliveryRef, w.deliveryRef);
+    assert.equal(after.queue?.status, 'done');
+    assert.deepEqual(after.usage, usage);
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), after);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+test('an echoed Slack reply deleted before acknowledgement stays out of context', async t => {
+  const w = await visibleSlack(t);
+  const { workspaceId, channelId, threadTs } = w.job.turn;
+  const { config } = w.request.stores;
+  const permission = w.permission();
+  const post = permission.post;
+  let deleted = false;
+  permission.post = async body => {
+    const receipt = await post(body);
+    config.putSlackPublicContext({ workspaceId, channelId, rootTs: threadTs, messageTs: w.ts,
+      role: 'app', authorName: 'Reader', text: w.answer.text });
+    deleted = config.deleteSlackPublicContextMessage(workspaceId, channelId, threadTs, w.ts);
+    return receipt;
+  };
+  assert.equal(await publish(permission), 'delivered');
+  assert(deleted);
+  w.checkCompletion('done', 'publisher', true);
+  assert.deepEqual(w.posts, [w.renderedPayload]);
+});
 
 for (const decision of [
   { disposition: 'ignore', reason: 'pure_ack' },
@@ -526,6 +673,7 @@ for (const phase of ['claim', 'acknowledgement'] as const) {
     };
     assert.equal(await publish(w.permission()), undefined);
     assert(lost);
+    w.checkCompletion('none');
     const after = w.snapshot();
     assert.equal(after.publication, w.digest);
     assert.equal(after.run?.deliveryStatus, confirmed ? 'delivered' : 'pending');
@@ -585,6 +733,7 @@ for (const fault of ['different channel', 'stale timestamp', 'expired lease', 'l
     assert.equal(await publish(permission), undefined);
     const after = w.snapshot();
     assert.equal(after.publication, w.digest);
+    w.checkCompletion('none');
     assert.equal(after.run?.status, 'response_ready');
     assert.equal(after.run?.deliveryStatus, 'pending');
     assert.equal(after.run?.deliveryRef, null);
@@ -642,6 +791,7 @@ for (const change of ['reaction cleanup', 'follow-up', 'installation update', 'S
     };
     const keepHeld = change === 'Stop' || change === 'fold';
     assert.equal(await publish(permission), keepHeld ? undefined : 'delivered');
+    w.checkCompletion(keepHeld ? 'held' : 'done');
     assert(saved);
     const after = w.snapshot();
     assert.equal(after.run?.deliveryRef, w.deliveryRef);
