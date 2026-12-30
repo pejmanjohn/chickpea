@@ -564,8 +564,12 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
     stores, env, read, runId, productTelemetry,
     async openUsage(subject) {
       opened('usage', subject);
-      return {
-        binding: structuredClone(binding), currentInTransaction,
+      const observation = {
+        binding: structuredClone(binding),
+        currentInTransaction(...args: Parameters<typeof currentInTransaction>) {
+          assert.equal(this, observation);
+          return currentInTransaction(...args);
+        },
         host: interruption === 'usage read' ? { ...host, async readSettlement() { throw new Error('Unavailable'); } } : host,
         async close() {
           await Promise.resolve();
@@ -573,6 +577,7 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
           if (interruption === 'usage close') throw new Error('Observation close failed');
         },
       };
+      return observation;
     },
     async openPublication(subject) {
       opened('publication', subject);
@@ -581,9 +586,14 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
         launch.receipt = { ...launch.receipt, receiptId: 'other' };
         publicationHost.readSettlement = async () => { steps.push('unexpected read'); return undefined; };
       }
-      return {
-        surface: 'slack' as const, binding: launch, completedAt, publicationHost, consumeInTransaction, leaseOwner,
+      const permission = {
+        surface: 'slack' as const, binding: launch, completedAt, publicationHost, leaseOwner,
+        consumeInTransaction(...args: Parameters<typeof consumeInTransaction>) {
+          assert.equal(this, permission);
+          return consumeInTransaction(...args);
+        },
         async post(body: string) {
+          assert.equal(this, permission);
           steps.push('post');
           const result = await post(body);
           if (interruption === 'lost response') throw new Error('Response lost after posting');
@@ -598,6 +608,7 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
           if (interruption === 'publication close') throw new Error('Publication close failed');
         },
       };
+      return permission;
     },
   };
   return { request, steps, caller };
@@ -647,6 +658,11 @@ for (const own of [false, true]) {
     await expectNoGrant(w);
   });
 }
+
+test('disabled usage recording prevents either recovery grant from opening', async t => {
+  const w = await visibleSlack(t);
+  await expectNoGrant(w, { ...w.request.env, USAGE_RUNTIME_RECORDING: '0' });
+});
 
 test('another installation cannot open a Slack recovery grant', async t => {
   const w = await visibleSlack(t);

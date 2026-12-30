@@ -2,6 +2,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { outsideTurnReads } from '../config/turn-reads.ts';
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
+import { usageRuntimeRecordingEnabled } from '../usage/runtime-recorder.ts';
 import type { Publication } from './workspace-reply.ts';
 import { publishHeldWorkspaceSlackReply } from './workspace-slack-reply.ts';
 import {
@@ -41,7 +42,7 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
     try {
       const { env, stores, runId, read, slack, now, productTelemetry, publicUrl, openUsage, openPublication } = request;
       const scope = installationScopeOf(env);
-      if (!scope) return;
+      if (!scope || !usageRuntimeRecordingEnabled(env)) return;
       const { installationId } = scope;
       const { db } = stores.config;
       const installed = InstallationBindingLogic.read(db);
@@ -73,13 +74,16 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         const { binding, host, currentInTransaction } = observation;
         if (!same(inspect(), initial)) return;
         launch = structuredClone(binding);
-        if (!await reconcileWorkspaceTurnUsage({ ...local, binding, host, currentInTransaction }) ||
-            !same(launch, binding)) return;
+        const reconciled = await reconcileWorkspaceTurnUsage({
+          ...local, binding, host, currentInTransaction: currentInTransaction.bind(observation),
+        });
+        if (!reconciled || !same(launch, binding)) return;
       } finally {
         // Do not open a second grant if closing the observation failed.
         await closeUsage.call(observation);
       }
-      if (launch.uploads.length || launch.memoryEpoch !== 1 || (web && launch.tools.length) ||
+      if (launch.uploads.length || launch.memoryEpoch !== 1 ||
+          (web && (launch.tools.length || initial.original.attempt.modelInvocationStatus !== 'invoked')) ||
           !same(inspect(), initial)) return;
 
       const grant = await openPublication.call(request, subject);
@@ -90,13 +94,13 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         const { binding, surface, completedAt, publicationHost, consumeInTransaction } = grant;
         if (surface !== subject.surface || !same(binding, launch) || !same(inspect(), initial)) return;
         const publication = {
-          ...local, binding, completedAt, publicationHost, consumeInTransaction,
+          ...local, binding, completedAt, publicationHost, consumeInTransaction: consumeInTransaction.bind(grant),
           ...(publicUrl !== undefined && { publicUrl }), ...(productTelemetry && { productTelemetry }),
         };
         if (web) return await publishHeldWorkspaceWebReply(publication);
         if (surface === 'slack') {
           const { leaseOwner, post } = grant;
-          return await publishHeldWorkspaceSlackReply({ ...publication, leaseOwner, post });
+          return await publishHeldWorkspaceSlackReply({ ...publication, leaseOwner, post: post.bind(grant) });
         }
       } finally {
         try { await closePublication.call(grant); } catch { /* Closing cannot undo a confirmed delivery. */ }

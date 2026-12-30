@@ -517,13 +517,17 @@ const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
 
-for (const scenario of ['new measurement', 'publication close error', 'observation close error', 'other receipt', 'Slack grant']) {
+for (const scenario of ['new measurement', 'publication close error', 'observation close error', 'already settled', 'other receipt', 'Slack grant']) {
   test('recover one held Web Chat turn with the original selected Agent / ' + scenario, async t => {
     const w = await visibleChat(t, agentOrigin, '', { kind: 'selected_agent', persona: reader });
     const { stores, env, runId, read, slack, binding, host, currentInTransaction } = w.request;
     const delivered = scenario === 'new measurement' || scenario === 'publication close error';
     if (delivered) await recordAcceptedSlackHumanMessage(stores.config, w.turn, { runtimeContract: 'chickpea-v1' });
     if (scenario === 'publication close error') assert.equal(await reconcile(w.request), 'recorded');
+    if (scenario === 'already settled') stores.work.settleRunExecution({
+      executionId: w.executionId, fencingToken: 1, modelInvocationStatus: 'settled',
+      outcome: 'succeeded', rawSettlementStatus: 'whole_turn_succeeded', finishedAt: Date.now(),
+    });
     const before = w.snapshot();
     const hooks = completion(t, w);
     const { publicationHost, consumeInTransaction, completedAt, productTelemetry } = hooks.permission();
@@ -566,7 +570,7 @@ for (const scenario of ['new measurement', 'publication close error', 'observati
     assert.equal(recovered, delivered ? 'delivered' : undefined);
     assert.deepEqual(events, [
       ['observe', subject, true], ['observed', 'completed'],
-      ...(scenario === 'observation close error' ? [] : [
+      ...(scenario === 'observation close error' || scenario === 'already settled' ? [] : [
         ['publish', subject, true], ['closed', delivered ? 'activity settled' : undefined],
       ]),
     ]);

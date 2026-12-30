@@ -69,8 +69,8 @@ async function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: 
   return access === 'allowed' && authority ? { chat, subject, authority } : undefined;
 }
 
-// Necessary before the owner opens either grant. Only the original held
-// job and its currently authorized caller can observe this execution.
+// Check Work history before opening either grant. The caller must also
+// verify the held job and current access before observing a settlement.
 export function undeliveredWorkspaceExecution(work: TagStateStores['work'], runId: RunId) {
   const run = work.getRun(runId);
   const web = run?.executionAuthority === 'legacy';
