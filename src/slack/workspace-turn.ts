@@ -76,7 +76,7 @@ export async function prepareWorkspaceTurn({
   if (!parsed.success) throw new WholeTurnFailure('invalid');
   const route = Object.freeze(parsed.output);
   const conversationKey = slackConversationKey(plan.conversation);
-  const promptPlan = { agentId, instructions: plan.instructions };
+  const promptPlan = { agentId, instructions: plan.instructions, skills: structuredClone(plan.skills) };
   return {
     plan, route,
     /** Recheck alongside the host's own actor, policy and lease checks. */

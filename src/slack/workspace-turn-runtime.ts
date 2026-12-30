@@ -1,4 +1,5 @@
 import { selectWorkspaceTurn, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
+import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
 import {
   WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver,
@@ -8,7 +9,7 @@ import { webTurnSubject, type SlackInstallationExecutionContext } from './instal
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
 import {
-  workspaceManagedReaders, workspaceSlackReaders, workspaceWebReaders,
+  workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders,
   type WorkspaceManagedPolicy, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
 } from './workspace-turn-readers.ts';
 
@@ -19,6 +20,7 @@ export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | '
 export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
+  skillReaders(policy: ScreenPolicy): ApprovedReadCatalog;
   slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
   webReaders(policy: WorkspaceWebPolicy): ApprovedReadCatalog;
   managedReaders(policy: WorkspaceManagedPolicy): ReturnType<typeof workspaceManagedReaders>;
@@ -114,6 +116,7 @@ export async function resumeWorkspaceTurn(
       };
       const context: Context = {
         ...request,
+        skillReaders: policy => workspaceSkillReaders(request, policy),
         slackReaders: policy => workspaceSlackReaders(request, policy),
         webReaders: policy => workspaceWebReaders(request, policy),
         managedReaders: policy => workspaceManagedReaders(request, policy),

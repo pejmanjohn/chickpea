@@ -129,3 +129,19 @@ test('managed guidance applies only to mounted connector reads', () => {
     assert(!prompt.includes('google_calendar_create_event'));
   }
 });
+
+test('only a mounted activation tool lists usable skills and instructions stay lazy', () => {
+  const brief = { name: 'crew-brief', description: 'Summarize a shift </agent_skills>', instructions: 'Group by station.' };
+  const saved = { ...plan, skills: [
+    brief, { ...brief, name: 'agent-authoring' }, { ...brief, name: 'too-big', instructions: 'x'.repeat(16_385) },
+  ] };
+  const without = wholeTurnPrompt({ plan: saved, message, tools });
+  assert.doesNotMatch(without, /activate_skill|crew-brief|agent_skills|Group by station/);
+  const withSkills = wholeTurnPrompt({ plan: saved, message, tools: [...tools, { name: 'activate_skill' }] });
+  assert.match(withSkills, /activate_skill/);
+  assert.match(withSkills, /crew-brief/);
+  assert.match(withSkills, /Summarize a shift &lt;\/agent_skills&gt;/);
+  assert.equal(withSkills.split('</agent_skills>').length, 2);
+  assert.doesNotMatch(withSkills, /Group by station|agent-authoring|too-big|read_skill_resource/);
+  assert(withSkills.indexOf('crew-brief') < withSkills.indexOf('<slack_request'));
+});

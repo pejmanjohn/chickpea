@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { compileSkills, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
+import { wholeTurnSkillReaders } from '../agents/whole-turn-skills.ts';
+import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { getConfigStore, getIdentityStore, getSlackStateStore, getUsageStore, getWorkStore } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
@@ -69,7 +71,8 @@ export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 
 }
 
 function workspaceReaderAccess(
-  context: WorkspaceReadContext, authorized: WebReadPolicy['authorized'], savedInstructions?: string,
+  context: WorkspaceReadContext, authorized: WebReadPolicy['authorized'],
+  saved?: { instructions?: string; skills?: RuntimePlanV2['skills'] },
 ) {
   const { route, plan, env, execution, turnId } = context;
   const principal = workspaceMessagePrincipal(context);
@@ -95,7 +98,8 @@ function workspaceReaderAccess(
     if (view?.status !== 'pending' || !job || job.id !== turnId || job.runId !== runId ||
         job.stop && job.stop.role !== 'released' || job.assignment.modelUnavailable !== true ||
         job.assignment.modelCredential || job.assignment.modelRoute || job.assignment.modelProblem ||
-        savedInstructions !== undefined && job.assignment.agent.instructions !== savedInstructions ||
+        saved?.instructions !== undefined && job.assignment.agent.instructions !== saved.instructions ||
+        saved?.skills && !isDeepStrictEqual(compileSkills(job.assignment.agent.skills), saved.skills) ||
         !isDeepStrictEqual(readerAssignment(job.assignment), assignment)) {
       throw new Error('Workspace turn unavailable.');
     }
@@ -160,6 +164,20 @@ export function workspaceSlackReaders(context: WorkspaceReadContext, policy: Wor
   });
 }
 
+/** Mount the saved Agent skills only. The host must keep the Agent
+ * revision current through review and delivery, as for all turn reads. */
+export function workspaceSkillReaders(context: WorkspaceReadContext, policy: ScreenPolicy) {
+  const skills = compileSkills(context.assignment.agent.skills);
+  if (!isDeepStrictEqual(skills, context.plan.skills)) throw new Error('Inactive workspace skills.');
+  const { check } = workspaceReaderAccess(context, signal => policy.authorized(signal), { skills });
+  return wholeTurnSkillReaders({
+    skills,
+    async authorized(signal) { await check(signal); return true; },
+    execute: call => policy.execute(call),
+    screen: call => policy.screen(call),
+  });
+}
+
 export interface WorkspaceWebPolicy extends Omit<WebReadPolicy, 'input'> {
   input: Pick<WebReadPolicy['input'], 'turn' | 'readPage' | 'searchProvider'>;
 }
@@ -172,7 +190,7 @@ export function workspaceWebReaders(context: WorkspaceReadContext, policy: Works
   const { turn, readPage, searchProvider } = policy.input;
   if (turn.turnKey !== turnId) throw new Error('Inactive workspace web reader.');
   const saved = context.assignment.agent.instructions;
-  const { principal, check } = workspaceReaderAccess(context, signal => policy.authorized(signal), saved);
+  const { principal, check } = workspaceReaderAccess(context, signal => policy.authorized(signal), { instructions: saved });
   const { requesterText, requesterTextSource } = principal.signal;
   // The workspace prompt places identity first. Use only the original
   // saved text, with the same cutoff as instruction-link expansion review.
