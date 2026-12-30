@@ -72,6 +72,7 @@ const NOT_IN_A_DM: Record<string, Record<string, string>> = {
   'slack/attachment-context.ts': { 'slack.attachment_context': SIGNAL },
   'slack/attachment-model-context.ts': { text: MODEL_INPUT, input_file: MODEL_INPUT, document: MODEL_INPUT, base64: MODEL_INPUT },
   'slack/attachment-normalization.ts': { image: MODEL_INPUT },
+  'slack/whole-turn-files.ts': { object: MODEL_INPUT, string: MODEL_INPUT, integer: MODEL_INPUT },
   'slack/agent-apps/slack-api.ts': { 'image/png': ICON },
   'slack/app-creation.ts': { 'image/png': ICON },
   'slack/clef-intent.ts': { choice: 'a question for the decision model', noul: 'a question for the decision model' },
