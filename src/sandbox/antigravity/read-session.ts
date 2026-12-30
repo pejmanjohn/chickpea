@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sha256HexNode } from '../../security/digest.ts';
 import * as v from 'valibot';
 
 import { checkedRead, MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-catalog.ts';
@@ -66,6 +67,13 @@ export function checkReadCatalog(catalog: ApprovedReadCatalog) {
     try { readListing(descriptor.tools); } catch { return unavailable(); }
   }
   return { descriptor, prepare: prepare.bind(catalog), reviewWithoutRead };
+}
+
+/** Identity of the checked guest declarations in order. Each connection
+ * creates its own session ID. It is not part of the retained launch. */
+export function readDescriptorDigest(descriptor: ReturnType<typeof checkReadCatalog>['descriptor']) {
+  const { version, tools, context, contextOnly } = descriptor;
+  return sha256HexNode(JSON.stringify(['workspace-read-catalog', version, tools, context, contextOnly === true]));
 }
 
 /** Keep a private snapshot for a single assignment. Only start the session
