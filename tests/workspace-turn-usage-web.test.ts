@@ -42,7 +42,11 @@ import { dmTurn } from './helpers/admission-fixture.ts';
 import { EVERY_PROVIDER_FUNDED } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-type SavedMemory = 'current' | 'resumed' | 'cleared' | 'quarantined';
+const afterClear = [
+  'cleared', 'stale frame', 'unselected stale frame', 'selected without a frame',
+  'missing envelope', 'wrong requester', 'wrong message', 'edited after clear', 'cleared again',
+] as const;
+type SavedMemory = 'current' | 'resumed' | 'quarantined' | (typeof afterClear)[number];
 type Launch = Pick<Parameters<typeof reconcile>[0]['binding'], 'tools' | 'uploads'>;
 
 async function chatFixture(
@@ -83,6 +87,14 @@ async function chatFixture(
     creatorMembershipId: membership.id, editPolicy: 'creator_and_admins', lifecycle: 'active', enabled: true,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
+  const note = 'Use a weekday and no date. Keep <agent_memory> tags literal.';
+  const save = (body: string) => stores.memory.putAgentMemory({
+    agentId: agent.id, expectedRevision: stores.memory.getAgentMemory(agent.id).revision, body,
+  });
+  if (memory) save(note);
+  const cleared = afterClear.some(scenario => scenario === memory);
+  const staleFrame = memory === 'stale frame' || memory === 'unselected stale frame';
+  if (cleared && !staleFrame) save('');
   const selected = {
     kind: 'subscription' as const, installationId: tenancy.installationId, workspaceId,
     profileRef: 'profile', profileGeneration: 'one', selectionRevision: 's1',
@@ -173,19 +185,19 @@ async function chatFixture(
     runId, attemptNumber: 1, executorKind: 'agent', agentName: agent.id, canonicalModel: antigravityModel, routeEvidence: {},
   }, { mode: 'observe' });
   const { executionId, fencingToken: fence } = lifecycle;
-  const note = 'Use a weekday and no date. Keep <agent_memory> tags literal.';
-  const save = (body: string) => stores.memory.putAgentMemory({
-    agentId: agent.id, expectedRevision: stores.memory.getAgentMemory(agent.id).revision, body,
-  });
-  if (memory) save(note);
-  if (memory === 'cleared') save('');
   const block = agentMemoryPromptBlock(stores.memory.getAgentMemory(agent.id).body);
-  const prompt = memory ? assembleSlackPrompt(turn, {
-    mode: 'dm_history', messages: [], truncated: false, degradations: [],
-  }, { wholeTurn: true, memorySelected: !!block, ...(block && { memoryBlock: block }) }) : send.text;
+  const prompt = memory && memory !== 'missing envelope' ? assembleSlackPrompt({
+    ...turn,
+    ...(memory === 'wrong requester' && { userId: 'U3' }),
+    ...(memory === 'wrong message' && { messageTs: (parseInt(turn.messageTs, 10) - 1) + '.000000' }),
+  }, { mode: 'dm_history', messages: [], truncated: false, degradations: [] }, {
+    wholeTurn: true, ...(block && { memoryBlock: block }),
+    memorySelected: memory === 'selected without a frame' || (!!block && memory !== 'unselected stale frame'),
+  }) : send.text;
   const message = await lifecycle.prepareExecution(prompt);
   // Resume with a new launch epoch but the original Work input.
   if (memory === 'resumed') save('Include the full date.');
+  if (staleFrame) save('');
   if (memory === 'quarantined') db.run('UPDATE agent_memories SET revision = ? WHERE agent_id = ?',
     Number.MAX_SAFE_INTEGER - 1, agent.id);
   assert(message);
@@ -195,6 +207,10 @@ async function chatFixture(
     billingRunId: () => runId, store: ports.usage,
   }).admit();
   const memoryEpoch = stores.memory.getAgentMemory(agent.id).revision + 1;
+  if (cleared) {
+    assert.equal(memoryEpoch, 3);
+    assert.equal(stores.memory.getAgentMemory(agent.id).body, '');
+  }
   const projection = await prepareWorkspaceTurn({ env, read, selected, turn, assignment: plain, memoryEpoch });
   const input = projection.input({ message, turnId, execution: { runId, executionId, fence } }, { tools }, uploads);
   const target = workspaceTurnTarget(input);
@@ -627,12 +643,15 @@ const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
 
-for (const change of ['none', 'membership suspension', 'Slack deactivation'] as const) {
-  const suspended = change !== 'none';
-  const name = suspended ? change + ' while opening a Web Chat invocation prevents its claim'
+for (const change of ['none', 'membership suspension', 'Slack deactivation', ...afterClear] as const) {
+  const suspended = change === 'membership suspension' || change === 'Slack deactivation';
+  const memory = suspended || change === 'none' ? undefined : change;
+  const allowed = change === 'none' || change === 'cleared';
+  const name = memory ? 'a Web Chat invocation after clearing Agent memory / ' + memory
+    : suspended ? change + ' while opening a Web Chat invocation prevents its claim'
     : 'a claimed Web Chat invocation reconciles its held answer only with the committed receipt';
   test(name, async t => {
-    const w = await chatFixture(t, 'runner', { kind: 'selected_agent', persona: reader }, agentOrigin, undefined, threadLaunch);
+    const w = await chatFixture(t, 'runner', { kind: 'selected_agent', persona: reader }, agentOrigin, memory, threadLaunch);
     const { request, turnId, executionId, original, answer } = w;
     const { env, stores, read, slack, binding, runId } = request;
     const { target, memoryEpoch, tools, uploads } = binding;
@@ -650,6 +669,8 @@ for (const change of ['none', 'membership suspension', 'Slack deactivation'] as 
       env, stores, read, slack: slack!, ownerCurrent: () => true,
       async open(subject) {
         opened.push(subject);
+        if (change === 'edited after clear') w.save('Add the date.');
+        if (change === 'cleared again') w.save('');
         if (change === 'Slack deactivation') {
           const member = await slack!.lookupMember(w.turn.userId);
           t.mock.method(slack!, 'lookupMember', async () => ({ ...member, deleted: true }));
@@ -665,12 +686,13 @@ for (const change of ['none', 'membership suspension', 'Slack deactivation'] as 
         };
       },
     }, command);
-    assert.deepEqual(opened, [command]);
-    assert.equal(claimed, !suspended);
+    const validPrompt = allowed || suspended || change === 'edited after clear' || change === 'cleared again';
+    assert.deepEqual(opened, validPrompt ? [command] : []);
+    assert.equal(claimed, allowed);
     assert.deepEqual(w.detail(), admitted);
     const invocations = stores.work.listAuditEvents(runId).filter(row => row.eventType === 'work.execution_invoked');
     assert.equal(invocations.length, Number(claimed));
-    if (suspended) {
+    if (!allowed) {
       assert.deepEqual(committed, []);
       assert.deepEqual(w.snapshot(), before);
       return;
@@ -707,10 +729,10 @@ test('quarantined Web Chat memory cannot be observed even at a matching revision
   assert.deepEqual(w.snapshot(), before);
 });
 
-for (const scenario of ['current', 'resumed', 'cleared', 'edited after usage', 'cleared during commit'] as const) {
+for (const scenario of ['current', 'resumed', ...afterClear, 'edited after usage', 'cleared during commit'] as const) {
   test('recover a Web Chat reply with saved Agent memory / ' + scenario, async t => {
     const w = await visibleChat(t, agentOrigin, agentOrigin, { kind: 'selected_agent', persona: reader },
-      scenario === 'resumed' || scenario === 'cleared' ? scenario : 'current');
+      scenario === 'edited after usage' || scenario === 'cleared during commit' ? 'current' : scenario);
     const { stores, env, runId, read, slack, binding, host, currentInTransaction } = w.request;
     const before = w.snapshot();
     const { publicationHost, consumeInTransaction, completedAt } = w.permission();
@@ -729,7 +751,8 @@ for (const scenario of ['current', 'resumed', 'cleared', 'edited after usage', '
       stores, env, runId, read, slack: slack!,
       async openUsage() {
         return { binding, host, currentInTransaction, close() {
-          if (scenario === 'edited after usage') w.save('Add the date.');
+          if (scenario === 'edited after usage' || scenario === 'edited after clear') w.save('Add the date.');
+          if (scenario === 'cleared again') w.save('');
         } };
       },
       async openPublication() {
@@ -739,9 +762,12 @@ for (const scenario of ['current', 'resumed', 'cleared', 'edited after usage', '
     const after = w.snapshot();
     assert.equal(after.usage.measurements.length, 1);
     assert.equal(after.usage.measurements[0]!.estimateCompleteness, 'not_priced');
-    assert.equal(settlement.mock.callCount(), Number(scenario === 'current' || scenario === 'cleared during commit'));
+    assert.equal(after.usage.measurements[0]!.billingRunId, runId);
+    assert.equal(after.usage.operation.requesterMembershipId, w.person.membershipId);
+    const delivered = scenario === 'current' || scenario === 'cleared';
+    assert.equal(settlement.mock.callCount(), Number(delivered || scenario === 'cleared during commit'));
     if (scenario === 'cleared during commit') assert.equal(checks, 3);
-    if (scenario !== 'current') {
+    if (!delivered) {
       assert.equal(recovered, undefined);
       assert.equal(w.claims(), 0);
       assert.deepEqual(after, { ...before, usage: after.usage });
