@@ -114,18 +114,35 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
     Object.assign(original, adopted);
   }
 
+  const byName = new Map(readers.map(reader => [reader.name, reader]));
   const used = new Set<string>();
-  async function accountsCurrent(signal: AbortSignal) {
+  async function accountsCurrent(signal: AbortSignal, page?: ReadonlySet<string>) {
     if (signal.aborted) return false;
-    if (!used.size) return true;
-    if (!await isActiveConnectionActor(subject)) return false;
+    if (!used.size && !page) return true;
+    if (!await isActiveConnectionActor(subject) || signal.aborted) return false;
+    if (!used.size && !page?.size) return true;
     const live = await resolveEffectiveConnectionAccounts(subject);
-    return !signal.aborted && originals.every(original => !used.has(original.account.id) ||
-      isDeepStrictEqual(original, live.find(item => item.account.id === original.account.id)));
+    return !signal.aborted && originals.every(original => {
+      const { id } = original.account;
+      if (!used.has(id) && !page?.has(id)) return true;
+      return isDeepStrictEqual(original, live.find(item => item.account.id === id));
+    });
   }
 
   async function current(signal: AbortSignal) {
     return !signal.aborted && await authorized(signal) === true && accountsCurrent(signal);
+  }
+
+  // A page exposes local handles. Check every listed account alongside prior
+  // reads without making a declaration a dependency of the eventual answer.
+  async function declarationsCurrent(names: readonly string[], signal: AbortSignal) {
+    const page = new Set<string>();
+    for (const name of names) {
+      const reader = byName.get(name);
+      if (!reader) return false;
+      page.add(reader.id);
+    }
+    return !signal.aborted && await authorized(signal) === true && accountsCurrent(signal, page);
   }
 
   const tools = readers.map(reader => reader.tool);
@@ -140,7 +157,7 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
     },
   };
   const catalog = screenedReads<Operation>(policy, unavailable, tools, (name, args) => {
-    const reader = readers.find(item => item.name === name);
+    const reader = byName.get(name);
     if (!reader) return;
     const { definition, capability, descriptor, handles, id } = reader;
     const parsed = v.safeParse(definition.input, args);
@@ -169,5 +186,7 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
       },
     };
   });
-  return { catalog, ambiguous, selections, current };
+  const toolkits = [...new Set(readers.map(reader => reader.definition.connectorToolkit))].sort();
+  const toolkitFor = (name: string) => byName.get(name)?.definition.connectorToolkit;
+  return { catalog, ambiguous, selections, current, discovery: { catalog, toolkits, toolkitFor, declarationsCurrent } };
 }

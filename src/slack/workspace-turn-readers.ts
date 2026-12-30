@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { compileSkills, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { ACTIVATE_SKILL, wholeTurnSkillReaders } from '../agents/whole-turn-skills.ts';
+import { DISCOVER_MANAGED_READS, INVOKE_MANAGED_READ } from '../sandbox/antigravity/read-catalog.ts';
 import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { getConfigStore, getIdentityStore, getSlackStateStore, getUsageStore, getWorkStore } from '../config/state-backend.ts';
@@ -288,7 +289,8 @@ export async function workspaceManagedReaders(context: WorkspaceReadContext, pol
       // Clicks and setup notices aren't account choices by the requester.
       requestText: requesterTextSource ? '' : requesterText ?? '',
       reservedToolNames: [
-        ACTIVATE_SKILL, READ_SLACK_FILE_TOOL_NAME, ...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? []),
+        ACTIVATE_SKILL, READ_SLACK_FILE_TOOL_NAME, DISCOVER_MANAGED_READS, INVOKE_MANAGED_READ,
+        ...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? []),
       ],
       ...(previousSelections && { previousSelections }),
     },

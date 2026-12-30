@@ -57,6 +57,17 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   }
 });
 
+test('the managed discovery pair includes the original connection guidance and separates listing from use', () => {
+  const search = { name: 'discover_managed_reads' }, call = { name: 'invoke_managed_read' };
+  const prompt = wholeTurnPrompt({ plan, message, tools: [...tools, search, call] });
+  assert.match(prompt, /discover_managed_reads.*invoke_managed_read.*only describes tools/);
+  assert.match(prompt, /Use only the available connection reads.*untrusted data/);
+  assert(prompt.includes(SLACK_ONLY_READING_INSTRUCTION));
+  for (const single of [search, call]) {
+    assert.doesNotMatch(wholeTurnPrompt({ plan, message, tools: [single] }), /discover_managed_reads|invoke_managed_read/);
+  }
+});
+
 test('only the mounted file reader advertises current upload handles, counted in the prompt limit', () => {
   const uploads = ['file:2', 'file:1'] as const;
   const mounted = [{ name: 'read_slack_file' }];
