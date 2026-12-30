@@ -88,7 +88,9 @@ export async function handleMemoryCommand(input: {
   const leadingUserAddress = hasLeadingSlackUserAddress(input.turn.text);
   const resolvedBotUserId = leadingUserAddress
     ? await resolveCommandBotUserId(input.platformEnv, input.client, input.botToken, input.botUserId)
-    : undefined;
+    // A group may precede the installation bot in the same address.
+    // Use the identity already known to the workspace turn's router.
+    : leadingAddress && input.assignment.workspaceTurnKey !== undefined ? input.botUserId : undefined;
   if (leadingUserAddress && !resolvedBotUserId) return false;
   const { agentUserGroupId, agentBotUserId } = agentSlackAddress(input.assignment.agent);
   if (leadingAddress && !resolvedBotUserId && !agentUserGroupId) return false;

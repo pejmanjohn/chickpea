@@ -13,6 +13,7 @@ import { antigravityRunner } from '../src/sandbox/antigravity/runner.ts';
 import { verifySlackInstallationTurnAccess } from '../src/slack/installation-execution.ts';
 import { slackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
+import { WEB_CHAT_AGENT_FAILURE_TEXT } from '../src/slack/web-client-presenter.ts';
 import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
 import { configureWorkspaceTurnHost, confirmWorkspaceRedelivery } from '../src/slack/workspace-turn-host.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
@@ -53,7 +54,8 @@ function readerBindings(t: TestContext, world: World, work: WorkStoreLogic) {
 }
 
 for (const scenario of [
-  'ordinary', 'thread lookup', 'long memory command', 'no preflight', 'unavailable chat', 'suspended during failed selection',
+  'ordinary', 'thread lookup', 'long memory command', 'addressed command', 'different recipient',
+  'different recipient without host', 'unresolved bot', 'no preflight', 'unavailable chat', 'suspended during failed selection',
   'suspended before launch', 'new chat before reply', 'changed receipt',
 ]) {
   test('a workspace subscription stays in the authorized Web Chat, ' + scenario, async t => {
@@ -155,21 +157,29 @@ for (const scenario of [
         ? Array.from({ length: 290 }, (_, i) => 'Stop ' + (i + 1) + ' has a bench and a sign by the entrance.').join('\n')
         : undefined;
       if (memory) await stores.memory.putAgentMemory({ agentId: agent.id, body: memory, expectedRevision: 0 });
-      const message = memory ? '!memory show memory' : 'Please acknowledge the update.';
+      const other = scenario.startsWith('different recipient');
+      const message = memory ? '!memory show memory'
+        : scenario === 'addressed command' ? '<@UBOT>: !memory list'
+        : scenario === 'unresolved bot' ? '<!subteam^SOTHER> !memory list'
+        : other ? '<@UBOT> <@UOTHER> !remember Garden — The gate opens at nine.'
+        : 'Please acknowledge the update.';
       assert.equal((await world.send('message', message, { platformEnv: env })).outcome, 'accepted');
       const [job] = world.enqueued;
       assert(job?.runId && job.assignment.workspaceTurnKey);
       admitted = true;
+      if (scenario === 'different recipient without host') configureWorkspaceTurnHost(undefined);
       const runId = job.runId as RunId;
       const installationContext = await world.resolve('T1', undefined, channelId);
       if (scenario !== 'no preflight') await verifySlackInstallationTurnAccess(installationContext, job.turn);
       if (scenario === 'unavailable chat') installationContext.confirmWebTurn = () => { throw new Error('Unavailable'); };
+      if (scenario === 'unresolved bot') installationContext.botUserId = '';
+      const flue = t.mock.fn(async () => assert.fail('a pinned subscription cannot use Flue'));
       let replacement: string | undefined;
       const running = runTurn(job.turn, job.assignment, env, {
         installationContext, appStores: stores, workStore: stores.work, runId, turnId: job.id, runAttempt: 1,
         usageRecordingEnabled: true, usageWriteBudgetMs: 1_500,
         ...(memory && { presentationState: slackPresentationStatePort(stores.slackState, env)! }),
-        agentPrompt: async () => assert.fail('a pinned subscription cannot use Flue'),
+        agentPrompt: flue,
         beforeDelivery: async () => {
           if (scenario === 'changed receipt') {
             assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'settled' } });
@@ -183,7 +193,23 @@ for (const scenario of [
           return undefined;
         },
       });
-      if (memory) {
+      if (scenario === 'unresolved bot') {
+        await assert.rejects(running, { name: 'AgentPromptFailure', retryable: false });
+        assert.equal(launch.mock.callCount(), 0);
+        assert.equal(work.latestRunExecution(runId), undefined);
+        assert.deepEqual(world.messages().map(row => row.text), [message]);
+      } else if (other || scenario === 'addressed command') {
+        await running;
+        assert.equal((await stores.memory.getAgentMemory(agent.id)).revision, 0);
+        const dispatched = scenario === 'different recipient';
+        assert.equal(launch.mock.callCount(), dispatched ? 1 : 0);
+        assert.deepEqual(world.messages().map(row => row.text), [message,
+          dispatched ? 'ok 🌱' : other ? WEB_CHAT_AGENT_FAILURE_TEXT : 'This Agent has no saved memory yet.',
+        ]);
+        const usage = await stores.usage.getOperationByRunId(runId);
+        assert.deepEqual(usage?.measurements.map(row => row.providerRoute) ?? [], dispatched ? ['antigravity'] : []);
+        assert.equal(work.latestRunExecution(runId)?.rawSettlementStatus, dispatched ? 'whole_turn_succeeded' : undefined);
+      } else if (memory) {
         await running;
         assert.equal(launch.mock.callCount(), 0);
         assert.equal(work.latestRunExecution(runId), undefined);
@@ -223,6 +249,7 @@ for (const scenario of [
           assert.deepEqual(world.messages(replacement), []);
         }
       }
+      assert.equal(flue.mock.callCount(), 0);
       assert.equal(read.mock.callCount(), lookup ? 1 : 0);
       assert.deepEqual(world.slack.asked.filter(name => /^(chat|files|reactions|assistant|conversations)\./.test(name)), []);
     });

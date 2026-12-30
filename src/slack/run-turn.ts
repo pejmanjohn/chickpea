@@ -76,7 +76,6 @@ import {
 import { parseMemoryCommand } from '../memory/commands.ts';
 import { handleMemoryCommand, prepareMemoryTurn } from '../memory/runtime.ts';
 import { promptMemory } from '../memory/thread-memory.ts';
-import { shouldHandleRoutineCommandTurn } from '../routines/command-routing.ts';
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
@@ -131,7 +130,7 @@ import {
   isHandedBackTurn,
   personRequestText,
 } from './agent-asks.ts';
-import { isDeterministicSlackCommand, slackTurnTypedByPerson } from './turn-commands.ts';
+import { slackTextCommand, slackTurnTypedByPerson } from './turn-commands.ts';
 import {
   effectiveTurnSlackInstallationId,
   resolveSlackInstallationExecutionContext,
@@ -844,7 +843,8 @@ async function runTurnAttempt(
   // The thread's own Agent, handed a teammate's answer: it may end the turn
   // silently, so its reply never streams before it is known.
   const handedBack = isHandedBackTurn(turn, assignment);
-  if (typedByPerson && shouldHandleRoutineCommandTurn(turn, commandAddress)) {
+  const command = typedByPerson ? slackTextCommand(turn, commandAddress, assignment.workspaceTurnKey) : undefined;
+  if (command === 'routine') {
     const { handleRoutineSlackRequest, routineResponseVisibility } = await import('../routines/commands.ts');
     const routineText = await handleRoutineSlackRequest(turn, platformEnv, {
       ...(installationContext ? { installationContext } : {}),
@@ -886,8 +886,8 @@ async function runTurnAttempt(
       return;
     }
   }
-  const memoryCommand = typedByPerson ? parseMemoryCommand(turn.text) : undefined;
-  const deterministicCommand = isDeterministicSlackCommand(turn, commandAddress);
+  const memoryCommand = command === 'memory';
+  const deterministicCommand = Boolean(command || turn.managementApprovalProposalId);
   // Delivery-only recovery replays the exact persisted answer. It must not
   // re-resolve current Agent memory (which could both block recovery
   // on a changed lease and unnecessarily touch live state).
@@ -2336,6 +2336,11 @@ async function runTurnAttempt(
       await finishStatus('answer');
       await finishDelivery();
       return;
+    }
+    // A local handler may have declined an unresolved address. A pinned
+    // job without a prepared workspace driver must never enter Flue.
+    if (assignment.workspaceTurnKey !== undefined && !workspace && options.replayText === undefined) {
+      throw new AgentPromptFailure('agent');
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
     timeline?.mark('usageAdmission');
