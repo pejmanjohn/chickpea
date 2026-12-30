@@ -27,6 +27,21 @@ import {
 
 const NOW = 1_900_000_000_000;
 
+test('only the first writer can attach transient context to a prepared prompt', async () => {
+  for (const existing of [false, true]) {
+    const fixture = await lifecycleFixture('public');
+    try {
+      const body = 'Two different files can have the same label.';
+      if (existing) await fixture.store.prepareRunInput({
+        runId: fixture.runId, sensitivity: 'public', body, preparedAt: NOW,
+      });
+      let prepared = 0;
+      assert.equal(await fixture.lifecycle.prepareExecution(body, () => { prepared++; }), body);
+      assert.equal(prepared, existing ? 0 : 1);
+    } finally { fixture.close(); }
+  }
+});
+
 test('settled Slack recovery reuses the execution and pending delivery without rewriting output', async () => {
   const fixture = await lifecycleFixture('public');
   try {
@@ -41,7 +56,7 @@ test('settled Slack recovery reuses the execution and pending delivery without r
       canonicalModel: 'openai/gpt-5.6-sol', flueInstanceRef: 'flueinstance_test', routeEvidence: {},
       resumeSettled: true,
     }, { mode: 'enforce', now: () => NOW + 1000, onGap: (stage) => gaps.push(stage) });
-    assert.equal(await resumed.prepareExecution('rehydrated prompt'), 'original prompt');
+    assert.equal(await resumed.prepareExecution('rehydrated prompt', () => assert.fail()), 'original prompt');
     assert.equal(resumed.executionId, fixture.lifecycle.executionId);
     await resumed.settleExecution({ outcome: 'succeeded', rawStatus: 'flue_succeeded' });
     const attemptId = await resumed.beforeDelivery({ method: 'slack_chat_stream_recover',

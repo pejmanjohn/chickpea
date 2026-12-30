@@ -8,8 +8,10 @@ import {
 import { webTurnSubject, type SlackInstallationExecutionContext } from './installation-execution.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
+import type { WorkspaceFilePolicy } from './whole-turn-files.ts';
+import { READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
 import {
-  workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders,
+  workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders,
   type WorkspaceManagedPolicy, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
 } from './workspace-turn-readers.ts';
 
@@ -20,6 +22,7 @@ export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | '
 export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
+  fileReaders(policy: WorkspaceFilePolicy): ApprovedReadCatalog;
   skillReaders(policy: ScreenPolicy): ApprovedReadCatalog;
   slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
   webReaders(policy: WorkspaceWebPolicy): ApprovedReadCatalog;
@@ -109,13 +112,21 @@ export async function resumeWorkspaceTurn(
       await confirm();
       if (!await current()) throw new WholeTurnFailure('authority');
     },
-    async execute({ message, turnId, execution, ...observer }: Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'>) {
+    async execute({ message, turnId, execution, threadFileIds, ...observer }:
+      Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'> & { threadFileIds?: readonly string[] }) {
       const request: WorkspaceReadContext = {
         env, assignment, turn, plan: prepared.plan, route: prepared.route, current, turnId, execution,
         ...(observer.observationSignal && { signal: observer.observationSignal }),
       };
+      const original = threadFileIds && Object.freeze([...threadFileIds]);
+      let files: ReturnType<typeof workspaceFileReaders> | undefined;
       const context: Context = {
         ...request,
+        fileReaders(policy) {
+          if (files) throw new WholeTurnFailure('refused');
+          files = workspaceFileReaders(request, original, policy);
+          return files.catalog;
+        },
         skillReaders: policy => workspaceSkillReaders(request, policy),
         slackReaders: policy => workspaceSlackReaders(request, policy),
         webReaders: policy => workspaceWebReaders(request, policy),
@@ -125,7 +136,9 @@ export async function resumeWorkspaceTurn(
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);
       if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
-      const input = prepared.input({ message, turnId, execution }, catalog);
+      const mounted = catalog.tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME);
+      if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');
+      const input = prepared.input({ message, turnId, execution }, catalog, files?.uploads);
       const target = workspaceTurnTarget(input);
       const ports = await host.connect(context, input, target, catalog);
       let authorized: (() => Promise<void>) | undefined;
@@ -135,7 +148,15 @@ export async function resumeWorkspaceTurn(
         ...observer, ...input, dispatchAllowed: async () => await current() && !await stopped(),
       });
       if (!authorized || !await current()) throw new WholeTurnFailure('authority');
-      confirm = authorized;
+      const verify = authorized;
+      const inventory = mounted && files?.confirm;
+      confirm = inventory ? async () => {
+        await verify();
+        const signal = request.signal ?? new AbortController().signal;
+        signal.throwIfAborted();
+        if (await inventory(signal) !== true) throw new WholeTurnFailure('authority');
+        signal.throwIfAborted();
+      } : verify;
       return result;
     },
   };

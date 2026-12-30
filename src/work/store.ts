@@ -29,6 +29,7 @@ import {
   type ListWorkRunsInput,
   type PutLedgerContentInput,
   type PrepareRunInput,
+  type PreparedRun,
   type QuarantineRunInput,
   type ReleaseRunLeaseInput,
   type RecordRunResponseInput,
@@ -161,8 +162,10 @@ export class WorkStoreLogic {
           kind: 'execution',
           execution: this.recordRunExecutionRoute(request.input),
         };
-      case 'prepare_run_input':
-        return { kind: 'run', run: this.prepareRunInput(request.input) };
+      case 'prepare_run_input': {
+        const { preparedNow, ...run } = this.prepareRunInput(request.input);
+        return { kind: 'run', run, ...(preparedNow && { preparedNow }) };
+      }
       case 'mark_execution_invoked':
         return { kind: 'execution', execution: this.markRunExecutionInvoked(request.input) };
       case 'settle_execution':
@@ -1040,7 +1043,7 @@ export class WorkStoreLogic {
     return row ? rowToExecution(row) : undefined;
   }
 
-  prepareRunInput(input: PrepareRunInput): RunRecord {
+  prepareRunInput(input: PrepareRunInput): PreparedRun {
     validatePrepareRunInput(input);
     return this.db.transaction(() => {
       const run = requiredRun(this.getRun(input.runId));
@@ -1090,7 +1093,7 @@ export class WorkStoreLogic {
         { runId: input.runId },
         content.ref,
       );
-      return requiredRun(this.getRun(input.runId));
+      return { ...requiredRun(this.getRun(input.runId)), preparedNow: true as const };
     });
   }
 

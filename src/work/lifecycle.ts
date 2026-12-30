@@ -5,7 +5,7 @@ import type {
   RunDisposition,
   RunExecutionId,
   RunId,
-  RunRecord,
+  PreparedRun,
   RunExecutionRecord,
   SettleRunExecutionInput,
   WorkStore,
@@ -176,7 +176,7 @@ export class ShadowWorkLifecycle {
     }
   }
 
-  async prepareExecution(preparedInput: string): Promise<string | undefined> {
+  async prepareExecution(preparedInput: string, onNewInput?: () => void): Promise<string | undefined> {
     if (!this.usable) return undefined;
     if (this.options.resumedExecution) {
       const body = await this.observeRead('prepare_input', async () => {
@@ -190,7 +190,7 @@ export class ShadowWorkLifecycle {
       if (body !== undefined) this.executionRecorded();
       return body;
     }
-    let preparedRun: RunRecord | undefined;
+    let preparedRun: PreparedRun | undefined;
     const input = {
       runId: this.options.runId,
       sensitivity: this.options.sensitivity,
@@ -238,6 +238,9 @@ export class ShadowWorkLifecycle {
       const routeRecorded = await this.recordRoute();
       if (!routeRecorded) return undefined;
     }
+    // A fresh execution may still reuse a previous attempt's prepared
+    // input. Only the original writer can associate transient context.
+    if (preparedBody !== undefined && preparedRun?.preparedNow === true) onNewInput?.();
     return preparedBody;
   }
 

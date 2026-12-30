@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { compileSkills, type RuntimePlanV2 } from '../agents/runtime-plan.ts';
-import { wholeTurnSkillReaders } from '../agents/whole-turn-skills.ts';
+import { ACTIVATE_SKILL, wholeTurnSkillReaders } from '../agents/whole-turn-skills.ts';
 import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { getConfigStore, getIdentityStore, getSlackStateStore, getUsageStore, getWorkStore } from '../config/state-backend.ts';
@@ -14,7 +14,10 @@ import type { RunExecutionId, RunId } from '../work/types.ts';
 import { personRequestText, personRequestTextSource } from './agent-asks.ts';
 import { slackCanvasService } from './canvases/tools.ts';
 import { slackReadingService } from './reading/tools.ts';
-import { messagePrincipal } from './run-principal.ts';
+import { messagePrincipal, turnSpeakerSource } from './run-principal.ts';
+import { runAttachmentClient } from './agent-apps/files.ts';
+import { READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
+import { fileInventory, wholeTurnFileReaders, type WorkspaceFilePolicy } from './whole-turn-files.ts';
 import { slackConversationKind } from './thread-key.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import { wholeTurnReaders } from './whole-turn-readers.ts';
@@ -72,7 +75,11 @@ export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 
 
 function workspaceReaderAccess(
   context: WorkspaceReadContext, authorized: WebReadPolicy['authorized'],
-  saved?: { instructions?: string; skills?: RuntimePlanV2['skills'] },
+  saved?: {
+    instructions?: string;
+    skills?: RuntimePlanV2['skills'];
+    files?: Pick<NormalizedSlackTurn, 'attachments' | 'attachmentIntake'>;
+  },
 ) {
   const { route, plan, env, execution, turnId } = context;
   const principal = workspaceMessagePrincipal(context);
@@ -105,6 +112,8 @@ function workspaceReaderAccess(
     }
     if (member?.membership.id !== route.memberId || member.membership.status !== 'active' ||
         !isDeepStrictEqual(job.turn.speaker, speaker) ||
+        saved?.files && (!isDeepStrictEqual(job.turn.attachments, saved.files.attachments) ||
+          !isDeepStrictEqual(job.turn.attachmentIntake, saved.files.attachmentIntake)) ||
         !isDeepStrictEqual(workspaceMessagePrincipal({ turn: job.turn, plan, turnId }), principal)) {
       throw new Error('Workspace turn unavailable.');
     }
@@ -176,6 +185,34 @@ export function workspaceSkillReaders(context: WorkspaceReadContext, policy: Scr
     execute: call => policy.execute(call),
     screen: call => policy.screen(call),
   });
+}
+
+/** Only the pass that stored the prompt has its original file order.
+ * Keep the IDs in Chickpea. The guest receives opaque handles only. */
+export function workspaceFileReaders(
+  context: WorkspaceReadContext, threadFileIds: readonly string[] | undefined, policy: WorkspaceFilePolicy,
+) {
+  const { env, turn, turnId } = context;
+  const { ids, uploads } = fileInventory(turn, threadFileIds);
+  const files = structuredClone({
+    ...(turn.attachments && { attachments: turn.attachments }),
+    ...(turn.attachmentIntake && { attachmentIntake: turn.attachmentIntake }),
+  });
+  const { principal, speaker, check } = workspaceReaderAccess(context, signal => policy.authorized(signal), { files });
+  const { workspaceId, channelId, agentId } = principal;
+  const plan = { agentId, conversation: { workspaceId, channelId } };
+  const catalog = wholeTurnFileReaders({
+    fileIds: ids,
+    async client() {
+      return runAttachmentClient(env, plan, turnSpeakerSource(turnId), { speakerOf: async () => speaker });
+    },
+    async authorized(signal) { await check(signal); return true; },
+    confirmInventory: (ordered, signal) => policy.confirmInventory(ordered, signal),
+    execute: call => policy.execute(call),
+    screen: call => policy.screen(call),
+    review: request => policy.review(request),
+  });
+  return { catalog, uploads, confirm: (signal: AbortSignal) => policy.confirmInventory(ids, signal) };
 }
 
 export interface WorkspaceWebPolicy extends Omit<WebReadPolicy, 'input'> {
@@ -250,7 +287,9 @@ export async function workspaceManagedReaders(context: WorkspaceReadContext, pol
       // Subscription jobs don't fold follow-ups (TurnJobStoreLogic).
       // Clicks and setup notices aren't account choices by the requester.
       requestText: requesterTextSource ? '' : requesterText ?? '',
-      reservedToolNames: [...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? [])],
+      reservedToolNames: [
+        ACTIVATE_SKILL, READ_SLACK_FILE_TOOL_NAME, ...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? []),
+      ],
       ...(previousSelections && { previousSelections }),
     },
     async authorized(signal) { await check(signal); return true; },

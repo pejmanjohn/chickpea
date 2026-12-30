@@ -237,6 +237,7 @@ import {
   type ListWorkRunsInput,
   type PutLedgerContentInput,
   type PrepareRunInput,
+  type PreparedRun,
   type QuarantineRunInput,
   type ReleaseRunLeaseInput,
   type RecordRunResponseInput,
@@ -3734,10 +3735,10 @@ export class CfWorkStore implements WorkStore {
     return response.execution;
   }
 
-  async prepareRunInput(input: PrepareRunInput) {
+  async prepareRunInput(input: PrepareRunInput): Promise<PreparedRun> {
     const response = await this.execute({ kind: 'prepare_run_input', input });
     if (response.kind !== 'run' || !response.run) throw unexpectedWorkResponse();
-    return response.run;
+    return response.preparedNow === true ? { ...response.run, preparedNow: true } : response.run;
   }
 
   async markRunExecutionInvoked(input: MarkRunExecutionInvokedInput) {

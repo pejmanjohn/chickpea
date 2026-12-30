@@ -13,7 +13,7 @@ import {
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
-import { workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
+import { workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
 import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
 import { createWebTurn } from '../src/web/turn.ts';
@@ -163,6 +163,52 @@ async function readerContext(
   await work.recordRunExecutionRoute({ executionId, recordedAt: Date.now() });
   const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
   return { env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 } };
+}
+
+for (const authority of ['legacy', 'ledger'] as const) {
+  test('file reads match the queued uploads and intake under ' + authority + ' authority', async t => {
+    setup(t);
+    await withRunPlanLane(async lane => {
+      const request = await job(lane, 1);
+      const upload = { fileId: 'F0PICNIC001' };
+      request.turn.attachments = [upload];
+      request.turn.attachmentIntake = { status: 'ok', count: 1 };
+      const context = await readerContext(lane, authority, request);
+      await lane.stores.work.markRunExecutionInvoked({
+        executionId: context.execution.executionId, fencingToken: 1, invokedAt: Date.now(),
+      });
+      const admitted: string[] = [];
+      const granted: string[][] = [];
+      const prior = ['F0PICNIC002'];
+      function readers(turn: typeof request.turn, order?: string[]) {
+        return workspaceFileReaders({ ...context, turn }, order, {
+          authorized: async () => true,
+          confirmInventory: async ids => { granted.push([...ids]); return true; },
+          async execute({ fileId }) { admitted.push(fileId); return undefined; },
+          screen: async () => assert.fail(), review: async () => assert.fail(),
+        });
+      }
+      assert.throws(() => readers(context.turn), /File read unavailable/);
+      const empty = { ...context.turn };
+      delete empty.attachments;
+      delete empty.attachmentIntake;
+      for (const turn of [
+        { ...context.turn, attachments: [{ fileId: prior[0]! }] },
+        empty,
+        context.turn,
+      ]) {
+        const { catalog, uploads } = readers(turn, prior);
+        const read = catalog.prepare('read_slack_file', { file: uploads[0] ?? 'file:1' }, {
+          callId: 'read', remainingAfter: MAX_READS - 1,
+        });
+        assert(read);
+        // Only the matching turn reaches the host, which declines before download.
+        await assert.rejects(read(new AbortController().signal), /File read unavailable/);
+      }
+      assert.deepEqual(granted, [[prior[0], upload.fileId]]);
+      assert.deepEqual(admitted, [upload.fileId]);
+    }, { sharedStore: true });
+  });
 }
 
 for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read_slack_channel', 'read_slack_canvas']) {

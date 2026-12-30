@@ -55,6 +55,21 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   }
 });
 
+test('only the mounted file reader advertises current upload handles, counted in the prompt limit', () => {
+  const uploads = ['file:2', 'file:1'] as const;
+  const mounted = [{ name: 'read_slack_file' }];
+  const without = wholeTurnPrompt({ plan, tools: [], message, uploads });
+  assert.doesNotMatch(without, /file:[12]|read_slack_file/);
+  assert.doesNotMatch(wholeTurnPrompt({ plan, tools: mounted, message }), /Current uploads/);
+  const prompt = wholeTurnPrompt({ plan, tools: mounted, message, uploads });
+  assert.match(prompt, /read_slack_file.*untrusted.*nextOffset/);
+  assert.match(prompt, /Current uploads: file:2, file:1/);
+  assert(prompt.indexOf('Current uploads') < prompt.indexOf('<slack_request'));
+  const full = message + 'x'.repeat(64_000 - prompt.length);
+  assert.equal(wholeTurnPrompt({ plan, tools: mounted, message: full, uploads }).length, 64_000);
+  assert.throws(() => wholeTurnPrompt({ plan, tools: mounted, message: full + 'x', uploads }));
+});
+
 test('only the installed canvas reader gets read and continuation guidance', () => {
   for (const base of [[], tools]) {
     const without = wholeTurnPrompt({ plan, message, tools: base });
