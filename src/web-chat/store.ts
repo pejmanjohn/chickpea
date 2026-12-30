@@ -1,6 +1,7 @@
 import { answerBrowserActionInTransaction } from '../browser/actions.ts';
 import { readHeldWorkspaceJob } from '../slack/held-workspace-turn.ts';
 import { preserveSlackRichTextLinks } from '../slack/rich-text-links.ts';
+import { TURN_JOB_TTL_MS } from '../slack/state-limits.ts';
 import { webTurnSubject } from '../slack/web-conversation-binding.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
@@ -355,6 +356,54 @@ export class WebChatStoreLogic {
 
   /** The installation already holds its transaction when recording usage. */
   heldWorkspaceTurnInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    return this.heldSend(runId, expected, passed)?.job;
+  }
+
+  /**
+   * Local state owner only. A usage observer can still reconcile an earlier
+   * turn after the person has moved on. A first reply must also be for the
+   * latest send, with no later message or recorded Stop. Check under the
+   * same installation transaction as publication. This does not replace an
+   * exclusive grant, revocation check or proof that the old writer is gone.
+   */
+  heldWorkspaceReplyInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    const send = this.heldSend(runId, expected, passed);
+    if (!send) return;
+    const { job, admittedAt, createdAt } = send;
+    const at = this.now();
+    // A person can act while the stored message is being judged. Start
+    // before that interval and stop once either history could be missing.
+    const since = Math.min(admittedAt, createdAt, Math.floor(microsOf(job.turn.messageTs) / 1_000));
+    if (!Number.isSafeInteger(since) || !Number.isSafeInteger(at) || at < admittedAt ||
+        at - since >= Math.min(WEB_CHAT_ANSWER_TTL_MS, TURN_JOB_TTL_MS)) return;
+    // Even hidden and deleted messages count. The store mints increasing,
+    // fixed-width timestamps within one conversation generation.
+    if (this.db.get(
+      `SELECT 1 FROM web_chat_messages WHERE ${HERE} AND ts > ? LIMIT 1`,
+      ...here(job.turn), job.turn.messageTs,
+    )) return;
+    // A control on an earlier message can admit another turn without
+    // inserting a message. Include a press still being processed, too.
+    const thread = `${job.turn.workspaceId}:${job.turn.channelId}`;
+    if (this.db.get(
+      `SELECT 1 FROM turn_jobs WHERE thread_key >= ? AND thread_key < ?
+         AND id <> ? AND (delivered = 0 OR enqueued_at >= ?) LIMIT 1`,
+      `${thread}:`, `${thread};`, job.id, since,
+    )) return;
+    // A Stop can find no pending turn after this job is held. Its key's
+    // reservation can predate admission even when the decision came later.
+    // Without a decision timestamp, a retained no-target Stop is ambiguous.
+    if (this.db.get(
+      `SELECT 1 FROM web_chat_answers
+       WHERE workspace_id = ? AND membership_id = ? AND agent_id = ?
+         AND (created_at >= ? OR leased_at >= ? OR answer_json = ''
+           OR (action = 'stop' AND (target IS NULL OR target IN (?, ?)))) LIMIT 1`,
+      expected.workspaceId, expected.actorMembershipId, expected.agentId, since, since, WEB_STOP_NO_TURN, job.id,
+    )) return;
+    return job;
+  }
+
+  private heldSend(runId: string, expected: WebSubject, passed: WebChatAuthority) {
     if (!this.supported || !expected || !passed) return;
     const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
     if (!job) return;
@@ -380,7 +429,7 @@ export class WebChatStoreLogic {
       if (!record || 'judging' in record || record.admitted.turnId !== job.id ||
           !Number.isSafeInteger(record.admitted.at) || record.admitted.browser !== undefined ||
           record.admitted.proposal !== undefined) return;
-      return job;
+      return { job, admittedAt: record.admitted.at, createdAt: message.createdAt };
     } catch {
       // An unreadable send cannot identify a held request.
       return;
