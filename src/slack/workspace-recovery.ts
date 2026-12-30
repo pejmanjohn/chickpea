@@ -108,22 +108,23 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
       const { db } = stores.config;
       const installed = InstallationBindingLogic.read(db);
       if (installed?.installationId !== installationId) return;
-      const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
-      if (web && !slack) return;
-      const chat = web ? await stores.webChat() : undefined;
       // A held queue entry is only a prerequisite. Reconciliation and
       // publication each verify the live member and original admission.
-      const inspect = () => db.transaction(() => {
+      const inspect = () => {
         if (!current() || !same(InstallationBindingLogic.read(db), installed)) return;
-        const original = undeliveredWorkspaceExecution(stores.work, runId);
-        if (!original || original.web !== web) return;
-        const held = web ? chat?.heldWorkspaceSubject(runId) : stores.turnJobs.heldWorkspaceTurn(runId);
-        if (held) return { original, held };
-      });
-      const initial = inspect();
+        return undeliveredWorkspaceExecution(stores, runId);
+      };
+      const initial = db.transaction(inspect);
       if (!initial) return;
+      const web = initial.mode === 'web';
+      if (web && !slack) return;
+      const chat = web ? await stores.webChat() : undefined;
+      const person = chat?.heldWorkspaceSubject(runId);
+      const unchanged = () => db.transaction(() => same(inspect(), initial) &&
+        (!chat || same(chat.heldWorkspaceSubject(runId), person)));
+      if (web && (!person || !unchanged())) return;
       const subject: WorkspaceRecoverySubject = Object.freeze({
-        installationId, runId, executionId: initial.original.attempt.id, surface: web ? 'web' : 'slack',
+        installationId, runId, executionId: initial.attempt.id, surface: web ? 'web' : 'slack',
       });
       const local = { env, stores, runId, read, ...(slack && { slack }), ...(now && { now }) };
       const observation = await openUsage.call(request, subject);
@@ -133,7 +134,7 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
       let launch: Observation['binding'];
       try {
         const { binding, host, currentInTransaction } = observation;
-        if (!same(inspect(), initial)) return;
+        if (!unchanged()) return;
         launch = structuredClone(binding);
         const reconciled = await reconcileWorkspaceTurnUsage({
           ...local, binding, host: guarded(host, current),
@@ -144,10 +145,12 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         // Do not open a second grant if closing the observation failed.
         await closeUsage.call(observation);
       }
-      if (launch.uploads.length ||
-          (!web && (!('turn' in initial.held) || slackConversationKind(initial.held.turn) === 'mpim')) ||
-          (web && (initial.original.attempt.modelInvocationStatus !== 'invoked' || !await webReplyCatalog(launch.tools))) ||
-          !same(inspect(), initial)) return;
+      // The ordinary Slack runner owns presentation separately. Its
+      // absence here proves nothing about the outcome of a previous post.
+      if (initial.mode === 'legacy_slack' || launch.uploads.length ||
+          (!web && slackConversationKind(initial.job.turn) === 'mpim') ||
+          (web && (initial.attempt.modelInvocationStatus !== 'invoked' || !await webReplyCatalog(launch.tools))) ||
+          !unchanged()) return;
 
       const grant = await openPublication.call(request, subject);
       if (!grant) return;
@@ -155,7 +158,7 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
       if (typeof closePublication !== 'function') return;
       try {
         const { binding, surface, completedAt, publicationHost, consumeInTransaction } = grant;
-        if (surface !== subject.surface || !same(binding, launch) || !same(inspect(), initial)) return;
+        if (surface !== subject.surface || !same(binding, launch) || !unchanged()) return;
         const publication: Publication = {
           ...local, binding, completedAt,
           publicationHost: {
