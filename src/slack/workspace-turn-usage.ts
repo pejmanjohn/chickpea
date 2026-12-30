@@ -121,14 +121,18 @@ export function undeliveredWorkspaceExecution(stores: TagStateStores, runId: Run
 
 // A resumed run can carry an older prepared prompt alongside a fresh
 // launch epoch. Require the host's terminal selection for this message
-// and exactly one unambiguous copy of the current memory frame.
-function preparedWithMemory(message: string, turn: NormalizedSlackTurn, body: string) {
-  const block = agentMemoryPromptBlock(body);
+// and exactly one current frame when memory was selected.
+function matchesPreparedMemory(
+  message: string, turn: NormalizedSlackTurn, body: string, purpose: 'invoke' | 'web_reply' | 'slack_reply',
+) {
   const request = parseCurrentRequestEnvelope(message);
-  if (!block || !request?.memoryInfluenced ||
-      request.slackActorId !== turn.userId || request.slackMessageTs !== turn.messageTs) return false;
+  if (!request || request.slackActorId !== turn.userId || request.slackMessageTs !== turn.messageTs) return false;
+  const block = agentMemoryPromptBlock(body);
   const start = message.indexOf('<agent_memory>');
-  return start >= 0 && start === message.lastIndexOf('<agent_memory>') &&
+  // A new request after a clear still has a revision. Require an explicit
+  // empty selection. The separate Slack ledger sender still needs a frame.
+  if (!block) return purpose !== 'slack_reply' && !request.memoryInfluenced && start < 0;
+  return request.memoryInfluenced && start >= 0 && start === message.lastIndexOf('<agent_memory>') &&
     message.startsWith(promptMemoryText(block), start);
 }
 
@@ -203,13 +207,7 @@ export function workspaceJobFacts(
   const kind = slackConversationKind(turn);
   if (purpose !== 'usage' && (purpose === 'invoke' || kind !== 'im' || memoryEpoch > 1)) {
     if (kind === 'mpim' || (kind === 'im' && binding.sourceVisibility !== 'private')) return;
-    if (memoryEpoch > 1) {
-      // A fresh workspace session has no earlier transcript to carry a
-      // selection. A cleared memory has a revision but no frame to inject.
-      if (purpose === 'invoke' && !memory.body.trim()) {
-        if (prepared.body.includes('<agent_memory>') || parseCurrentRequestEnvelope(prepared.body)?.memoryInfluenced) return;
-      } else if (!preparedWithMemory(prepared.body, turn, memory.body)) return;
-    }
+    if (memoryEpoch > 1 && !matchesPreparedMemory(prepared.body, turn, memory.body, purpose)) return;
     const app = config.getWorkspaceInstallation(workspaceId);
     if (!app?.botUserId || app.health === 'revoked' || (purpose === 'invoke' && app.health !== 'healthy')) return;
     const { speaker } = turn;
