@@ -69,10 +69,7 @@ export interface SlackInstallationExecutionContext {
 /** Whose turn a web turn is: what its authorization reads of it. */
 export type WebTurnIdentity = Pick<NormalizedSlackTurn, 'workspaceId' | 'channelId' | 'userId' | 'actorMembershipId'>;
 
-/** Only these fields cross from the job to the Web Chat confirmation. */
-export function webTurnSubject({ workspaceId, channelId, userId, actorMembershipId }: WebTurnIdentity, agentId: string) {
-  return actorMembershipId ? Object.freeze({ workspaceId, channelId, userId, actorMembershipId, agentId }) : undefined;
-}
+export { webTurnSubject } from './web-conversation-binding.ts';
 
 /** The Agent a run answers as, and the speaker its admission stored (absent on older rows). */
 export interface SlackRunSpeaker {
