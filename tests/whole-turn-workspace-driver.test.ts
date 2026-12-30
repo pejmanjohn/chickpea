@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
 import {
-  createWholeTurnDriver, createWorkspaceTurnDriver, wholeTurnTarget, workspaceTurnTarget,
+  createWholeTurnDriver, createWorkspaceTurnDriver, readWorkspaceTurnUsage, wholeTurnTarget, workspaceTurnTarget,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
 } from '../src/slack/whole-turn-driver.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
@@ -191,6 +191,12 @@ test('workspace completion reads never reserve, observe or change an unfinished 
   const absent = async () => {
     const before = structuredClone(f.slots.get(target.key));
     assert.equal(await host.readSettlement(target), undefined);
+    const order: string[] = [];
+    assert.equal(await readWorkspaceTurnUsage({
+      current: subject => { order.push('current'); return host.current(subject); },
+      readSettlement: subject => { order.push('read'); return host.readSettlement(subject); },
+    }, f.input), undefined);
+    assert.deepEqual(order, ['current', 'read', 'current']);
     assert.deepEqual(f.slots.get(target.key), before);
   };
   await absent();
@@ -199,8 +205,112 @@ test('workspace completion reads never reserve, observe or change an unfinished 
   await host.recordReceipt(target, receipt);
   await absent();
   await host.reject(target, receipt);
+  const rejected = structuredClone(f.slots);
   await assert.rejects(host.readSettlement(target), { kind: 'settlement_refused' });
+  await assert.rejects(readWorkspaceTurnUsage(host, f.input), { kind: 'settlement_refused' });
+  assert.deepEqual(f.slots, rejected);
   assert.deepEqual(f.pilot.events, []);
+});
+
+test('workspace usage reads return only the original model and counts, including an unreported settlement', async t => {
+  for (const [usage, completeness] of [
+    [{ inputTokens: 1, outputTokens: 2, totalTokens: 3 }, 'complete'],
+    [{ inputTokens: 1, outputTokens: null, totalTokens: null, cacheReadTokens: 2 }, 'partial'],
+    [null, 'not_reported'],
+  ] as const) {
+    const f = fixture(t);
+    f.admit(f.input, workspaceTurnTarget(f.input));
+    const observe = f.runner.observe;
+    const returnedModel = usage && f.input.route.model;
+    f.runner.observe = async (...args) => ({ ...await observe(...args), returnedModel, usage });
+    const { text: _text, ...expected } = await f.driver().execute(f.input);
+    assert.deepEqual(expected, {
+      requestedModel: antigravityModel, returnedModel: returnedModel && { provider: 'google', id: returnedModel },
+      reportedUsage: usage, usageCompleteness: completeness,
+    });
+    const before = structuredClone(f.slots);
+    const { current, readSettlement } = f.host();
+    const unexpected = t.mock.fn(() => assert.fail('usage lookup called an execution callback'));
+    const input = {
+      ...f.input, dispatchAllowed: async () => unexpected(), onDispatchSent: unexpected,
+      onObservationStarted: unexpected, onSettlementObserved: unexpected,
+    };
+    const lookup = () => readWorkspaceTurnUsage({ current, readSettlement }, input);
+    assert.deepEqual(await lookup(), expected);
+    const ring = f.pilot.flags.ring;
+    f.pilot.flags.ring = undefined;
+    await assert.rejects(lookup(), { kind: 'unavailable' });
+    f.pilot.flags.ring = ring;
+    assert.deepEqual(await lookup(), expected);
+    assert.equal(unexpected.mock.callCount(), 0);
+    assert.deepEqual(f.slots, before);
+    assert.deepEqual(f.pilot.events, ['start', 'observe']);
+  }
+});
+
+test('workspace usage reads require live authority and an active observer on both sides of the read', async t => {
+  const f = fixture(t);
+  const live = f.admit(f.input, workspaceTurnTarget(f.input));
+  await f.driver().execute(f.input);
+  const before = structuredClone(f.slots);
+  const host = f.host();
+  const readSettlement = t.mock.fn(host.readSettlement);
+  await assert.rejects(readWorkspaceTurnUsage({
+    current: async () => undefined, readSettlement,
+  }, f.input), { kind: 'authority' });
+  await assert.rejects(readWorkspaceTurnUsage({
+    current: async () => { throw new Error('internal detail'); }, readSettlement,
+  }, f.input), { kind: 'unavailable', message: 'Whole-turn runner unavailable.' });
+  await assert.rejects(readWorkspaceTurnUsage({ current: host.current, readSettlement }, {
+    ...f.input, observationSignal: AbortSignal.abort(),
+  }), { name: 'AbortError' });
+  assert.equal(readSettlement.mock.callCount(), 0);
+  for (const change of [
+    { actorId: 'other' }, { turnId: 'other' }, { route: { ...f.input.route, selectionRevision: 'changed' } },
+  ]) {
+    let authority = live;
+    const order: string[] = [];
+    await assert.rejects(readWorkspaceTurnUsage({
+      current: async () => { order.push('current'); return authority; },
+      async readSettlement(subject) {
+        order.push('read');
+        const saved = await host.readSettlement(subject);
+        authority = { ...live, ...change };
+        return saved;
+      },
+    }, f.input), { kind: 'authority' });
+    assert.deepEqual(order, ['current', 'read', 'current']);
+  }
+  const controller = new AbortController();
+  await assert.rejects(readWorkspaceTurnUsage({
+    current: host.current,
+    async readSettlement(subject) {
+      const saved = await host.readSettlement(subject);
+      controller.abort();
+      return saved;
+    },
+  }, { ...f.input, observationSignal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(f.slots, before);
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
+});
+
+test('workspace usage reads reject mismatched receipts and noncanonical saved replies', async t => {
+  const f = fixture(t);
+  const target = workspaceTurnTarget(f.input);
+  f.admit(f.input, target);
+  await f.driver().execute(f.input);
+  const before = structuredClone(f.slots);
+  const { current, readSettlement } = f.host();
+  const saved = await readSettlement(target);
+  assert(saved);
+  await assert.rejects(readWorkspaceTurnUsage({
+    current, readSettlement: async () => ({ ...saved, receipt: { ...saved.receipt, runnerId: 'other' } }),
+  }, f.input), { kind: 'receipt' });
+  await assert.rejects(readWorkspaceTurnUsage({
+    current, readSettlement: async () => ({ ...saved, answer: { ...saved.answer, text: '  not canonical  ' } }),
+  }, f.input), { kind: 'settlement_refused' });
+  assert.deepEqual(f.slots, before);
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
 });
 
 test('original and reattached workspace answers require the same saved receipt, result and live grant', async t => {

@@ -204,18 +204,24 @@ async function invoke<T>(operation: () => Promise<T>, signal?: AbortSignal): Pro
   }
 }
 
-function result(plan: Plan, { text, returnedModel, usage }: WholeTurnAnswer): AgentDispatchResult {
+type TurnUsage = Pick<AgentDispatchResult, 'requestedModel' | 'returnedModel' | 'reportedUsage' | 'usageCompleteness'>;
+
+function turnUsage(plan: Plan, { returnedModel, usage }: WholeTurnAnswer): TurnUsage {
   const reported = usage && Object.values(usage).some(value => value != null && value > 0);
   // Usage completeness describes input, output and total. Cache counts
   // can be recorded independently, even when all three are missing.
   const counts = reported ? [usage.inputTokens, usage.outputTokens, usage.totalTokens] : [];
   const known = counts.filter(value => value !== null).length;
   return {
-    text, requestedModel: requestedModel(plan),
+    requestedModel: requestedModel(plan),
     returnedModel: returnedModel && { provider: 'google', id: returnedModel },
     reportedUsage: reported ? usage : null,
     usageCompleteness: known === 0 ? 'not_reported' : known === 3 ? 'complete' : 'partial',
   };
+}
+
+function result(plan: Plan, answer: WholeTurnAnswer): AgentDispatchResult {
+  return { text: answer.text, ...turnUsage(plan, answer) };
 }
 
 export function createWholeTurnDriver(
@@ -233,7 +239,7 @@ export function createWorkspaceTurnDriver(
 }
 
 async function authorizeTurn(
-  host: WholeTurnHost, schema: typeof route | typeof workspaceTurnRoute,
+  host: Pick<WholeTurnHost, 'current'>, schema: typeof route | typeof workspaceTurnRoute,
   { target, plan, conversationKey, turnId }: Pick<ReturnType<typeof bind>, 'target' | 'plan' | 'conversationKey' | 'turnId'>,
 ) {
   const live = await host.current(target);
@@ -242,6 +248,41 @@ async function authorizeTurn(
       live.conversationKey !== conversationKey || live.turnId !== turnId ||
       JSON.stringify(checked(schema, live.route)) !== JSON.stringify(plan)) {
     throw new WholeTurnFailure('authority');
+  }
+}
+
+/**
+ * A replacement state owner can compare an existing measurement with the
+ * original completion without acquiring a runner or a publication callback.
+ * The host supplies a fresh observation grant bound to the original input
+ * and checks it in the journal transaction. No completion leaves the outcome
+ * unknown, even if a tool already ran. This says nothing about delivery.
+ */
+export async function readWorkspaceTurnUsage(
+  host: Pick<WholeTurnHost, 'current' | 'readSettlement'>, input: WholeTurnInput<WorkspaceTurnRoute>,
+): Promise<TurnUsage | undefined> {
+  const bound = bind(input, workspaceTurnRoute);
+  const { observationSignal } = input;
+  const authorize = async () => {
+    observationSignal?.throwIfAborted();
+    await authorizeTurn(host, workspaceTurnRoute, bound);
+    observationSignal?.throwIfAborted();
+  };
+  try {
+    await authorize();
+    const saved = await host.readSettlement(bound.target);
+    let usage: TurnUsage | undefined;
+    if (saved !== undefined) {
+      if (saved?.kind !== 'settled') throw new WholeTurnFailure('settlement_refused');
+      matchingReceipt(bound.target, saved.receipt);
+      usage = turnUsage(bound.plan, terminalAnswer(saved.answer, 'checkpoint'));
+    }
+    await authorize();
+    return usage;
+  } catch (error) {
+    observationSignal?.throwIfAborted();
+    if (error instanceof WholeTurnFailure) throw new WholeTurnFailure(error.kind);
+    throw new WholeTurnFailure('unavailable');
   }
 }
 
