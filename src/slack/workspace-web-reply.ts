@@ -37,7 +37,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       const { stores, runId, publicationHost: host, binding, env, now = Date.now, consumeInTransaction, completedAt } = input;
       if (!host || typeof host.currentInTransaction !== 'function') return;
       if (typeof consumeInTransaction !== 'function' || binding.tools.length || binding.uploads.length ||
-          binding.memoryEpoch !== 1 || !input.slack || !Number.isSafeInteger(completedAt)) return;
+          !input.slack || !Number.isSafeInteger(completedAt)) return;
       const { config, work, usage, presentations } = stores;
       const db = config.db;
       const resolveUrl = () => input.publicUrl !== undefined ? input.publicUrl ?? undefined : localSlackPublicUrl(env, stores.settings);

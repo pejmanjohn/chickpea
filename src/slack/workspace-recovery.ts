@@ -5,6 +5,7 @@ import { InstallationBindingLogic } from '../identity/installation-binding.ts';
 import { localGatewayAppStores } from '../state/tag-state-stores.ts';
 import { createPlatformProductTelemetry } from '../telemetry/platform.ts';
 import { usageRuntimeRecordingEnabled } from '../usage/runtime-recorder.ts';
+import { slackConversationKind } from './thread-key.ts';
 import type { Publication } from './workspace-reply.ts';
 import { publishHeldWorkspaceSlackReply } from './workspace-slack-reply.ts';
 import {
@@ -131,7 +132,10 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         // Do not open a second grant if closing the observation failed.
         await closeUsage.call(observation);
       }
-      if (launch.uploads.length || launch.memoryEpoch !== 1 ||
+      // A channel or group DM needs a fresh, speaker-specific membership
+      // check before a reply using saved memory can be authorized.
+      if (launch.uploads.length ||
+          (!web && launch.memoryEpoch > 1 && (!('turn' in initial.held) || slackConversationKind(initial.held.turn) !== 'im')) ||
           (web && (launch.tools.length || initial.original.attempt.modelInvocationStatus !== 'invoked')) ||
           !same(inspect(), initial)) return;
 
