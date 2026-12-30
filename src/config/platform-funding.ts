@@ -448,17 +448,41 @@ export async function postRunFee(post: FeePost): Promise<FeeOutcome | typeof FEE
   return cause ? { kind: 'refused', cause } : { kind: 'refused' };
 }
 
+/** Per interactive attempt. Only report what the caller actually heard,
+ * never a late port result, a fallback decision or the contents of a refusal. */
+export type FeeObserver = (...decision:
+  | ['admission', 'admitted' | 'pending' | 'refused' | PlatformFundingRefusal['kind'] | 'unanswered' | 'malformed']
+  | ['task', FeeOutcome['kind'] | 'unanswered' | 'malformed']
+) => void;
+
+export function observeFeeDecision(observe: FeeObserver, ...decision: Parameters<FeeObserver>): void {
+  // Observers record synchronously and must handle missing evidence themselves.
+  // A recorder failure cannot overturn an admission or change a fee.
+  try {
+    void Promise.resolve(observe(...decision)).catch(() => {});
+  } catch { /* The host owns any recording failure. */ }
+}
+
+function admissionDecision(answer: unknown) {
+  if (answer === undefined) return 'unanswered';
+  if (answer === 'admitted' || answer === 'pending' || answer === 'refused') return answer;
+  return refusalOf(answer)?.kind ?? 'malformed';
+}
+
 /**
  * A host that does not answer in time, fails, or is not configured admits: a
  * slow ledger never blocks a task. So does a malformed refusal; the run's
  * next model request asks `admit`, which refuses one. Once the host answers
  * `pending`, only an answer admits, and the wait ends refused.
  */
-export async function admitRunTask({ installationId, runId }: RunRef): Promise<'admitted' | PlatformFundingRefusal> {
+export async function admitRunTask(
+  { installationId, runId }: RunRef, observe?: FeeObserver,
+): Promise<'admitted' | PlatformFundingRefusal> {
   let pending = false;
   const answer = await pastPending(async () => {
     const next = await askWithinBudget((current) => current.admitTask({ installationId, runId }),
       { event: 'task_admission_failed' }, 'task_admission_settled_late');
+    if (observe) observeFeeDecision(observe, 'admission', admissionDecision(next));
     pending ||= next === 'pending';
     return pending && (next === undefined || next === 'pending') ? 'pending' : next;
   });
