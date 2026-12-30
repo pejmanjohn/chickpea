@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 
-import { MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-catalog.ts';
+import { checkedRead, MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-catalog.ts';
 
 const name = v.pipe(v.string(), v.minLength(1), v.maxLength(256));
 const text = v.pipe(v.string(), v.maxLength(16_384), v.check(value => !!value.trim()));
@@ -60,6 +60,7 @@ export function createReadSession(catalog: ApprovedReadCatalog, access: Access) 
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, access.signal, AbortSignal.timeout(120_000)]);
   let review: ReviewReply | string | undefined = catalog.reviewWithoutRead;
+  let replyOnly = false;
   let accepted: string | undefined;
   let busy = false;
 
@@ -92,26 +93,18 @@ export function createReadSession(catalog: ApprovedReadCatalog, access: Access) 
         return { ...address, kind: 'reviewed' } as const;
       }
 
-      if (typeof review === 'string' || calls.size >= MAX_READS || calls.has(value.callId) || !names.has(value.name) ||
+      if (replyOnly || calls.size >= MAX_READS || calls.has(value.callId) || !names.has(value.name) ||
           Buffer.byteLength(JSON.stringify(value.args)) > 32_768) return unavailable();
       review = undefined;
       calls.add(value.callId);
       const remainingAfter = MAX_READS - calls.size;
       const execute = catalog.prepare(value.name, value.args, { callId: value.callId, remainingAfter });
       if (!execute || signal.aborted) return unavailable();
-      const result = await execute(signal);
-      const { output, expectedReply, reviewReply, more } = result;
-      if (!v.is(text, output)) return unavailable();
-      let next: 'read' | 'reply' | 'either';
-      if (more === true && remainingAfter && expectedReply === undefined && reviewReply === undefined) {
-        next = 'read';
-      } else if (more === undefined && typeof reviewReply === 'function' && expectedReply === undefined) {
-        review = reviewReply;
-        next = remainingAfter ? 'either' : 'reply';
-      } else if (more === undefined && reviewReply === undefined && v.is(text, expectedReply)) {
-        review = expectedReply;
-        next = 'reply';
-      } else return unavailable();
+      const result = checkedRead(await execute(signal), remainingAfter);
+      if (!result) return unavailable();
+      const { output, next, approval } = result;
+      review = approval;
+      replyOnly = next === 'reply';
       await check();
       return { ...address, kind: 'result', output, next } as const;
     } catch {
@@ -166,7 +159,7 @@ export function sessionCatalog(raw: unknown, exchange: Exchange): ApprovedReadCa
             remainingAfter === 0 && result.next !== 'reply') return unavailable();
         state = result.next;
         return state === 'read' ? { output: result.output, more: true }
-          : { output: result.output, reviewReply: reviewer(sequence + 1) };
+          : { output: result.output, reviewReply: reviewer(sequence + 1), ...(state === 'reply' && { replyOnly: true }) };
       };
     },
   };
