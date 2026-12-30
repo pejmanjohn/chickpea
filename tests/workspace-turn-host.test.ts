@@ -168,6 +168,62 @@ test('a workspace session binds the original file order to its prompt and delive
   });
 });
 
+test('only a fresh workspace prompt without files or reader attempts can connect for a context-only answer', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const { resolution } = await lane.stores.identity.provisionSlackMember({
+      slackTeamId: WORKSPACE, slackUserId: request.turn.userId,
+    });
+    request.turn.actorMembershipId = resolution.membership.id;
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    const unexpected = async (): Promise<never> => assert.fail('Unexpected tool call');
+    const policy = { authorized: unexpected, execute: unexpected, screen: unexpected };
+    for (const mode of [
+      'fresh', 'restored', 'prior file', 'upload', 'attachment only', 'intake only',
+      'files', 'skills', 'slack', 'web', 'failed web', 'managed',
+    ]) {
+      const turn = { ...request.turn };
+      if (mode === 'upload' || mode === 'attachment only') turn.attachments = [{ fileId: 'F0ARCHIVE02' }];
+      if (mode === 'upload') turn.attachmentIntake = { status: 'ok', count: 1 };
+      if (mode === 'intake only') turn.attachmentIntake = { status: 'invalid_metadata', count: 1 };
+      const connected = new Error('Stop at the host connection');
+      let connections = 0;
+      configureWorkspaceTurnHost({
+        read: async () => selection,
+        async catalog(context): Promise<ApprovedReadCatalog> {
+          if (mode === 'files') context.fileReaders({ ...policy, review: unexpected, confirmInventory: unexpected });
+          if (mode === 'skills') context.skillReaders(policy);
+          if (mode === 'slack') context.slackReaders(policy);
+          if (mode === 'web') context.webReaders(webPolicy(context.turnId).policy);
+          if (mode === 'failed web') {
+            assert.throws(() => context.webReaders(webPolicy('other-job').policy), /Inactive workspace/);
+          }
+          if (mode === 'managed') {
+            await context.managedReaders({ ...policy, providers: createManagedConnectionProviderRegistry([]) });
+          }
+          return { contextOnly: true, tools: [], reviewWithoutRead: text => text === 'Welcome', prepare: () => undefined };
+        },
+        async connect(_, input, _target, catalog) {
+          connections++;
+          assert.equal(catalog.contextOnly, true);
+          assert.match(input.message, /For this turn, no tools are available[.]/);
+          throw connected;
+        },
+      });
+      const workspace = await resumeWorkspaceTurn({ ...request, turn, assignment });
+      const pending = workspace.execute({
+        message: 'Say hello.', turnId: turn.eventId, execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+        ...(mode !== 'restored' && { threadFileIds: mode === 'prior file' ? ['F0ARCHIVE01'] : [] }),
+      });
+      if (mode === 'fresh') await assert.rejects(pending, error => error === connected);
+      else await assert.rejects(pending, { kind: 'refused' }, mode);
+      assert.equal(connections, mode === 'fresh' ? 1 : 0, mode);
+    }
+  }, { sharedStore: true });
+});
+
 test('ordinary selections, other providers and unconfigured hosts leave standard admission alone', async t => {
   setup(t, async () => ordinary);
   await withRunPlanLane(async lane => {

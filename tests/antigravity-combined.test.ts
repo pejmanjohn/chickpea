@@ -68,6 +68,9 @@ test('ambiguous or empty names cannot mount and child context cannot approve a r
   ]) {
     assert.throws(() => combineReads({ groups, authorized: allow, review: allow }), /unavailable/);
   }
+  assert.throws(() => combineReads({
+    groups: [], authorized: allow, review: allow, reviewWithoutRead: allow,
+  }), /unavailable/);
   const f = session(t, [a]);
   assert.equal(f.descriptor.context, false);
   await assert.rejects(f.reply(), /unavailable/);

@@ -50,6 +50,9 @@ export function checkedRead(result: ReadResult, remainingAfter: number) {
  * result screening and the decision to allow another read. */
 export interface ApprovedReadCatalog {
   tools: readonly { name: string; description: string; inputSchema: Data }[];
+  /** Opt into a fresh isolated turn with no tools and an explicit final
+   * review. Never infer this from missing readers or a failed mount. */
+  contextOnly?: true;
   /** Omit to require at least one read, even if the agent already has context. */
   reviewWithoutRead?: ReviewReply;
   /** Decline a read that would need more calls than remainingAfter allows. */

@@ -121,22 +121,29 @@ export async function resumeWorkspaceTurn(
       };
       const original = threadFileIds && Object.freeze([...threadFileIds]);
       let files: ReturnType<typeof workspaceFileReaders> | undefined;
+      let attempted = false;
       const context: Context = {
         ...request,
         fileReaders(policy) {
+          attempted = true;
           if (!original) return { tools: [], prepare: () => undefined };
           if (files) throw new WholeTurnFailure('refused');
           files = workspaceFileReaders(request, original, policy);
           return files.catalog;
         },
-        skillReaders: policy => workspaceSkillReaders(request, policy),
-        slackReaders: policy => workspaceSlackReaders(request, policy),
-        webReaders: policy => workspaceWebReaders(request, policy),
-        managedReaders: policy => workspaceManagedReaders(request, policy),
+        skillReaders(policy) { attempted = true; return workspaceSkillReaders(request, policy); },
+        slackReaders(policy) { attempted = true; return workspaceSlackReaders(request, policy); },
+        webReaders(policy) { attempted = true; return workspaceWebReaders(request, policy); },
+        managedReaders(policy) { attempted = true; return workspaceManagedReaders(request, policy); },
       };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);
+      // Only a deliberate file-free first preparation may omit every reader.
+      // Never turn a failed mount or a restored prompt into a new permission.
+      if (catalog.contextOnly !== undefined && (catalog.contextOnly !== true || catalog.tools.length ||
+          typeof catalog.reviewWithoutRead !== 'function' || attempted || original?.length !== 0 ||
+          turn.attachments?.length || turn.attachmentIntake)) throw new WholeTurnFailure('refused');
       if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
       const mounted = catalog.tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME);
       if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');

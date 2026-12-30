@@ -271,3 +271,56 @@ test('the final read cannot require another call', async t => {
   assert.equal(f.responses.length, MAX_READS - 1);
   assert.equal(f.owner.approved('next'), false);
 });
+
+test('only a deliberate empty session can review without offering any tool', async t => {
+  const reviews: string[] = [];
+  const owner = createReadSession({
+    contextOnly: true, tools: [], prepare() { assert.fail('No tool is available'); },
+    reviewWithoutRead(text) { reviews.push(text); return text === exact; },
+  }, { signal, authorize: async () => true });
+  t.after(owner.close);
+  const remote = sessionCatalog(copy(owner.descriptor), owner.exchange);
+  assert.equal(remote.contextOnly, true);
+  assert.deepEqual(remote.tools, []);
+  assert.equal(remote.prepare(tool.name, { key: 'order' }, call(1)), undefined);
+  assert.equal(owner.approved(exact), false);
+  assert.equal(await remote.reviewWithoutRead!(exact, signal), true);
+  assert.equal(await remote.reviewWithoutRead!(exact, signal), false);
+  assert.deepEqual(reviews, [exact]);
+  assert(owner.approved(exact));
+  assert.equal(owner.approved(exact + ' '), false);
+});
+
+test('an empty session refuses even a direct read before reaching the catalog', async t => {
+  const prepared = t.mock.fn(() => undefined);
+  const owner = createReadSession({
+    contextOnly: true, tools: [], prepare: prepared, reviewWithoutRead: () => true,
+  }, { signal, authorize: async () => true });
+  t.after(owner.close);
+  const address = { version: 1, id: owner.descriptor.id, sequence: 1 };
+  await assert.rejects(owner.exchange({ ...address, kind: 'read', callId: 'first', name: tool.name, args: {} }));
+  assert.equal(prepared.mock.callCount(), 0);
+  await assert.rejects(owner.exchange({ ...address, kind: 'review', text: exact }));
+  assert.equal(owner.approved(exact), false);
+});
+
+test('both ends reject empty sessions without explicit review and mixed read modes', t => {
+  const { descriptor } = fixture(t);
+  const reviewWithoutRead = () => true;
+  const invalid: ApprovedReadCatalog[] = [
+    { tools: [], prepare: () => undefined },
+    { tools: [], prepare: () => undefined, reviewWithoutRead },
+    { tools: [], prepare: () => undefined, contextOnly: true },
+    { tools: [], prepare: () => undefined, contextOnly: true, reviewWithoutRead: exact as unknown as Review },
+    { tools: [tool], prepare: () => undefined, contextOnly: true, reviewWithoutRead },
+  ];
+  for (const catalog of invalid) {
+    assert.throws(() => createReadSession(catalog, { signal, authorize: async () => true }), /unavailable/);
+  }
+  for (const shape of [
+    { tools: [] }, { tools: [], context: true }, { tools: [], contextOnly: true },
+    { tools: [], contextOnly: false, context: true }, { contextOnly: true, context: true },
+  ]) {
+    assert.throws(() => sessionCatalog({ ...descriptor, ...shape }, async () => undefined), /unavailable/);
+  }
+});
