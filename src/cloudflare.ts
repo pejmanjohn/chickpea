@@ -330,6 +330,7 @@ import type { InstallationWorkspaceObject } from './state/object-inventory.ts';
 import { ResidencyHold, storeResidencyHoldMs } from './state/residency-hold.ts';
 import { stateStoreHostFunctions, type StateStoreHostRpc } from './state/state-store-host.ts';
 import type { TestRunLifecycle } from './state/test-run-lifecycle.ts';
+import { createWorkspaceTurnRecovery } from './state/workspace-turn-recovery.ts';
 import type {
   PracticeRunListing,
   PracticeRunsQuery,
@@ -1289,8 +1290,18 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     return this.host().chickpeaHostCancelPendingWork(request);
   }
 
+  private readonly workspaceRecovery = createWorkspaceTurnRecovery(
+    () => this.stores,
+    task => (this.ctx as DurableObjectState & { waitUntil(work: Promise<unknown>): void }).waitUntil(task),
+  );
+
+  async chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }) {
+    return this.host().chickpeaHostRecoverWorkspaceTurn(request);
+  }
+
   private host(): StateStoreHostRpc {
     return stateStoreHostFunctions({
+      workspaceRecovery: this.workspaceRecovery,
       env: this.env as PlatformEnv,
       storage: this.ctx.storage,
       restoreContext: this.ctx,

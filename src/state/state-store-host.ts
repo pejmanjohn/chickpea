@@ -10,6 +10,7 @@ import {
   eraseObjectStorage,
   exportObjectPage,
   objectRestoreHostFunctions,
+  objectRestoreScheduled,
   ObjectRestoreError,
   type HostObjectStorage,
   type HostObjectRestoreContext,
@@ -29,6 +30,7 @@ import {
 } from './pending-work.ts';
 import type { TagStateStores } from './tag-state-stores.ts';
 import type { TestRunLifecycle } from './test-run-lifecycle.ts';
+import type { createWorkspaceTurnRecovery } from './workspace-turn-recovery.ts';
 
 /**
  * What one installation's state store knows of its coding workspaces: the
@@ -50,6 +52,9 @@ export interface StateSandboxCensus {
 
 /** The state store's host functions: every object's, its inventory, and its own pending work. */
 export interface StateStoreHostRpc extends Omit<InstallationObjectHostRpc, 'chickpeaHostCancelPendingWork'> {
+  /** One original run. False or a failed RPC does not rule out a visible
+   * post. Inspect durable state without repeating the request. */
+  chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }): Promise<boolean>;
   chickpeaHostInventory(
     request: ObjectHostRequest & { cursor?: string | null; limit?: number },
   ): Promise<InstallationObjectInventoryPage>;
@@ -76,6 +81,7 @@ export function stateStoreHostFunctions(store: {
   readonly restoreContext?: HostObjectRestoreContext;
   readonly stores: () => TagStateStores;
   readonly onErased: () => void;
+  readonly workspaceRecovery?: ReturnType<typeof createWorkspaceTurnRecovery>;
   readonly stopAgents?: (agents: readonly AgentStopTarget[]) => Promise<{ stopped: number; notStopped: number }>;
   /** Where a cancelled occurrence's settlement is reported (the log, by default). */
   readonly persistenceTelemetrySink?: RoutinePersistenceTelemetrySink;
@@ -105,8 +111,18 @@ export function stateStoreHostFunctions(store: {
     ...objectRestoreHostFunctions({
       ...store,
       assertOwner: ({ installationId }) => assertBinding(installationId),
-      quiesce: async () => quiesceStateStoreForRestore(store.stores()),
+      quiesce: async () => {
+        if (store.workspaceRecovery?.pending()) {
+          throw new ObjectRestoreError('restore_object_busy', 'The state store is still recovering a workspace turn.');
+        }
+        quiesceStateStoreForRestore(store.stores());
+      },
     }),
+    async chickpeaHostRecoverWorkspaceTurn(request) {
+      assertObjectHostCall(store.env, request);
+      if (store.restoreContext && objectRestoreScheduled(store.restoreContext)) return false;
+      return store.workspaceRecovery?.recover(store.env as PlatformEnv, request.runId) ?? false;
+    },
     async chickpeaHostInventory(request) {
       return stores(request).objectInventory.list(request);
     },

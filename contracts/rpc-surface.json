@@ -1313,6 +1313,20 @@
           ],
           "returns": "#InstallationObjectBackfill"
         },
+        "chickpeaHostRecoverWorkspaceTurn": {
+          "params": [
+            {
+              "name": "request",
+              "type": {
+                "object": {
+                  "installationId": "string",
+                  "runId": "string"
+                }
+              }
+            }
+          ],
+          "returns": "boolean"
+        },
         "chickpeaHostRestore": {
           "params": [
             {

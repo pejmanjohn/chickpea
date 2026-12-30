@@ -9,8 +9,10 @@ import type { Redelivery, Request, WorkspaceTurnHost } from './workspace-turn-ru
 export const workspaceTurnRecovery = 'workspace_turn_reconciliation_required';
 
 let configured: WorkspaceTurnHost | undefined;
+let registration = 0;
 export function configureWorkspaceTurnHost(host: WorkspaceTurnHost | undefined) {
   configured = host;
+  registration++;
 }
 
 export function hasWorkspaceTurnHost(model: string | undefined) {
@@ -47,6 +49,14 @@ export async function admitWorkspaceTurn(
 function binding() {
   const host = configured;
   return { host, current: () => configured === host, key: workspaceTurnKeyFor };
+}
+
+// Keep this read separate from the installation owner. Ordinary routing
+// and management reads must not load recovery or the reply runners.
+export function workspaceRecoveryHost() {
+  const host = configured;
+  const version = registration;
+  if (host?.recovery) return { host, current: () => registration === version && configured === host };
 }
 
 export async function confirmWorkspaceRedelivery(request: Redelivery) {

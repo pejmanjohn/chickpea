@@ -1297,6 +1297,7 @@ const DIGEST_CONTRACT_SOURCE: Readonly<Record<string, readonly string[]>> = {
   ],
   'src/cloudflare.ts': ['containerState'],
   'src/state/state-store-host.ts': ['quiesce', 'quiesceStateStoreForRestore'],
+  'src/state/workspace-turn-recovery.ts': ['pending'],
   'src/slack/turn-jobs.ts': ['PENDING_ROW', 'hasInterruptedAlarmDispatch', 'hasHandoffs'],
   'src/slack/gateway/inbox.ts': ['hasInFlight'],
   'src/management/test-runs.ts': ['hasUnerased'],
@@ -1338,7 +1339,7 @@ test('the digest and quiesce source matches the fingerprint recorded for the dig
   });
   assert.equal(
     createHash('sha256').update(JSON.stringify(declarations)).digest('hex'),
-    '4b5cdb8cbfa4a3ec219c270a85b5a3dab8f283d69217a08aa9254d896d4af9a8',
+    '07fbc7b3299116020f3a586dc6c3807ceb862dd76449d6226da45e97453a9307',
     'The digest or a restore quiesce path changed. If the change affects the digest\'s time or what it reads, '
       + 'bump OBJECT_DIGEST_CONTRACT; either way, record the new fingerprint here. If it now calls a declaration '
       + 'not listed in DIGEST_CONTRACT_SOURCE, list it.',
@@ -1594,6 +1595,43 @@ for (const [signal, stores] of [
     quiesceStateStoreForRestore(owing);
   });
 }
+
+test('a workspace recovery and a restore cannot overlap on one state store', async t => {
+  t.mock.method(Date, 'now', () => NOW);
+  const deployment = hostedDeployment([A]);
+  t.after(() => closeAll(deployment, [A]));
+  const { env, storage, stores } = deployment.installation(A);
+  const base = { env, storage, restoreContext: storage.restoreContext, stores: () => stores, onErased: unexpected };
+  const request = { installationId: A, runId: 'run_' + '1'.repeat(40) };
+  const noRecovery = stateStoreHostFunctions({ ...base, stores: unexpected });
+  assert.equal(await noRecovery.chickpeaHostRecoverWorkspaceTurn(request), false);
+  await assert.rejects(noRecovery.chickpeaHostRecoverWorkspaceTurn({ ...request, installationId: B }), InstallationContextError);
+  const end = Promise.withResolvers<boolean>();
+  let active = false;
+  let calls = 0;
+  const workspaceRecovery = {
+    pending: () => active,
+    async recover() {
+      calls++;
+      active = true;
+      try { return await end.promise; } finally { active = false; }
+    },
+  };
+  // Every RPC constructs fresh host functions on the same object instance.
+  const host = () => stateStoreHostFunctions({ ...base, workspaceRecovery });
+  const recovering = host().chickpeaHostRecoverWorkspaceTurn(request);
+  assert(active);
+  await assert.rejects(host().chickpeaHostRestoreBookmarks({ installationId: A, timestamp: T }), { code: 'restore_object_busy' });
+  await assert.rejects(host().chickpeaHostRestore(restoreRequest()), { code: 'restore_object_busy' });
+  assert.deepEqual(storage.bookmarkCalls, []);
+  end.resolve(false);
+  assert.equal(await recovering, false);
+  assert(!active);
+  const { contentDigest } = await host().chickpeaHostRestoreBookmarks({ installationId: A, timestamp: T });
+  await host().chickpeaHostRestore(restoreRequest(A, contentDigest));
+  assert.equal(await host().chickpeaHostRecoverWorkspaceTurn(request), false);
+  assert.equal(calls, 1);
+});
 
 /** A gateway delivery the state store admits. */
 const RESTORE_DELIVERY = {

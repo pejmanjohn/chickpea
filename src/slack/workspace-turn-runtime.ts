@@ -9,6 +9,7 @@ import {
 import { webTurnSubject, type SlackInstallationExecutionContext } from './installation-execution.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
+import type { WorkspaceRecoveryFactory } from './workspace-recovery.ts';
 import type { WorkspaceFilePolicy } from './whole-turn-files.ts';
 import { READ_SLACK_FILE_TOOL_NAME, type FileHandle } from './thread-files.ts';
 import {
@@ -76,6 +77,8 @@ function checkedCatalog(source: ApprovedReadCatalog) {
  * A lost observer alone must never cancel an execution. */
 export interface WorkspaceTurnHost {
   read: WorkspaceTurnReader;
+  /** Construct local ports only. Do not open a grant, dispatch or do I/O here. */
+  recovery?: WorkspaceRecoveryFactory;
   catalog(context: Context): Promise<ApprovedReadCatalog>;
   connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog, launch: WorkspaceTurnLaunch):
     Promise<{ host: WholeTurnHost; runner: WholeTurnRunner }>;

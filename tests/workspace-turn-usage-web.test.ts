@@ -19,11 +19,14 @@ import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
-import { workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
+import {
+  configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery,
+} from '../src/slack/workspace-turn-host.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
 import { publishHeldWorkspaceWebReply as publish } from '../src/slack/workspace-web-reply.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
@@ -37,7 +40,7 @@ async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platform
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
-    CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1', SLACK_TAG_PUBLIC_URL: platformUrl,
+    CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1', SLACK_TAG_PUBLIC_URL: platformUrl, DO_NOT_TRACK: '1',
   }, tenancy);
   const forbidden = t.mock.fn(async () => assert.fail('Unexpected model or billing call'));
   configureInstallationAdmission(async () => 'admitted');
@@ -516,6 +519,87 @@ const agentOrigin = 'https://chat.example.invalid';
 const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
+
+for (const scenario of ['delivered', 'host reinstalled during grant', 'store replaced before consumption']) {
+  test('the installation owner recovers a Web Chat reply after reopening the store / ' + scenario, async t => {
+    const w = await visibleChat(t, agentOrigin, agentOrigin, { kind: 'selected_agent', persona: reader });
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    const { env, runId, read, binding, host, currentInTransaction, slack } = w.request;
+    const stores = buildTagStateStores(attachStateDb(w.db), env, { gatewayLeaseOwner: 'restored' });
+    assert.deepEqual(stores.installationBinding.get(), { installationId: 'installation_1', organizationId: 'org_1' });
+    let live = stores;
+    const pending: Promise<unknown>[] = [];
+    const { recover: recoverOriginal } = createWorkspaceTurnRecovery(() => live, task => pending.push(task));
+    const unexpected = t.mock.fn(async () => assert.fail('Recovery must not start an execution'));
+    const member = t.mock.method(slack!, 'lookupMember');
+    const { publicationHost, consumeInTransaction, completedAt } = w.permission();
+    const settlement = t.mock.method(publicationHost, 'readSettlement');
+    if (scenario === 'store replaced before consumption') {
+      // Change the owner at the last grant check inside the reply transaction.
+      // Both store instances see the same installation, usage and messages.
+      const generation = t.mock.method(stores.presentations, 'getLatestThreadSessionGeneration');
+      const current = publicationHost.currentInTransaction;
+      publicationHost.currentInTransaction = (...args) => {
+        const valid = current(...args);
+        if (generation.mock.callCount()) live = w.request.stores;
+        return valid;
+      };
+    }
+    const events: string[] = [];
+    const registration: NonNullable<Parameters<typeof configureWorkspaceTurnHost>[0]> = {
+      read, catalog: unexpected, connect: unexpected,
+      recovery(request) {
+        assert.equal(request.env, env);
+        assert.equal(request.stores, stores);
+        assert.equal(request.installationId, 'installation_1');
+        assert.equal(request.runId, runId);
+        return {
+          slack: slack!,
+          async openUsage(subject) {
+            events.push('observe ' + subject.surface);
+            return { binding, host, currentInTransaction, close() { events.push('observed'); } };
+          },
+          async openPublication(subject) {
+            events.push('publish ' + subject.surface);
+            if (scenario === 'host reinstalled during grant') configureWorkspaceTurnHost(registration);
+            return {
+              surface: 'web' as const, binding, publicationHost, consumeInTransaction, completedAt,
+              close() { events.push('closed'); },
+            };
+          },
+        };
+      },
+    };
+    configureWorkspaceTurnHost(registration);
+    t.after(() => configureWorkspaceTurnHost(undefined));
+    const delivered = scenario === 'delivered';
+    assert.equal(await recoverOriginal(env, runId), delivered);
+    assert(member.mock.callCount() > 0 && member.mock.calls.every(call => call.arguments[0] === w.turn.userId));
+    assert.equal(settlement.mock.callCount(), Number(scenario !== 'host reinstalled during grant'));
+    assert.equal(live !== stores, scenario === 'store replaced before consumption');
+    const after = w.snapshot();
+    if (delivered) {
+      assert(after.messages.ok && after.messages.messages?.length === 2);
+      const reply = after.messages.messages[1]!;
+      assert.equal(reply.senderName, reader.name);
+      assert.equal(reply.senderAvatar, reader.avatarUrl);
+      assert.deepEqual(reply.blocks, w.blocks);
+      assert.equal(reply.text, w.answer.text);
+      assert.equal(after.publication, sha256HexNode(w.rendered));
+      assert.deepEqual(after.usage, before.usage);
+      // A stale reference to a confirmed delivery cannot open either grant again.
+      assert.equal(await recoverOriginal(env, runId), false);
+      assert.deepEqual(w.snapshot(), after);
+    } else {
+      assert.deepEqual(after, before);
+    }
+    assert.deepEqual(await Promise.all(pending), delivered ? [true, false] : [false]);
+    assert.deepEqual(events, ['observe web', 'observed', 'publish web', 'closed']);
+    assert.equal(w.claims(), Number(delivered));
+    assert.equal(unexpected.mock.callCount(), 0);
+  });
+}
 
 for (const scenario of ['new measurement', 'publication close error', 'observation close error', 'already settled', 'other receipt', 'Slack grant']) {
   test('recover one held Web Chat turn with the original selected Agent / ' + scenario, async t => {
