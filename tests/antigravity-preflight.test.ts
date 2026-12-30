@@ -121,7 +121,7 @@ test('a prepared session opens once and original callbacks still consult live st
 test('the owner can bind exactly the session the guest will see before the first launch', async () => {
   for (const allowed of [true, false]) {
     const events: string[] = [];
-    const prepare = () => prepareIsolatedAntigravityRunner({
+    const prepare = (): ReturnType<typeof prepareIsolatedAntigravityRunner> => prepareIsolatedAntigravityRunner({
       target, signal: AbortSignal.timeout(10_000),
       current: async () => true,
       async authorized() { events.push('check'); return true; },
