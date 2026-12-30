@@ -1,11 +1,13 @@
 import { isDeepStrictEqual as same } from 'node:util';
+import { requireInstallationScope } from '../config/installation-scope.ts';
 import { outsideTurnReads } from '../config/turn-reads.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
 import { WebChatStoreLogic } from '../web-chat/store.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { WorkStoreLogic } from '../work/store.ts';
-import { SlackStateLogic } from './claim-store.ts';
+import { agentAvatarUrlForPresentation } from './agent-presence/avatar-assets.ts';
+import { selectSlackPresentationOwner, SlackStateLogic } from './claim-store.ts';
 import { localSlackPublicUrl } from './credentials.ts';
 import { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
@@ -60,6 +62,24 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       if (attempt.modelInvocationStatus !== 'invoked' || completedAt < attempt.startedAt || job.turn.interactionIntent ||
           job.id !== measured.operation.operationId || presentation.bindingId !== run.bindingId ||
           presentation.workBindingGeneration !== workBinding.generation) return;
+      // Match a frozen Agent to the identity available at admission. The
+      // original Chickpea fallback must never acquire a new persona.
+      const senderCurrent = () => {
+        if (presentation.owner.kind === 'chickpea') return true;
+        const scope = requireInstallationScope(env);
+        const { agent } = job.assignment;
+        const { speaker } = job.turn;
+        if (!scope || speaker?.kind !== 'chickpea_as_agent' || presentation.owner.kind !== 'selected_agent') return false;
+        const current = config.getAgent(agent.id);
+        const avatarUrl = agentAvatarUrlForPresentation(agent, publicUrl, scope.installationId);
+        if (!avatarUrl || !agent.slackPresence || current.name !== agent.name ||
+            !same(current.slackPresence?.avatar, agent.slackPresence.avatar)) return false;
+        return same(presentation.owner, selectSlackPresentationOwner({
+          installationHealth: installation.health, agentId: agent.id, agentName: agent.name,
+          speaker, conversationKind: 'im', slackPresence: agent.slackPresence, avatarUrl,
+        }));
+      };
+      if (!senderCurrent()) return;
       const render = renderAnswer(job, presentation, text, publicUrl);
       const { method, approvedOutput, renderedPayload } = render;
       const digest = sha256HexNode(renderedPayload);
@@ -73,6 +93,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
           request.consumeInTransaction === consumeInTransaction && request.completedAt === completedAt &&
           same(request.binding, binding) && same(config.getWorkspaceInstallation(workspaceId), installation) &&
           same(chat.live(workspaceId, channelId), conversation) && same(presentations.get(runId), presentation) &&
+          senderCurrent() &&
           presentations.getLatestThreadSessionGeneration(presentation.root) === presentation.sessionGeneration &&
           same(usage.getOperationByRunId(runId), measured) && !usage.getRunSteps(job.id) &&
           same(work.listAuditEvents(runId).map(event => event.eventType).sort(), firstExecution));

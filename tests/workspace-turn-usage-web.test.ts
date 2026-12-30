@@ -8,8 +8,9 @@ import type { ResolvedAssignment } from '../src/config/types.ts';
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
+import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
-import type { SlackPresentationMutation } from '../src/slack/run-presentations.ts';
+import type { SlackPresentationMutation, SlackPresentationOwner } from '../src/slack/run-presentations.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
@@ -28,7 +29,7 @@ import { dmTurn } from './helpers/admission-fixture.ts';
 import { EVERY_PROVIDER_FUNDED } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function heldChat(t: TestContext, withPresentation = false, platformUrl = '') {
+async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platformUrl = '') {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
@@ -73,10 +74,13 @@ async function heldChat(t: TestContext, withPresentation = false, platformUrl = 
   const person = { workspaceId, agentId: agent.id, membershipId: membership.id, slackUserId };
   const { channelId } = chat.open(person);
   const send = { clientMessageId: 'question', text: 'What day follows Monday?' };
-  if (withPresentation) {
-    stores.config.ensureWorkspaceInstallation({
+  if (owner) {
+    const installation = stores.config.ensureWorkspaceInstallation({
       workspaceId, transportMode: 'gateway', appId: 'A1', botUserId: 'UBOT', gatewayBindingId: 'binding',
     });
+    if (owner.kind !== 'chickpea') {
+      stores.config.updateWorkspaceInstallation(workspaceId, { health: 'healthy' }, installation.revision);
+    }
   }
   const authority = chat.authority(person);
   const prepared = await ports.slackState.admitWebTurn!({ kind: 'prepare', workspaceId, channelId, person, authority, ...send });
@@ -101,11 +105,11 @@ async function heldChat(t: TestContext, withPresentation = false, platformUrl = 
     kind: 'admit', authority, send, admission: {
       evtKey, msgKey: turnId, admission, threadKey: slackAgentThreadKey(turn, assignment),
       turnJob: { id: turnId, msgKey: turnId, evtKey, turn, assignment, runId, executionAuthority: 'legacy' },
-      ...(withPresentation && {
+      ...(owner && {
         presentation: {
           schemaVersion: 3, sessionGeneration,
           root: { workspaceId, channelId, threadTs: turn.threadTs, requesterUserId: slackUserId },
-          owner: { kind: 'chickpea' },
+          owner,
           currentActivity: {
             kind: 'preparing', action: 'Thinking', object: 'the request', family: 'unknown', phase: 'thinking',
             generation: sessionGeneration, sequence: 1, operation: { operationId: activity, certainty: 'pending' },
@@ -124,7 +128,7 @@ async function heldChat(t: TestContext, withPresentation = false, platformUrl = 
     });
     assert.equal(result.outcome, 'applied');
   }
-  if (withPresentation) {
+  if (owner) {
     const operationId = 'session_' + sha256HexNode(runId + ':processing:1').slice(0, 24);
     transition({ kind: 'set_agent_session_desired', desired: 'processing', operationId });
     assert(chat.execute({
@@ -244,21 +248,25 @@ test('starting a new chat during observation withholds usage for the previous ge
 
 type Publication = Parameters<typeof publish>[0];
 
-async function visibleChat(t: TestContext, expectedUrl?: string, platformUrl?: string) {
-  const held = await heldChat(t, true, platformUrl);
+async function visibleChat(
+  t: TestContext, expectedUrl?: string, platformUrl?: string, owner: SlackPresentationOwner = { kind: 'chickpea' },
+) {
+  const held = await heldChat(t, owner, platformUrl);
+  const persona = owner.kind === 'selected_agent' ? owner.persona : undefined;
   const completedAt = Date.now();
   const { request, db, turn, turnId, answer, original } = held;
   const { binding: { target, receipt }, stores, runId } = request;
   const chunks = [{ type: 'markdown_text', text: answer.text }];
   const configure = expectedUrl ? '<' + expectedUrl + '/admin/agents/agent_reader|Configure>' : 'Configure';
   const blocks = [{ type: 'context', elements: [
-    { type: 'mrkdwn', text: 'Chickpea | ' + antigravityModel + ' | ' + configure },
+    { type: 'mrkdwn', text: (persona?.name ?? 'Chickpea') + ' | ' + antigravityModel + ' | ' + configure },
   ] }];
   const rendered = JSON.stringify({
     method: 'slack_chat_stream',
     start: {
       channel: turn.channelId, thread_ts: turn.threadTs, recipient_user_id: turn.userId,
       recipient_team_id: turn.workspaceId, chunks,
+      ...(persona && { username: persona.name, icon_url: persona.avatarUrl }),
     },
     stop: { blocks }, terminalTaskStatus: 'complete',
   });
@@ -347,6 +355,105 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   assert.deepEqual(w.snapshot(), done);
   assert.equal(w.claims(), 1);
 });
+
+const agentOrigin = 'https://chat.example.invalid';
+const reader = {
+  name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
+};
+
+test('a recovered Web Chat reply commits the selected Agent, Work payload and receipt together', async t => {
+  const owner = { kind: 'selected_agent', persona: reader } as const;
+  const w = await visibleChat(t, agentOrigin, agentOrigin, owner);
+  const { stores, runId } = w.request;
+  stores.turnJobs.recordInteractionIntent(w.turnId, { disposition: 'reply', reason: 'classifier_fallback' });
+  assert.equal(await reconcile(w.request), 'recorded');
+  const before = w.snapshot();
+  assert(before.presentation?.schemaVersion === 3);
+  assert.deepEqual(before.presentation.owner, owner);
+
+  // Observation can open read transactions. Every write, including the
+  // permission and the visible message, must belong to one commit.
+  const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
+  const changes = w.changes();
+  const writes: number[] = [];
+  w.db.transaction = <T>(fn: () => T): T => {
+    const initial = w.changes();
+    const result = transaction(fn);
+    const delta = w.changes() - initial;
+    if (delta) writes.push(delta);
+    return result;
+  };
+  try {
+    assert.equal(await publish(w.permission()), 'delivered');
+  } finally {
+    w.db.transaction = transaction;
+  }
+  assert.deepEqual(writes, [w.changes() - changes]);
+  const done = w.snapshot();
+  assert.equal(w.claims(), 1);
+  assert.equal(done.publication, sha256HexNode(w.rendered));
+  assert.deepEqual(done.usage, before.usage);
+  assert.equal(done.job.status, 'done');
+  assert.equal(done.queue?.attempts, 1);
+  assert.equal(done.queue?.delivered, 1);
+  assert(done.messages.ok && done.messages.messages?.length === 2);
+  const reply = done.messages.messages[1]!;
+  assert.equal(reply.author, 'UBOT');
+  assert.equal(reply.senderName, reader.name);
+  assert.equal(reply.senderAvatar, reader.avatarUrl);
+  assert.equal(reply.threadTs, w.turn.threadTs);
+  assert.equal(reply.text, w.answer.text);
+  assert.deepEqual(reply.stream, { state: 'stopped', chunks: w.chunks });
+  assert.deepEqual(reply.blocks, w.blocks);
+  assert.equal(done.messages.conversation.statusLine, undefined);
+  assert(done.presentation?.schemaVersion === 3 && done.presentation.terminalDelivery.state === 'intended');
+  assert.deepEqual(done.presentation.owner, owner);
+  assert.equal(done.presentation.stream.messageTs, reply.ts);
+  assert.equal(done.presentation.terminalDelivery.operation.certainty, 'acknowledged');
+  assert(done.run?.policyApprovedOutputRef && done.run.renderedPayloadRef);
+  assert.equal(done.run.deliveryStatus, 'delivered');
+  assert.equal(done.run.deliveryRef, 'slack:' + w.turn.channelId + ':' + reply.ts);
+  const output = stores.work.getContent(done.run.policyApprovedOutputRef);
+  const envelope = stores.work.getContent(done.run.renderedPayloadRef);
+  assert.equal(output?.body, reply.text);
+  assert.equal(envelope?.body, w.rendered);
+  assert.deepEqual([output?.sensitivity, envelope?.sensitivity], ['private', 'private']);
+  assert.equal(stores.work.listRunExecutions(runId).length, 1);
+});
+
+const otherRevision = agentAvatarUrl(agentOrigin, 'agent_reader', 2, 'installation_1');
+const mismatches: Record<string, SlackPresentationOwner> = {
+  'Agent app': { kind: 'agent_app', agentName: reader.name },
+  'Agent name': { kind: 'selected_agent', persona: { ...reader, name: 'Writer' } },
+  'avatar revision': { kind: 'selected_agent', persona: { ...reader, avatarRevision: 2 } },
+  'avatar path': { kind: 'selected_agent', persona: { ...reader, avatarUrl: otherRevision } },
+  'stale avatar': { kind: 'selected_agent', persona: { ...reader, avatarRevision: 2, avatarUrl: otherRevision } },
+  'other Agent': { kind: 'selected_agent', persona: {
+    ...reader, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_writer', 1, 'installation_1'),
+  } },
+  'other installation': { kind: 'selected_agent', persona: {
+    ...reader, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_2'),
+  } },
+  'other origin': { kind: 'selected_agent', persona: {
+    ...reader, avatarUrl: agentAvatarUrl('https://other.example.invalid', 'agent_reader', 1, 'installation_1'),
+  } },
+};
+for (const [field, owner] of Object.entries(mismatches)) {
+  test('Web Chat withholds a mismatched frozen sender before consuming permission / ' + field, async t => {
+    // The fixture permits the bytes for this owner. Core must reject the
+    // mismatch against the admitted Agent before asking for that permission.
+    const w = await visibleChat(t, agentOrigin, agentOrigin, owner);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    assert(before.presentation?.schemaVersion === 3);
+    assert.deepEqual(before.presentation.owner, owner);
+    const changes = w.changes();
+    assert.equal(await publish(w.permission()), undefined);
+    assert.equal(w.claims(), 0);
+    assert.equal(w.changes(), changes);
+    assert.deepEqual(w.snapshot(), before);
+  });
+}
 
 for (const source of ['stored', 'platform', 'explicit', 'omitted']) {
   test('a recovered Web Chat footer uses the ordinary ' + source + ' origin', async t => {
