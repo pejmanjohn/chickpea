@@ -1,5 +1,6 @@
 import { answerBrowserActionInTransaction } from '../browser/actions.ts';
 import { readHeldWorkspaceJob } from '../slack/held-workspace-turn.ts';
+import { preserveSlackRichTextLinks } from '../slack/rich-text-links.ts';
 import { webTurnSubject } from '../slack/web-conversation-binding.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
@@ -345,7 +346,8 @@ export class WebChatStoreLogic {
    * State owner only, after authorizeWebTurn passed for this subject. Read
    * the hold again with its original send and the still-live generation in
    * one snapshot. The caller still has to match Work, the selected profile
-   * and the original execution before observing a result.
+   * and the original execution before observing a result. A failed store
+   * read can throw. The caller must leave the hold in place on failure.
    */
   heldWorkspaceTurn(runId: string, expected: WebSubject, passed: WebChatAuthority) {
     if (!this.supported || !expected || !passed) return;
@@ -364,7 +366,9 @@ export class WebChatStoreLogic {
           !sameAuthority(passed, webChatAuthority(facts))) return;
       try {
         const message = this.shown(conversation, turn.messageTs);
-        if (message?.author !== userId || message.text !== turn.text || message.files?.length ||
+        // Web sends keep the original text. The queued DM was normalized without Slack blocks.
+        if (message?.author !== userId || preserveSlackRichTextLinks(message.text, undefined) !== turn.text ||
+            message.files?.length ||
             (message.threadTs ?? message.ts) !== turn.threadTs || !message.clientMessageId ||
             !CLIENT_MESSAGE_ID.test(message.clientMessageId) ||
             turn.eventId !== `web:${channelId}:${message.clientMessageId}`) return;

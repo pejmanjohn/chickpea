@@ -5,6 +5,13 @@ import { validSlackTs, type NormalizedSlackTurn } from './types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { workspaceTurnRecovery } from './workspace-turn-host.ts';
 
+// Only a person's ordinary typed send. New event shapes require a decision here.
+const webSendFields = new Set([
+  'workspaceId', 'channelId', 'channelType', 'eventId', 'messageTs', 'threadTs', 'sessionThreadTs', 'source',
+  'contextMode', 'userId', 'actorMembershipId', 'speaker', 'text', 'requesterTimezone', 'activeWorkAtAdmission',
+  'interactionIntent',
+]);
+
 /**
  * Shared queue read for the installation's two stores. Slack uses ledger
  * authority. Only Web Chat's own store can match a legacy job to the live
@@ -37,9 +44,7 @@ export function readHeldWorkspaceJob(db: Pick<StateDb, 'get'>, runId: string, au
       turn.source !== 'dm_message' || turn.channelType !== 'im' || turn.speaker?.kind !== 'chickpea_as_agent' ||
       typeof turn.actorMembershipId !== 'string' || !turn.actorMembershipId || typeof turn.userId !== 'string' || !turn.userId ||
       typeof turn.text !== 'string' || !turn.text.trim() || typeof turn.eventId !== 'string' ||
-      turn.dmBotUserId || turn.agentAsk || turn.coAddressed || turn.frontDesk || turn.setupWake ||
-      turn.uiResponse || turn.edit || turn.reactionTargetTs || turn.managementApprovalProposalId || turn.approvedBrowserActionId ||
-      turn.attachments?.length || turn.attachmentIntake || assignment.runtimeContract !== 'chickpea-v1' ||
+      Object.keys(turn).some(key => !webSendFields.has(key)) || assignment.runtimeContract !== 'chickpea-v1' ||
       typeof assignment.agentId !== 'string' || !Number.isSafeInteger(assignment.agent.revision) ||
       assignment.interactionMode || assignment.threadGuest || assignment.inAgentAppDm ||
       !validSlackTs(turn.messageTs) || !validSlackTs(turn.threadTs) || row.message_ts !== turn.messageTs ||

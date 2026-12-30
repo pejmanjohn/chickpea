@@ -45,9 +45,12 @@ async function hold(t: TestContext, world: World, followUp = false) {
       workspaceId: 'T1', channelId: world.channelId, clientMessageId: 'first', text: 'Pickup is at nine.',
     }).ok);
   }
-  assert.equal((await world.send('question', 'When is pickup?', { platformEnv })).outcome, 'accepted');
+  const text = followUp ? '  When is pickup?\n' : 'When is pickup?';
+  assert.equal((await world.send('question', text, { platformEnv })).outcome, 'accepted');
+  assert.equal(world.messages().at(-1)?.text, text);
   const [job] = world.enqueued;
   assert(job?.runId && job.assignment.workspaceTurnKey);
+  assert.equal(job.turn.text, text.trim());
   const { runId } = job;
   const rows = new TurnJobStoreLogic(attachStateDb(db));
   rows.recordAttempt(job.id, 1);
@@ -146,6 +149,8 @@ test('unmatched Web Chat admissions and uncertain attempts remain held without r
         "turn_json = json_set(turn_json, '$.speaker.kind', 'own_bot')",
         "turn_json = json_set(turn_json, '$.source', 'app_mention')",
         "turn_json = json_set(turn_json, '$.setupWake', json('{}'))",
+        "turn_json = json_set(turn_json, '$.managementProposalPending', json('true'))",
+        "turn_json = json_set(turn_json, '$.laterEvent', json('{}'))",
         "assignment_json = json_set(assignment_json, '$.modelRoute', json('{}'))",
       ].map(change => 'UPDATE turn_jobs SET ' + change),
       ...["author = 'other'", "client_message_id = 'different'", "text = 'updated'", 'deleted_at = 1',
