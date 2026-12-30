@@ -202,8 +202,14 @@ export function workspaceJobFacts(
   let channel;
   const kind = slackConversationKind(turn);
   if (purpose !== 'usage' && (purpose === 'invoke' || kind !== 'im' || memoryEpoch > 1)) {
-    if (kind === 'mpim' || (kind === 'im' && binding.sourceVisibility !== 'private') ||
-        (purpose !== 'invoke' && memoryEpoch > 1 && !preparedWithMemory(prepared.body, turn, memory.body))) return;
+    if (kind === 'mpim' || (kind === 'im' && binding.sourceVisibility !== 'private')) return;
+    if (memoryEpoch > 1) {
+      // A fresh workspace session has no earlier transcript to carry a
+      // selection. A cleared memory has a revision but no frame to inject.
+      if (purpose === 'invoke' && !memory.body.trim()) {
+        if (prepared.body.includes('<agent_memory>') || parseCurrentRequestEnvelope(prepared.body)?.memoryInfluenced) return;
+      } else if (!preparedWithMemory(prepared.body, turn, memory.body)) return;
+    }
     const app = config.getWorkspaceInstallation(workspaceId);
     if (!app?.botUserId || app.health === 'revoked' || (purpose === 'invoke' && app.health !== 'healthy')) return;
     const { speaker } = turn;

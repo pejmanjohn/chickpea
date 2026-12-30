@@ -627,8 +627,9 @@ const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
 
-for (const suspended of [false, true]) {
-  const name = suspended ? 'a membership suspension while opening a Web Chat invocation prevents its claim'
+for (const change of ['none', 'membership suspension', 'Slack deactivation'] as const) {
+  const suspended = change !== 'none';
+  const name = suspended ? change + ' while opening a Web Chat invocation prevents its claim'
     : 'a claimed Web Chat invocation reconciles its held answer only with the committed receipt';
   test(name, async t => {
     const w = await chatFixture(t, 'runner', { kind: 'selected_agent', persona: reader }, agentOrigin, undefined, threadLaunch);
@@ -649,7 +650,11 @@ for (const suspended of [false, true]) {
       env, stores, read, slack: slack!, ownerCurrent: () => true,
       async open(subject) {
         opened.push(subject);
-        if (suspended) {
+        if (change === 'Slack deactivation') {
+          const member = await slack!.lookupMember(w.turn.userId);
+          t.mock.method(slack!, 'lookupMember', async () => ({ ...member, deleted: true }));
+        }
+        if (change === 'membership suspension') {
           const { membershipId } = w.person;
           const member = stores.identity.getMembership(membershipId)!;
           stores.identity.setMembershipAccessOverlay({ membershipId, organizationId: member.organizationId, accessStatus: 'suspended' });

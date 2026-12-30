@@ -44,7 +44,7 @@ type Observation = Parameters<typeof reconcile>[0];
 
 const origin = 'https://chickpea.example.invalid';
 const savedNote = 'Write weekday names in full.';
-type MemoryPrompt = 'current' | 'stale' | 'missing' | 'quoted' | 'duplicate' | 'other actor' | 'other message' | 'cleared';
+type MemoryPrompt = 'current' | 'stale' | 'since cleared' | 'missing' | 'quoted' | 'duplicate' | 'other actor' | 'other message' | 'cleared';
 
 async function fixture(
   t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
@@ -139,7 +139,7 @@ async function fixture(
   }
   if (invocation === 'ready' && direct === true) turn.threadTs = turn.messageTs;
   if (prompt) {
-    stores.memory.putAgentMemory({ agentId: agent.id, body: prompt === 'cleared' ? '' : savedNote, expectedRevision: 0 });
+    stores.memory.putAgentMemory({ agentId: agent.id, body: prompt === 'cleared' || prompt === 'since cleared' ? '' : savedNote, expectedRevision: 0 });
     if (prompt === 'quoted' || prompt === 'duplicate') turn.text += '\n' + promptMemoryText(agentMemoryPromptBlock(savedNote)!);
   }
   const memory = stores.memory.getAgentMemory(agent.id);
@@ -171,7 +171,7 @@ async function fixture(
   turnJobs.recordAttempt(job.id, 1);
   // Freeze this exact input in Work and in the original launch target, even
   // when simulating an older prompt restored beside a newer memory epoch.
-  const memoryBlock = agentMemoryPromptBlock(prompt === 'stale' ? 'Use short weekday names.' : memory.body);
+  const memoryBlock = agentMemoryPromptBlock(prompt === 'stale' || prompt === 'since cleared' ? 'Use short weekday names.' : memory.body);
   const message = prompt ? assembleSlackPrompt({
     ...turn, ...(prompt === 'other actor' && { userId: 'U3' }), ...(prompt === 'other message' && { messageTs: turn.threadTs }),
   }, { mode: turn.contextMode, messages: [], truncated: false, degradations: [] }, {
@@ -220,8 +220,8 @@ async function fixture(
 
 type InvocationOwner = Parameters<typeof claimWorkspaceInvocation>[0];
 
-async function readySlack(t: TestContext, direct = false, ownBot = false, commit = () => true) {
-  const w = await fixture(t, direct, ownBot, true, undefined, undefined, 'legacy', 'ready');
+async function readySlack(t: TestContext, direct = false, ownBot = false, commit = () => true, prompt?: MemoryPrompt) {
+  const w = await fixture(t, direct, ownBot, true, prompt, undefined, 'legacy', 'ready');
   const { db, executionId, job, request: { env, stores, read, runId, binding } } = w;
   const { work, turnJobs } = stores;
   await recordAcceptedSlackHumanMessage(stores.config, job.turn, job.assignment);
@@ -261,6 +261,17 @@ async function readySlack(t: TestContext, direct = false, ownBot = false, commit
     },
   };
   return { ...w, owner, command, opened, commits, receipts, invocations };
+}
+
+for (const prompt of ['current', 'cleared', 'stale', 'since cleared', 'missing', 'quoted', 'duplicate', 'other actor', 'other message'] as const) {
+  test('an original workspace invocation checks the prepared memory selection / ' + prompt, async t => {
+    const w = await readySlack(t, false, true, undefined, prompt);
+    const allowed = prompt === 'current' || prompt === 'cleared';
+    assert.equal(await claimWorkspaceInvocation(w.owner, w.command), allowed);
+    assert.deepEqual(w.receipts(), allowed ? [w.command.receiptId] : []);
+    assert.equal(w.invocations().length, Number(allowed));
+    assert.equal(w.snapshot().executions[0]?.modelInvocationStatus, allowed ? 'invoked' : 'ready');
+  });
 }
 
 for (const own of [false, true]) for (const direct of [false, true]) {

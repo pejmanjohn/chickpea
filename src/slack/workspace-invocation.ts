@@ -120,6 +120,12 @@ async function claim(request: Request, command: Command) {
       grant.deadline === deadline && grant.memoryEpoch === memoryEpoch &&
       same(grant.target, target) && same(grant.tools, tools) && same(grant.uploads, uploads);
   };
+  if (web) {
+    if (!current()) return false;
+    // The member's Slack access can change while opening the reservation.
+    const latest = await workspaceWebAccess(stores, web.chat, web.chat.runnerWorkspaceSubject(runId), slack);
+    if (!latest || !same(latest.subject, web.subject) || !same(latest.authority, web.authority)) return false;
+  }
   return current() && stores.work.claimRunExecutionInvocation(
     { executionId, fencingToken: fence, invokedAt: Date.now() },
     () => current() && currentInTransaction.call(grant) === true &&
