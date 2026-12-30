@@ -20,12 +20,13 @@ import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
 import {
-  configureWorkspaceTurnHost, createWorkspaceTurnRecovery, workspaceTurnKeyFor, workspaceTurnRecovery,
+  configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery,
 } from '../src/slack/workspace-turn-host.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
 import { publishHeldWorkspaceWebReply as publish } from '../src/slack/workspace-web-reply.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
@@ -529,7 +530,7 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
     assert.deepEqual(stores.installationBinding.get(), { installationId: 'installation_1', organizationId: 'org_1' });
     let live = stores;
     const pending: Promise<unknown>[] = [];
-    const recoverOriginal = createWorkspaceTurnRecovery(owner => owner === live, task => pending.push(task));
+    const { recover: recoverOriginal } = createWorkspaceTurnRecovery(() => live, task => pending.push(task));
     const unexpected = t.mock.fn(async () => assert.fail('Recovery must not start an execution'));
     const member = t.mock.method(slack!, 'lookupMember');
     const { publicationHost, consumeInTransaction, completedAt } = w.permission();
@@ -573,7 +574,7 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
     configureWorkspaceTurnHost(registration);
     t.after(() => configureWorkspaceTurnHost(undefined));
     const delivered = scenario === 'delivered';
-    assert.equal(await recoverOriginal(env, stores, runId), delivered);
+    assert.equal(await recoverOriginal(env, runId), delivered);
     assert(member.mock.callCount() > 0 && member.mock.calls.every(call => call.arguments[0] === w.turn.userId));
     assert.equal(settlement.mock.callCount(), Number(scenario !== 'host reinstalled during grant'));
     assert.equal(live !== stores, scenario === 'store replaced before consumption');
@@ -588,7 +589,7 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
       assert.equal(after.publication, sha256HexNode(w.rendered));
       assert.deepEqual(after.usage, before.usage);
       // A stale reference to a confirmed delivery cannot open either grant again.
-      assert.equal(await recoverOriginal(env, stores, runId), false);
+      assert.equal(await recoverOriginal(env, runId), false);
       assert.deepEqual(w.snapshot(), after);
     } else {
       assert.deepEqual(after, before);

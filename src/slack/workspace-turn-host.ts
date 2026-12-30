@@ -1,8 +1,6 @@
 import type { PlatformEnv } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
 import type { SelectedWorkspaceTurn } from '../config/whole-turn-selection.ts';
-import type { TagStateStores } from '../state/tag-state-stores.ts';
-import type { RunId } from '../work/types.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import type { Redelivery, Request, WorkspaceTurnHost } from './workspace-turn-runtime.ts';
 
@@ -53,33 +51,12 @@ function binding() {
   return { host, current: () => configured === host, key: workspaceTurnKeyFor };
 }
 
-/** One instance per installation state owner. A dropped RPC must not
- * abandon an in-flight receipt. A second caller never joins its outcome. */
-export function createWorkspaceTurnRecovery(
-  current: (stores: TagStateStores) => boolean, waitUntil: (task: Promise<unknown>) => void,
-) {
-  const pending = new Set<string>();
-  return async (env: PlatformEnv, stores: TagStateStores, runId: string): Promise<boolean> => {
-    const installed = binding();
-    const host = installed.host;
-    const version = registration;
-    if (!host?.recovery || typeof runId !== 'string' || !/^run_[0-9a-f]{40}$/.test(runId) || pending.has(runId)) return false;
-    const ownerCurrent = () => version === registration && installed.current() && current(stores);
-    pending.add(runId);
-    let retained = false;
-    const task = import('./workspace-recovery.ts')
-      .then(runtime => retained && runtime.recoverRegisteredTurn({ env, stores, runId: runId as RunId, ownerCurrent }, host))
-      .catch(() => false)
-      .finally(() => pending.delete(runId));
-    try {
-      waitUntil(task);
-      retained = true;
-    } catch {
-      // Without a lifetime for the receipt, never start the operation.
-      return false;
-    }
-    return task;
-  };
+// Keep this read separate from the installation owner. Ordinary routing
+// and management reads must not load recovery or the reply runners.
+export function workspaceRecoveryHost() {
+  const host = configured;
+  const version = registration;
+  if (host?.recovery) return { host, current: () => registration === version && configured === host };
 }
 
 export async function confirmWorkspaceRedelivery(request: Redelivery) {

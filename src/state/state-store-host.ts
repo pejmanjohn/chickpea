@@ -10,6 +10,7 @@ import {
   eraseObjectStorage,
   exportObjectPage,
   objectRestoreHostFunctions,
+  objectRestoreScheduled,
   ObjectRestoreError,
   type HostObjectStorage,
   type HostObjectRestoreContext,
@@ -29,6 +30,7 @@ import {
 } from './pending-work.ts';
 import type { TagStateStores } from './tag-state-stores.ts';
 import type { TestRunLifecycle } from './test-run-lifecycle.ts';
+import type { createWorkspaceTurnRecovery } from './workspace-turn-recovery.ts';
 
 /**
  * What one installation's state store knows of its coding workspaces: the
@@ -79,7 +81,7 @@ export function stateStoreHostFunctions(store: {
   readonly restoreContext?: HostObjectRestoreContext;
   readonly stores: () => TagStateStores;
   readonly onErased: () => void;
-  readonly recoverWorkspaceTurn?: (env: PlatformEnv, stores: TagStateStores, runId: string) => Promise<boolean>;
+  readonly workspaceRecovery?: ReturnType<typeof createWorkspaceTurnRecovery>;
   readonly stopAgents?: (agents: readonly AgentStopTarget[]) => Promise<{ stopped: number; notStopped: number }>;
   /** Where a cancelled occurrence's settlement is reported (the log, by default). */
   readonly persistenceTelemetrySink?: RoutinePersistenceTelemetrySink;
@@ -109,11 +111,17 @@ export function stateStoreHostFunctions(store: {
     ...objectRestoreHostFunctions({
       ...store,
       assertOwner: ({ installationId }) => assertBinding(installationId),
-      quiesce: async () => quiesceStateStoreForRestore(store.stores()),
+      quiesce: async () => {
+        if (store.workspaceRecovery?.pending()) {
+          throw new ObjectRestoreError('restore_object_busy', 'The state store is still recovering a workspace turn.');
+        }
+        quiesceStateStoreForRestore(store.stores());
+      },
     }),
     async chickpeaHostRecoverWorkspaceTurn(request) {
-      const local = stores(request);
-      return store.recoverWorkspaceTurn?.(store.env as PlatformEnv, local, request.runId) ?? false;
+      assertObjectHostCall(store.env, request);
+      if (store.restoreContext && objectRestoreScheduled(store.restoreContext)) return false;
+      return store.workspaceRecovery?.recover(store.env as PlatformEnv, request.runId) ?? false;
     },
     async chickpeaHostInventory(request) {
       return stores(request).objectInventory.list(request);

@@ -174,6 +174,11 @@ export class ObjectRestoreError extends NamedError {
  */
 const scheduledRestores = new WeakMap<HostObjectRestoreContext, ObjectRestoreReceipt>();
 
+/** New work must not start on a session about to be replaced. */
+export function objectRestoreScheduled(ctx: HostObjectRestoreContext): boolean {
+  return scheduledRestores.has(ctx);
+}
+
 /**
  * Read an object's bookmarks, schedule its restore and restart it, while the
  * host keeps its installation suspended. Scheduling and restarting are
@@ -667,7 +672,7 @@ export const OBJECT_DIGEST_BUDGET: ObjectDigestBudget = Object.freeze({
  * Sandbox's `quiesce` hook. tests/hosted-object-restore.test.ts pins each:
  * the digest of a fixed storage, the budget, and a fingerprint of that source.
  */
-export const OBJECT_DIGEST_CONTRACT = 'object-digest.v1';
+export const OBJECT_DIGEST_CONTRACT = 'object-digest.v2';
 
 /** Key-value entries a digest lists at once: up to 2 MB each, so at most 32 MB held. */
 const DIGEST_KV_BATCH = 16;

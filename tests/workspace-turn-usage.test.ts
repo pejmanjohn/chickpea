@@ -19,11 +19,12 @@ import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-tu
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
-import { configureWorkspaceTurnHost, createWorkspaceTurnRecovery, workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
+import { configureWorkspaceTurnHost, workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
 import type { WorkspaceTurnHost } from '../src/slack/workspace-turn-runtime.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
+import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
@@ -625,7 +626,7 @@ function registeredRecovery(t: TestContext, w: VisibleSlack) {
   const tasks: Promise<unknown>[] = [];
   let live = true;
   const recoverOriginal = createWorkspaceTurnRecovery(
-    current => current === stores && live, task => { tasks.push(task); },
+    () => live ? stores : undefined, task => { tasks.push(task); },
   );
   const unexpected = (): never => { steps.push('unexpected execution'); assert.fail(); };
   const host: WorkspaceTurnHost = {
@@ -638,8 +639,8 @@ function registeredRecovery(t: TestContext, w: VisibleSlack) {
   };
   configureWorkspaceTurnHost(host);
   t.after(() => configureWorkspaceTurnHost(undefined));
-  return { host, request, steps, tasks, erase() { live = false; },
-    recover: (id: string = runId) => recoverOriginal(env, stores, id) };
+  return { host, request, steps, tasks, pending: recoverOriginal.pending, erase() { live = false; },
+    recover: (id: string = runId) => recoverOriginal.recover(env, id) };
 }
 
 test('the installation owner retains one recovery and refuses a concurrent duplicate', async t => {
@@ -659,16 +660,41 @@ test('the installation owner retains one recovery and refuses a concurrent dupli
   await checkFollowUp(w);
 });
 
+test('an owner change during the original Slack post still retains the confirmed receipt', async t => {
+  const w = await visibleSlack(t, true, false, 'unmeasured');
+  const owner = registeredRecovery(t, w);
+  const open = owner.request.openPublication;
+  owner.request.openPublication = async subject => {
+    const grant = await open(subject);
+    assert(grant?.surface === 'slack');
+    const post = grant.post.bind(grant);
+    grant.post = async body => {
+      const response = await post(body);
+      assert(owner.pending());
+      configureWorkspaceTurnHost(undefined);
+      return response;
+    };
+    return grant;
+  };
+  const result = owner.recover();
+  assert(owner.pending());
+  assert.equal(await result, true);
+  assert(!owner.pending());
+  assert.deepEqual(owner.steps, ['factory', ...postSteps]);
+  assert.deepEqual(w.posts, [w.renderedPayload]);
+  assert.equal(w.snapshot().run?.deliveryRef, w.deliveryRef);
+});
+
 test('a refused owner lifetime starts no recovery even after the import resolves', async t => {
   const w = await visibleSlack(t, false, true, 'unmeasured');
   const before = w.snapshot();
   const owner = registeredRecovery(t, w);
   const { env, stores, runId } = w.request;
-  const recoverOriginal = createWorkspaceTurnRecovery(() => true, task => {
+  const recoverOriginal = createWorkspaceTurnRecovery(() => stores, task => {
     owner.tasks.push(task);
     throw new Error('Owner is shutting down');
   });
-  assert.equal(await recoverOriginal(env, stores, runId), false);
+  assert.equal(await recoverOriginal.recover(env, runId), false);
   assert.deepEqual(await Promise.all(owner.tasks), [false]);
   assert.deepEqual(owner.steps, []);
   assert.deepEqual(w.snapshot(), before);
