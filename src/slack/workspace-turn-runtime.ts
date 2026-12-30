@@ -15,6 +15,11 @@ import {
   type WorkspaceManagedPolicy, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
 } from './workspace-turn-readers.ts';
 
+// A first preparation rejected here never reached the runner or its grant.
+class FreshCatalogRefusal extends WholeTurnFailure {
+  constructor() { super('refused'); }
+}
+
 type Prepared = Awaited<ReturnType<typeof prepareWorkspaceTurn>>;
 type Input = WholeTurnInput<WorkspaceTurnRoute>;
 export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | 'turn' | 'assignment' | 'memoryEpoch'> &
@@ -22,6 +27,9 @@ export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | '
 export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
+  /** A fresh prompt with complete visible context and no file references.
+   * The host may choose a tool-free answer before attempting any mounts. */
+  readonly contextOnlyAvailable: boolean;
   /** Empty on a restored prompt, where the original order is unknown. */
   fileReaders(policy: WorkspaceFilePolicy): ApprovedReadCatalog;
   skillReaders(policy: ScreenPolicy): ApprovedReadCatalog;
@@ -103,6 +111,7 @@ export async function resumeWorkspaceTurn(
     (!chat || await chatCurrent()) && binding.current();
   return {
     plan: prepared.plan, route: prepared.route, current,
+    refusedBeforeConnect(error: unknown) { return error instanceof FreshCatalogRefusal; },
     async stopIfRequested() {
       if (!await stopped()) return false;
       await revoke?.();
@@ -113,37 +122,51 @@ export async function resumeWorkspaceTurn(
       await confirm();
       if (!await current()) throw new WholeTurnFailure('authority');
     },
-    async execute({ message, turnId, execution, threadFileIds, ...observer }:
-      Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'> & { threadFileIds?: readonly string[] }) {
+    async execute({ message, turnId, execution, threadFileIds, contextComplete, ...observer }:
+      Omit<Input, 'requestedModel' | 'route' | 'conversationKey' | 'dispatchAllowed'> & {
+        threadFileIds?: readonly string[]; contextComplete?: true;
+      }) {
       const request: WorkspaceReadContext = {
         env, assignment, turn, plan: prepared.plan, route: prepared.route, current, turnId, execution,
         ...(observer.observationSignal && { signal: observer.observationSignal }),
       };
       const original = threadFileIds && Object.freeze([...threadFileIds]);
       let files: ReturnType<typeof workspaceFileReaders> | undefined;
-      let attempted = false;
+      let contextOnlyAvailable = contextComplete === true && original?.length === 0 &&
+        !turn.attachments?.length && !turn.attachmentIntake;
+      let contextOnly = false;
+      function mount() {
+        if (contextOnly) throw new WholeTurnFailure('refused');
+        contextOnlyAvailable = false;
+      }
       const context: Context = {
         ...request,
+        get contextOnlyAvailable() { return contextOnlyAvailable; },
         fileReaders(policy) {
-          attempted = true;
+          mount();
           if (!original) return { tools: [], prepare: () => undefined };
           if (files) throw new WholeTurnFailure('refused');
           files = workspaceFileReaders(request, original, policy);
           return files.catalog;
         },
-        skillReaders(policy) { attempted = true; return workspaceSkillReaders(request, policy); },
-        slackReaders(policy) { attempted = true; return workspaceSlackReaders(request, policy); },
-        webReaders(policy) { attempted = true; return workspaceWebReaders(request, policy); },
-        managedReaders(policy) { attempted = true; return workspaceManagedReaders(request, policy); },
+        skillReaders(policy) { mount(); return workspaceSkillReaders(request, policy); },
+        slackReaders(policy) { mount(); return workspaceSlackReaders(request, policy); },
+        webReaders(policy) { mount(); return workspaceWebReaders(request, policy); },
+        managedReaders(policy) { mount(); return workspaceManagedReaders(request, policy); },
       };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);
       // Only a deliberate file-free first preparation may omit every reader.
       // Never turn a failed mount or a restored prompt into a new permission.
-      if (catalog.contextOnly !== undefined && (catalog.contextOnly !== true || catalog.tools.length ||
-          typeof catalog.reviewWithoutRead !== 'function' || attempted || original?.length !== 0 ||
-          turn.attachments?.length || turn.attachmentIntake)) throw new WholeTurnFailure('refused');
+      contextOnly = catalog.contextOnly === true;
+      if (catalog.tools.length === 0
+        ? !contextOnly || !contextOnlyAvailable || typeof catalog.reviewWithoutRead !== 'function'
+        : catalog.contextOnly !== undefined) {
+        // A restored prompt cannot establish what happened on an earlier attempt.
+        if (original) throw new FreshCatalogRefusal();
+        throw new WholeTurnFailure('refused');
+      }
       if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
       const mounted = catalog.tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME);
       if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');

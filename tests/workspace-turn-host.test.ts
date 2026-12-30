@@ -126,8 +126,8 @@ test('a workspace session binds the original file order to its prompt and delive
           return catalog;
         },
         async connect(_, input, target) {
-          assert.notEqual(mode, 'unbound');
-          assert.equal(input.message.includes('Current uploads: file:2'), mode === 'prepared');
+          assert.equal(mode, 'prepared');
+          assert(input.message.includes('Current uploads: file:2'));
           assert(!JSON.stringify(input).includes('F0ARCHIVE'));
           let row: unknown;
           const host = wholeTurnHost({
@@ -153,17 +153,16 @@ test('a workspace session binds the original file order to its prompt and delive
         execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
         ...(mode === 'prepared' && { threadFileIds: [prior] }),
       });
-      if (mode === 'unbound') {
+      if (mode !== 'prepared') {
         await assert.rejects(turn, { kind: 'refused' });
+        assert.deepEqual(calls, []);
         continue;
       }
       assert.equal((await turn).text, 'Welcome');
       await workspace.confirmDelivery();
       active = false;
-      if (mode === 'prepared') {
-        await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
-        assert.deepEqual(calls, [[prior, current], [prior, current]]);
-      } else assert.deepEqual(calls, []);
+      await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
+      assert.deepEqual(calls, [[prior, current], [prior, current]]);
     }
   });
 });
@@ -183,6 +182,7 @@ test('only a fresh workspace prompt without files or reader attempts can connect
     for (const mode of [
       'fresh', 'restored', 'prior file', 'upload', 'attachment only', 'intake only',
       'files', 'skills', 'slack', 'web', 'failed web', 'managed',
+      'incomplete', 'without opt-in', 'false flag', 'with tool', 'without review',
     ]) {
       const turn = { ...request.turn };
       if (mode === 'upload' || mode === 'attachment only') turn.attachments = [{ fileId: 'F0ARCHIVE02' }];
@@ -203,10 +203,20 @@ test('only a fresh workspace prompt without files or reader attempts can connect
           if (mode === 'managed') {
             await context.managedReaders({ ...policy, providers: createManagedConnectionProviderRegistry([]) });
           }
-          return { contextOnly: true, tools: [], reviewWithoutRead: text => text === 'Welcome', prepare: () => undefined };
+          const empty = { tools: [], prepare: () => undefined };
+          const reviewed = { ...empty, reviewWithoutRead: (text: string) => text === 'Welcome' };
+          if (mode === 'without opt-in') return reviewed;
+          if (mode === 'false flag') return { ...reviewed, contextOnly: false as unknown as true };
+          if (mode === 'with tool') return {
+            ...reviewed, contextOnly: true, tools: [{ name: 'read', description: 'Check the order.', inputSchema: {} }],
+          };
+          if (mode === 'without review') return { ...empty, contextOnly: true };
+          assert.equal(context.contextOnlyAvailable, mode === 'fresh');
+          return { ...reviewed, contextOnly: true };
         },
-        async connect(_, input, _target, catalog) {
+        async connect(context, input, _target, catalog) {
           connections++;
+          assert.throws(() => context.slackReaders(policy), { kind: 'refused' });
           assert.equal(catalog.contextOnly, true);
           assert.match(input.message, /For this turn, no tools are available[.]/);
           throw connected;
@@ -216,6 +226,7 @@ test('only a fresh workspace prompt without files or reader attempts can connect
       const pending = workspace.execute({
         message: 'Say hello.', turnId: turn.eventId, execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
         ...(mode !== 'restored' && { threadFileIds: mode === 'prior file' ? ['F0ARCHIVE01'] : [] }),
+        ...(mode !== 'incomplete' && { contextComplete: true }),
       });
       if (mode === 'fresh') await assert.rejects(pending, error => error === connected);
       else await assert.rejects(pending, { kind: 'refused' }, mode);

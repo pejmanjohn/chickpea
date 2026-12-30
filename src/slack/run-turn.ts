@@ -2530,10 +2530,18 @@ async function runTurnAttempt(
     // Usage names the execution only once it exists. A creation queued behind
     // a slow Work store links when it lands; usage recorded before then names
     // none, never one that may not exist.
-    const originalFiles: { threadFileIds?: string[] } = {};
+    const originalFiles: { threadFileIds?: string[]; contextComplete?: true } = {};
     const executionPrepared = workLifecycle
       ? workLifecycle.prepareExecution(prompt, () => {
-          if (workspaceFileIds) originalFiles.threadFileIds = workspaceFileIds;
+          if (workspaceFileIds) {
+            originalFiles.threadFileIds = workspaceFileIds;
+            // An empty retained list can also mean a partial read or a file
+            // type this runner cannot open. Check before filtering by type.
+            if (!frozenHandoff.length && !context.truncated && !context.degradations.length &&
+                !context.files?.length && !context.images?.length && !context.messages.some(row => row.files?.length)) {
+              originalFiles.contextComplete = true;
+            }
+          }
         }).then((persisted) => {
           workLifecycle.whenExecutionRecorded((executionId) => {
             usageRecorder?.linkRunExecution(executionId);
@@ -2825,7 +2833,7 @@ async function runTurnAttempt(
         await agentViewPresentation?.recordExecutionFailure(
           'agent execution stopped before the active milestone finished.',
         );
-        const modelNotInvoked = agentFailureBeforeModelInvocation(err);
+        const modelNotInvoked = workspace?.refusedBeforeConnect(err) || agentFailureBeforeModelInvocation(err);
         await workLifecycle?.settleExecution({
           outcome: modelNotInvoked ? 'not_submitted' : 'failed',
           rawStatus: modelNotInvoked ? 'model_not_invoked' : workspace ? 'whole_turn_failed' : 'flue_failed',
