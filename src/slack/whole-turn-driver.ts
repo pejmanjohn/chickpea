@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { workspaceTurnRoute, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
+import { PILOT_PROMPT_UNITS, validTurnPrompt } from '../sandbox/antigravity/turn-limits.ts';
 import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
@@ -165,7 +166,9 @@ function bind(input: WholeTurnInput<Plan>, schema: typeof route | typeof workspa
   const { runId, executionId, fence } = checked(execution, input.execution);
   const conversationKey = checked(id, input.conversationKey);
   const turnId = checked(id, input.turnId);
-  const message = checked(v.pipe(v.string(), v.maxLength(64_000), v.check(s => !!s.trim())), input.message);
+  const message = checked(v.pipe(v.string(), v.check(validTurnPrompt)), input.message);
+  // Only the driver knows the route. Keep the original DM pilot ceiling.
+  if (plan.version === 1 && message.length > PILOT_PROMPT_UNITS) throw new WholeTurnFailure('invalid');
   if (input.requestedModel !== requestedModel(plan)) throw new WholeTurnFailure('model');
   // One reservation per execution across both adapters. The versioned
   // route in the digest makes a change of adapter a conflict.

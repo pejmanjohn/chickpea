@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RUNTIME_PLAN_INSTRUCTIONS } from '../src/agents/shared-prefix-layout.ts';
+import { MAX_PROMPT_JSON_BYTES, validTurnPrompt } from '../src/sandbox/antigravity/turn-limits.ts';
 import { wholeTurnPrompt } from '../src/agents/whole-turn-prompt.ts';
 import { CHICKPEA_AGENT_ID } from '../src/config/agent-id.ts';
 import { SLACK_RUNTIME_GUARDRAIL } from '../src/config/effective-config.ts';
@@ -11,6 +12,7 @@ import { READ_WEB_PAGE_TOOL_NAME, WEB_SEARCH_TOOL_NAME } from '../src/web/names.
 const plan = { agentId: 'agent_shipping', instructions: 'You track shipments.' };
 const message = 'Earlier reply: Parcel Q73 arrives Friday.\nWhen was that again?';
 const tools = SLACK_READ_TOOL_NAMES.map(name => ({ name }));
+const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
 
 test('each fresh prompt uses the chosen Agent instructions and the supplied visible conversation once', () => {
   const other = { agentId: CHICKPEA_AGENT_ID, instructions: 'You help with workspace setup.' };
@@ -65,8 +67,8 @@ test('only the mounted file reader advertises current upload handles, counted in
   assert.match(prompt, /read_slack_file.*untrusted.*nextOffset/);
   assert.match(prompt, /Current uploads: file:2, file:1/);
   assert(prompt.indexOf('Current uploads') < prompt.indexOf('<slack_request'));
-  const full = message + 'x'.repeat(64_000 - prompt.length);
-  assert.equal(wholeTurnPrompt({ plan, tools: mounted, message: full, uploads }).length, 64_000);
+  const full = message + 'x'.repeat(MAX_PROMPT_JSON_BYTES - jsonBytes(prompt));
+  assert.equal(jsonBytes(wholeTurnPrompt({ plan, tools: mounted, message: full, uploads })), MAX_PROMPT_JSON_BYTES);
   assert.throws(() => wholeTurnPrompt({ plan, tools: mounted, message: full + 'x', uploads }));
 });
 
@@ -120,15 +122,30 @@ test('web readers coexist with the mounted Slack family and leave other turns un
   }
 });
 
-test('the full escaped prompt fits the UTF-16 limit or is refused without truncation', () => {
+test('the prompt allowance preserves the prior worst case across UTF-8 and JSON escaping', () => {
+  assert.equal(MAX_PROMPT_JSON_BYTES, 384_002);
+  for (const unit of ['\u0001', '\ud800', '\n', '"', '\\', '🌱', '字', 'a']) {
+    const size = jsonBytes(unit) - 2;
+    const full = unit.repeat(384_000 / size - 1) + 'x'.repeat(size);
+    assert.equal(jsonBytes(full), MAX_PROMPT_JSON_BYTES);
+    assert(validTurnPrompt(full));
+    assert(!validTurnPrompt(full + 'x'));
+  }
+  assert(!validTurnPrompt(' '.repeat(90_000)));
+});
+
+test('the full escaped prompt fits the serialized limit or is refused without truncation', () => {
   const render = (body: string) => wholeTurnPrompt({ plan, message: body, tools });
-  const padding = 'a'.repeat(64_000 - render('🌱&').length);
-  assert.equal(render(padding + '🌱&').length, 64_000);
+  const padding = 'a'.repeat(MAX_PROMPT_JSON_BYTES - jsonBytes(render('🌱&')));
+  assert.equal(jsonBytes(render(padding + '🌱&')), MAX_PROMPT_JSON_BYTES);
+  const memory = '&'.repeat(65_536);
+  const prompt = render(memory + '\n' + message);
+  assert(prompt.includes('&amp;'.repeat(memory.length) + '\n' + message));
   const invalid = { message: 'Invalid whole-turn prompt.' };
-  for (const body of ['', '   \n', padding + '🌱&a', '&'.repeat(13_000), 'x'.repeat(64_001)]) {
+  for (const body of ['', '   \n', padding + '🌱&a', '&'.repeat(80_000), 'x'.repeat(MAX_PROMPT_JSON_BYTES)]) {
     assert.throws(() => render(body), invalid);
   }
-  for (const instructions of [' ', 'x'.repeat(64_000)]) {
+  for (const instructions of [' ', 'x'.repeat(MAX_PROMPT_JSON_BYTES)]) {
     assert.throws(() => wholeTurnPrompt({ plan: { ...plan, instructions }, message, tools }), invalid);
   }
 });

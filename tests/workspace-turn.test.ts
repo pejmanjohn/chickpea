@@ -125,6 +125,22 @@ test('a workspace session can settle a contextual answer and replay only with th
   });
 });
 
+test('a saved memory that exceeds 64,000 units reaches the workspace target in full', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const prepared = await prepareWorkspaceTurn(await job(lane, 1));
+    const request = {
+      message: 'Saved notes: ' + '&'.repeat(65_536) + '\nWhich dates are open?', turnId: 'turn-1',
+      execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+    };
+    const input = prepared.input(request);
+    assert(input.message.includes('&amp;'.repeat(65_536) + '\nWhich dates are open?'));
+    workspaceTurnTarget(input);
+    assert.throws(() => prepared.input({ ...request, message: request.message + '字'.repeat(20_000) }), { kind: 'unsupported' });
+    assert.throws(() => workspaceTurnTarget({ ...input, message: '字'.repeat(128_001) }), { kind: 'invalid' });
+  });
+});
+
 test('preparation refuses an ordinary job, a different workspace or a missing actor', async t => {
   setup(t);
   await withRunPlanLane(async lane => {
@@ -158,6 +174,8 @@ test('a long Agent fits once inside the instruction boundary and an oversized re
     assert.equal(input.message.split(request.assignment.agent.instructions).length, 2);
     assert(input.message.includes('<saved_agent_instructions>'));
     assert(!input.message.includes('@another-agent'));
-    assert.throws(() => prepared.input({ message: '&'.repeat(12_000), turnId: 'turn-1', execution }), { kind: 'unsupported' });
+    const longer = prepared.input({ message: '&'.repeat(12_000), turnId: 'turn-1', execution });
+    assert(longer.message.includes('&amp;'.repeat(12_000)));
+    assert.throws(() => prepared.input({ message: '&'.repeat(72_000), turnId: 'turn-1', execution }), { kind: 'unsupported' });
   });
 });

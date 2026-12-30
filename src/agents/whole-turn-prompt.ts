@@ -1,3 +1,4 @@
+import { MAX_PROMPT_JSON_BYTES, validTurnPrompt } from '../sandbox/antigravity/turn-limits.ts';
 import { MANAGED_CONNECTOR_CATALOG } from '../connections/catalog/index.ts';
 import { SLACK_READ_TOOL_NAMES, SLACK_ONLY_READING_INSTRUCTION, SLACK_READING_INSTRUCTION } from '../slack/reading/tools.ts';
 import { FILE_HANDLE_PATTERN, READ_SLACK_FILE_TOOL_NAME, type FileHandle } from '../slack/thread-files.ts';
@@ -8,7 +9,6 @@ import { userSignal } from './submission-digest.ts';
 import { ACTIVATE_SKILL, wholeTurnSkills } from './whole-turn-skills.ts';
 
 const parts: ReadonlySet<SlackSystemPart> = new Set(['interaction', 'honesty', 'actionLink', 'selfContained']);
-const maxLength = 64_000;
 
 /** One fresh session receives only the frozen instructions and the request
  * Chickpea already assembled with its visible history. The Slack guidance
@@ -19,7 +19,7 @@ export function wholeTurnPrompt({ plan, message, tools, uploads = [] }: {
   tools: readonly { name: string }[];
   uploads?: readonly FileHandle[];
 }): string {
-  if (!plan.instructions.trim() || !message.trim() || plan.instructions.length + message.length > maxLength) {
+  if (plan.instructions.length + message.length > MAX_PROMPT_JSON_BYTES - 2 || !plan.instructions.trim() || !message.trim()) {
     throw new Error('Invalid whole-turn prompt.');
   }
   const base = slackSystemBaseParts({
@@ -74,6 +74,6 @@ export function wholeTurnPrompt({ plan, message, tools, uploads = [] }: {
   ].join(PART_SEPARATOR);
   // Escaping the Slack body can expand it. Never cut an instruction or a
   // message to fit the transport.
-  if (prompt.length > maxLength) throw new Error('Invalid whole-turn prompt.');
+  if (!validTurnPrompt(prompt)) throw new Error('Invalid whole-turn prompt.');
   return prompt;
 }

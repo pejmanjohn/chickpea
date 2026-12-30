@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isolatedAntigravityRunner } from '../src/sandbox/antigravity/isolated-runner.ts';
 import { runIsolatedAntigravityTurn } from '../src/sandbox/antigravity/isolated-turn.ts';
+import { MAX_PROMPT_JSON_BYTES } from '../src/sandbox/antigravity/turn-limits.ts';
 import { createReadSession } from '../src/sandbox/antigravity/read-session.ts';
 import { peer } from './helpers/antigravity-peer.ts';
 
@@ -11,7 +12,7 @@ const target = { key: 'a'.repeat(64), digest: 'b'.repeat(64), runnerId: 'runner'
 const question = 'When does the replacement for P-481 arrive?';
 const answer = '2031-09-06 Q73';
 
-function fixture(mode: string) {
+function fixture(mode: string, questionText = question) {
   const local = peer(mode);
   const reads: string[] = [], reviews: string[] = [], prompts: string[] = [];
   const write = local.channel.write;
@@ -22,7 +23,7 @@ function fixture(mode: string) {
   };
   const runner = isolatedAntigravityRunner({
     target, signal: AbortSignal.timeout(10_000),
-    claim: async (_, message) => message === question,
+    claim: async (_, message) => message === questionText,
     current: async () => true, authorized: async () => true,
     catalog: {
       tools: [tool],
@@ -55,7 +56,7 @@ function fixture(mode: string) {
     },
   });
   async function run() {
-    const receipt = await runner.start(target, question);
+    const receipt = await runner.start(target, questionText);
     return runner.observe(target, receipt);
   }
   return { local, reads, reviews, prompts, runner, run };
@@ -114,6 +115,23 @@ test('Stop cancels a pending isolated prompt and discards the late reply before 
   assert.deepEqual(f.reviews, []);
 });
 
+test('one long prompt reaches ACP intact and excess bytes are refused before a claim', async () => {
+  const full = '🌱'.repeat((MAX_PROMPT_JSON_BYTES - 2) / 4);
+  const f = fixture('context', full);
+  assert.equal((await f.run()).text, 'ok 🌱');
+  assert.deepEqual(f.prompts, [full]);
+
+  const claims: string[] = [];
+  const runner = isolatedAntigravityRunner({
+    target, signal: AbortSignal.timeout(10_000), current: async () => true, authorized: async () => true,
+    async claim() { claims.push('claimed'); return false; },
+    catalog: { tools: [tool], prepare: () => undefined },
+    execute: async () => assert.fail(),
+  });
+  await assert.rejects(runner.start(target, full + 'x'));
+  assert.deepEqual(claims, []);
+});
+
 test('invalid requests and withdrawn authority cannot launch an isolated ACP channel', async t => {
   const owner = createReadSession({ tools: [tool], prepare: () => undefined }, {
     signal: AbortSignal.timeout(10_000), authorize: async () => true,
@@ -124,7 +142,8 @@ test('invalid requests and withdrawn authority cannot launch an isolated ACP cha
   const exchange = t.mock.fn(async () => assert.fail('Unexpected read.'));
   const access = { signal: AbortSignal.timeout(10_000), authorize: async () => true, launch, exchange };
   for (const invalid of [
-    { ...request, message: ' ' }, { ...request, message: 'x'.repeat(64_001) },
+    { ...request, message: ' ' }, { ...request, message: 'x'.repeat(MAX_PROMPT_JSON_BYTES - 1) },
+    { ...request, message: '\u0001'.repeat(64_001) },
     { ...request, descriptor: { ...request.descriptor, tools: [] } },
   ]) await assert.rejects(runIsolatedAntigravityTurn(wire(invalid), access));
   await assert.rejects(runIsolatedAntigravityTurn(wire(request), { ...access, authorize: async () => false }));

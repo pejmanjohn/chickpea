@@ -20,6 +20,11 @@ function request(): WholeTurnInput {
   };
 }
 
+test('the original private DM pilot retains its own prompt limit', () => {
+  wholeTurnTarget({ ...request(), message: 'x'.repeat(64_000) });
+  assert.throws(() => wholeTurnTarget({ ...request(), message: 'x'.repeat(64_001) }), { kind: 'invalid' });
+});
+
 function receipt({ key, digest, runnerId, profileGeneration }: WholeTurnTarget): WholeTurnReceipt {
   return { key, digest, runnerId, profileGeneration, receiptId: 'receipt' };
 }
