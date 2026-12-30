@@ -565,28 +565,25 @@ test('a later turn on the same thread during observation prevents a Slack claim'
   assert.deepEqual(w.posts, []);
 });
 
-for (const fault of ['different channel', 'stale timestamp', 'queue changed', 'lost response'] as const) {
+for (const fault of ['different channel', 'stale timestamp', 'expired lease', 'lost response'] as const) {
   test('the original Slack post stays pending without replay on ' + fault, async t => {
     const w = await visibleSlack(t, true);
     const before = w.snapshot();
     const permission = w.permission();
     const post = permission.post;
-    let changed = false;
+    let clock = Date.now();
+    permission.now = () => clock;
     permission.post = async body => {
       const result = await post(body);
       if (fault === 'different channel') return { ...result, deliveryRef: 'slack:C_OTHER:' + w.ts };
       const { channelId, messageTs } = w.job.turn;
       if (fault === 'stale timestamp') return { ...result, deliveryRef: 'slack:' + channelId + ':' + messageTs };
       if (fault === 'lost response') throw new Error('No confirmation');
-      const progress = w.request.stores.turnJobs.recordSlackInteractionProgress(w.job.id, {
-        acknowledgment: { channelId, messageTs, name: 'eyes', created: true, cleanup: 'done' },
-      });
-      changed = progress?.slackInteraction?.acknowledgment?.cleanup === 'done';
+      clock += 60_000;
       return result;
     };
     assert.equal(await publish(permission), undefined);
     const after = w.snapshot();
-    assert.equal(changed, fault === 'queue changed');
     assert.equal(after.publication, w.digest);
     assert.equal(after.run?.status, 'response_ready');
     assert.equal(after.run?.deliveryStatus, 'pending');
@@ -605,5 +602,77 @@ for (const fault of ['different channel', 'stale timestamp', 'queue changed', 'l
     assert.deepEqual(w.snapshot(), after);
     assert.equal(w.claims(), 1);
     assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+for (const change of ['reaction cleanup', 'follow-up', 'installation update', 'Stop', 'fold'] as const) {
+  test('a ' + change + ' during a Slack post preserves its confirmed receipt', async t => {
+    const w = await visibleSlack(t, true);
+    const { request: { stores, runId }, job, db } = w;
+    const { workspaceId, channelId, messageTs } = job.turn;
+    const key = slackAgentThreadKey(job.turn, job.assignment);
+    const original = w.detail();
+    const permission = w.permission();
+    const post = permission.post;
+    let saved: ReturnType<typeof w.snapshot> | undefined;
+    permission.post = async body => {
+      const result = await post(body);
+      if (change === 'reaction cleanup') {
+        stores.turnJobs.recordSlackInteractionProgress(job.id, {
+          acknowledgment: { channelId, messageTs, name: 'eyes', created: true, cleanup: 'done' },
+        });
+      } else if (change === 'follow-up') {
+        const turn = { ...job.turn, messageTs: w.ts, eventId: 'Ev_later' };
+        const id = 'msg:' + channelId + ':' + w.ts;
+        assert(stores.turnJobs.enqueue({
+          id, msgKey: id, evtKey: 'evt:' + turn.eventId, runId: 'run_later', executionAuthority: 'ledger',
+          turn, assignment: job.assignment,
+        }));
+        stores.slack.setActiveWork(key, id, true);
+      } else if (change === 'installation update') {
+        const current = stores.config.getWorkspaceInstallation(workspaceId)!;
+        stores.config.updateWorkspaceInstallation(workspaceId, { health: 'needs_attention' }, current.revision);
+      } else if (change === 'Stop') {
+        db.run('UPDATE turn_jobs SET stop_notice_at = ? WHERE id = ?', Date.now(), job.id);
+      } else {
+        db.run("UPDATE turn_jobs SET fold_json = '{}' WHERE id = ?", job.id);
+      }
+      saved = w.snapshot();
+      return result;
+    };
+    const keepHeld = change === 'Stop' || change === 'fold';
+    assert.equal(await publish(permission), keepHeld ? undefined : 'delivered');
+    assert(saved);
+    const after = w.snapshot();
+    assert.equal(after.run?.deliveryRef, w.deliveryRef);
+    assert.equal(after.run?.deliveryStatus, 'delivered');
+    assert.equal(after.run?.status, 'settled');
+    assert.equal(after.presentation?.stream.messageTs, w.ts);
+    assert.deepEqual(after.usage, original);
+    assert.equal(after.queue?.status, keepHeld ? 'recovery_required' : 'done');
+    assert.equal(after.active, keepHeld || change === 'follow-up');
+    assert.equal(after.queue?.progress_json, saved.queue?.progress_json);
+    if (keepHeld) assert.deepEqual(after.queue, saved.queue);
+    if (change === 'follow-up') assert(stores.turnJobs.getPendingByRunId('run_later'));
+    if (change === 'reaction cleanup') {
+      assert.equal(stores.turnJobs.getProgress(job.id)?.slackInteraction?.acknowledgment?.cleanup, 'done');
+    }
+    if (change === 'installation update') {
+      assert.equal(stores.config.getWorkspaceInstallation(workspaceId)?.health, 'needs_attention');
+    }
+    assert.equal(stores.work.listRunExecutions(runId).length, 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+for (const text of ['@here Hello', 'x'.repeat(16_385)]) {
+  test('a Slack answer requiring ' + (text.length > 100 ? 'splitting' : 'rewriting') + ' stays held', async t => {
+    const w = await visibleSlack(t);
+    const before = w.snapshot();
+    w.answer.text = text;
+    assert.equal(await publish(w.permission()), undefined);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.posts, []);
+    assert.deepEqual(w.snapshot(), before);
   });
 }

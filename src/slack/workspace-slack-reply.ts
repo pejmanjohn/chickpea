@@ -59,11 +59,36 @@ function queue(db: StateDb, job: Job, presentation: SlackRunPresentationV3) {
   return row;
 }
 
+// A reply received during the post does not undo a confirmed delivery.
+// Finish only this original job. A new Stop, fold or other queue decision
+// still owns its row. Permit cleanup of the original reaction in flight.
+function canFinish(db: StateDb, job: Job, original: ReturnType<typeof queue>) {
+  const row = db.get(
+    `SELECT * FROM turn_jobs WHERE id = ? AND run_id = ? AND NOT EXISTS (
+       SELECT 1 FROM turn_jobs WHERE id <> ? AND
+         (json_extract(fold_json, '$.headId') = ? OR json_extract(stop_json, '$.headId') = ?)
+     )`, job.id, job.runId, job.id, job.id, job.id);
+  if (!row) return false;
+  if (same(row, original)) return true;
+  if (!same({ ...row, progress_json: original.progress_json }, { ...original }) ||
+      typeof row.progress_json !== 'string') return false;
+  const progress = JSON.parse(String(original.progress_json));
+  const ack = progress.slackInteraction?.acknowledgment;
+  if (ack?.cleanup !== 'pending') return false;
+  ack.cleanup = 'done';
+  try {
+    return same(JSON.parse(row.progress_json), progress);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Local owner only. A first post after the previous writer retired. Keep
  * the job held until a confirmed Slack coordinate is recorded. No catch
  * here distinguishes an unsent post from a lost response. Only a confirmed
- * return allows later status cleanup and notifications.
+ * return allows later status cleanup and notifications. A confirmed receipt
+ * may coexist with a held job if a Stop or fold arrived during the post.
  */
 export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promise<'delivered' | undefined> {
   return outsideTurnReads(async () => {
@@ -129,6 +154,8 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
           rawSettlementStatus: 'whole_turn_succeeded', finishedAt: completedAt,
           rawSettlementRef: opaqueId('settlement', executionId + ':whole_turn_succeeded'),
         });
+        // The original writer may have settled Work after sealing the
+        // result. The host grant binds the seal. Preserve both timestamps.
         requireCommit(execution.finishedAt !== null && execution.finishedAt >= completedAt && execution.finishedAt <= at);
         const expected = prior ? run : { ...run, updatedAt: completedAt };
         let staged: SlackRunPresentationV3 | undefined;
@@ -152,9 +179,9 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
       // No await between confirmation of this claim and the one post.
       const { claim, staged, execution } = pending;
       const stillPending = () => same(work.getRun(runId), claim.run) && same(presentations.get(runId), staged) &&
-        same(work.listRunExecutions(runId, 2), [execution]) && unchanged();
+        same(work.listRunExecutions(runId, 2), [execution]);
       const sending = now();
-      requireCommit(stillPending() && Number.isSafeInteger(sending) && sending >= claim.run.updatedAt &&
+      requireCommit(stillPending() && unchanged() && Number.isSafeInteger(sending) && sending >= claim.run.updatedAt &&
         claim.leaseUntil - sending > 15_000 && claim.run.renderedPayloadRef);
       const body = work.getContent(claim.run.renderedPayloadRef, sending)?.body;
       requireCommit(body === renderedPayload);
@@ -162,7 +189,7 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
       const coordinate = parseSlackDeliveryRef(result.deliveryRef);
       requireCommit(coordinate && coordinate.channelId === channelId && result.method === method &&
         result.deliveryRef === 'slack:' + channelId + ':' + coordinate.messageTs);
-      commitTogether(db, tx => {
+      return commitTogether(db, tx => {
         const at = now();
         requireCommit(Number.isSafeInteger(at) && at >= sending && at < claim.leaseUntil && stillPending());
         acknowledgeIntent(tx, staged, operationId, coordinate.messageTs, at);
@@ -172,13 +199,15 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
         });
         requireCommit(final.deliveryStatus === 'delivered' && final.status === 'settled' &&
           final.deliveryRef === result.deliveryRef);
+        // The receipt belongs to the lease. Newer thread activity, usage
+        // or installation updates cannot invalidate the confirmed coordinate.
+        if (!canFinish(tx, job, originalQueue)) return;
         requireCommit(new TurnJobStoreLogic(tx, () => at).markDelivered(job.id).length === 0);
         new SlackStateLogic(tx, () => at).setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
         const row = tx.get('SELECT status, delivered, attempts FROM turn_jobs WHERE id = ? AND run_id = ?', job.id, runId);
-        requireCommit(row?.status === 'done' && row.delivered === 1 && row.attempts === 1 &&
-          same(usage.getOperationByRunId(runId), measured));
+        requireCommit(row?.status === 'done' && row.delivered === 1 && row.attempts === 1);
+        return 'delivered' as const;
       });
-      return 'delivered' as const;
     } catch {
       return;
     }
