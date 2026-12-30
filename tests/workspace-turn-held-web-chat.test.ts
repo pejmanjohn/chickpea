@@ -209,7 +209,7 @@ test('a Stop reserved at admission withholds the reply even when the queue finds
   });
 });
 
-test('earlier and unrelated Stops allow a reply until a request takes over the earlier Stop', async t => {
+test('a Stop reserved before admission can still bind to no turn after the hold', async t => {
   await withWorld(async world => {
     const { read, reply, admittedAt, job, rows } = await hold(t, world);
     const original = read();
@@ -218,22 +218,59 @@ test('earlier and unrelated Stops allow a reply until a request takes over the e
     const store = new WebChatStoreLogic(attachStateDb(world.db), () => at, 1);
     const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
     const earlier = { op: 'answer', action: 'stop', person, key: 'prior', fingerprint: 'prior', owner: 'first' } as const;
-    const reserved = { ok: true, op: 'answer', state: 'reserved' };
-    assert.deepEqual(store.panel(earlier), reserved);
-    store.retirement({
+    assert.deepEqual(store.panel(earlier), { ok: true, op: 'answer', state: 'reserved' });
+    at = admittedAt + 1;
+    assert.equal(reply(store), undefined);
+    const stop = store.retirement({
       op: 'stop', workspaceId: 'T1', channelId: world.channelId, membershipId: person.membershipId,
       threadKey: turnStopThreadKey(job.turn, job.assignment), reservation: earlier,
     }, request => rows.stopWebTurnInTransaction(request));
-    store.panel({ ...earlier, release: true });
+    assert(stop.op === 'stop' && stop.target === WEB_STOP_NO_TURN);
+    const answer = '{"stopped":false}';
+    assert.deepEqual(store.panel({ ...earlier, answer }), { ok: true, op: 'answer', state: 'answered', answer });
+    assert.equal(reply(store), undefined);
+    assert.deepEqual(read(), original);
+  });
+});
+
+test('a press on the same chat withholds the reply even without a newer message', async t => {
+  await withWorld(async world => {
+    const { read, reply, admittedAt } = await hold(t, world);
+    const original = read();
+    assert(original);
+    let at = admittedAt - 1;
+    const store = new WebChatStoreLogic(attachStateDb(world.db), () => at, 1);
+    const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
+    const press = { op: 'answer', action: 'press', person, key: 'prior', fingerprint: 'prior', owner: 'first' } as const;
+    const reserved = { ok: true, op: 'answer', state: 'reserved' };
+    assert.deepEqual(store.panel(press), reserved);
+    store.panel({ ...press, answer: '{}' });
     at = admittedAt + 1;
     for (const other of [{ workspaceId: 'T2' }, { agentId: 'agent_other' }, { membershipId: 'other' }]) {
-      assert.deepEqual(store.panel({ ...earlier, person: { ...person, ...other } }), reserved);
+      assert.deepEqual(store.panel({ ...press, action: 'stop', person: { ...person, ...other } }), reserved);
     }
-    assert.deepEqual(store.panel({ ...earlier, key: 'press', action: 'press' }), reserved);
     assert.deepEqual(reply(store), original);
-    // The same key still has its original creation time. Only its lease moved.
-    assert.deepEqual(store.panel({ ...earlier, owner: 'second' }), { ...reserved, target: WEB_STOP_NO_TURN });
+    const later = { ...press, key: 'later' };
+    assert.deepEqual(store.panel(later), reserved);
     assert.equal(reply(store), undefined);
+    store.panel({ ...later, answer: '{}' });
+    assert.equal(reply(store), undefined);
+    assert.deepEqual(read(), original);
+  });
+});
+
+test('a queued action on the same thread can have no message or action receipt', async t => {
+  await withWorld(async world => {
+    const { read, reply, job, admittedAt } = await hold(t, world);
+    const original = read();
+    const key = turnStopThreadKey(job.turn, job.assignment);
+    world.db.run(
+      `INSERT INTO turn_jobs (id, evt_key, msg_key, turn_json, assignment_json, thread_key, enqueued_at)
+       SELECT 'another', 'another-evt', 'another-msg', turn_json, assignment_json, ?, ?
+       FROM turn_jobs WHERE id = ?`,
+      key, admittedAt + 1, job.id,
+    );
+    assert.equal(reply(), undefined);
     assert.deepEqual(read(), original);
   });
 });

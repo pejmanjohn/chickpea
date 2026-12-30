@@ -377,13 +377,22 @@ export class WebChatStoreLogic {
       `SELECT 1 FROM web_chat_messages WHERE ${HERE} AND ts > ? LIMIT 1`,
       ...here(job.turn), job.turn.messageTs,
     )) return;
-    // A held turn isn't pending. A Stop can have reserved its key or
-    // recorded "none" without ever marking the original queue row.
+    // A control on an earlier message can admit another turn without
+    // inserting a message. Include a press still being processed, too.
+    if (this.db.get(
+      `SELECT 1 FROM turn_jobs
+       WHERE thread_key = ? AND id <> ? AND (delivered = 0 OR enqueued_at >= ?) LIMIT 1`,
+      `${job.turn.workspaceId}:${job.turn.channelId}:${job.turn.threadTs}`, job.id, admittedAt,
+    )) return;
+    // A Stop can find no pending turn after this job is held. Its key's
+    // reservation can predate admission even when the decision came later.
+    // Without a decision timestamp, a retained no-target Stop is ambiguous.
     if (this.db.get(
       `SELECT 1 FROM web_chat_answers
-       WHERE workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = 'stop'
-         AND (created_at >= ? OR leased_at >= ? OR target = ?) LIMIT 1`,
-      expected.workspaceId, expected.actorMembershipId, expected.agentId, admittedAt, admittedAt, job.id,
+       WHERE workspace_id = ? AND membership_id = ? AND agent_id = ?
+         AND (created_at >= ? OR leased_at >= ? OR answer_json = ''
+           OR (action = 'stop' AND (target IS NULL OR target IN (?, ?)))) LIMIT 1`,
+      expected.workspaceId, expected.actorMembershipId, expected.agentId, admittedAt, admittedAt, WEB_STOP_NO_TURN, job.id,
     )) return;
     return job;
   }
