@@ -1,7 +1,7 @@
 import { selectWorkspaceTurn, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
 import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-catalog.ts';
-import { checkReadCatalog } from '../sandbox/antigravity/read-session.ts';
+import { checkReadCatalog, readDescriptorDigest } from '../sandbox/antigravity/read-session.ts';
 import {
   WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
@@ -10,7 +10,7 @@ import { webTurnSubject, type SlackInstallationExecutionContext } from './instal
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
 import type { WorkspaceFilePolicy } from './whole-turn-files.ts';
-import { READ_SLACK_FILE_TOOL_NAME } from './thread-files.ts';
+import { READ_SLACK_FILE_TOOL_NAME, type FileHandle } from './thread-files.ts';
 import {
   workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders,
   type WorkspaceManagedPolicy, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
@@ -39,6 +39,35 @@ type Context = WorkspaceReadContext & {
   managedReaders(policy: WorkspaceManagedPolicy): ReturnType<typeof workspaceManagedReaders>;
 };
 
+/** A comparison with the original launch, never authority to run a tool.
+ * Keep this with the owner. Only the normal read descriptor goes to the guest. */
+export interface WorkspaceTurnLaunch {
+  readonly memoryEpoch: number;
+  /** Absent when a restored prompt cannot establish the original order. */
+  readonly uploads?: readonly FileHandle[];
+  readonly descriptorDigest: string;
+}
+
+// Freeze the checked JSON copy, without freezing a host's own declarations
+// or capturing its callbacks in the descriptor.
+function freezeJson(value: unknown) {
+  if (value && typeof value === 'object') {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeJson(child);
+  }
+}
+
+function checkedCatalog(source: ApprovedReadCatalog) {
+  const { descriptor, prepare, reviewWithoutRead } = checkReadCatalog(source);
+  freezeJson(descriptor.tools);
+  const catalog: ApprovedReadCatalog = Object.freeze({
+    tools: descriptor.tools, prepare,
+    ...(descriptor.contextOnly && { contextOnly: descriptor.contextOnly }),
+    ...(reviewWithoutRead && { reviewWithoutRead }),
+  });
+  return { catalog, digest: readDescriptorDigest(descriptor) };
+}
+
 /** Installed once by a host with an isolated runner. Neither opening the
  * catalog nor binding a target may start a session. The host must check
  * live Slack authority, Stop and the Work fence on every operation. Check
@@ -48,7 +77,7 @@ type Context = WorkspaceReadContext & {
 export interface WorkspaceTurnHost {
   read: WorkspaceTurnReader;
   catalog(context: Context): Promise<ApprovedReadCatalog>;
-  connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog):
+  connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog, launch: WorkspaceTurnLaunch):
     Promise<{ host: WholeTurnHost; runner: WholeTurnRunner }>;
   /** Delivery only. Verify the original settled reply and render, current
    * requester, speaker, Stop, destination and new Work delivery lease.
@@ -157,23 +186,30 @@ export async function resumeWorkspaceTurn(
       };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
-      const catalog = await host.catalog(context);
+      const source = await host.catalog(context);
+      let checked: ReturnType<typeof checkedCatalog>;
       // Only a deliberate file-free first preparation may omit every reader.
       // Never turn a failed mount or a restored prompt into a new permission.
       try {
-        contextOnly = checkReadCatalog(catalog).descriptor.contextOnly === true;
+        checked = checkedCatalog(source);
+        contextOnly = checked.catalog.contextOnly === true;
         if (contextOnly && !contextOnlyAvailable) throw new WholeTurnFailure('refused');
       } catch {
         // A restored prompt cannot establish what happened on an earlier attempt.
         if (original) throw new FreshCatalogRefusal();
         throw new WholeTurnFailure('refused');
       }
+      const { catalog, digest } = checked;
+      const launch = Object.freeze({
+        memoryEpoch, descriptorDigest: digest,
+        ...(original && { uploads: Object.freeze([...(files?.uploads ?? [])]) }),
+      });
       if (chat && !await chatCurrent()) throw new WholeTurnFailure('authority');
       const mounted = catalog.tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME);
       if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');
-      const input = prepared.input({ message, turnId, execution }, catalog, files?.uploads);
+      const input = prepared.input({ message, turnId, execution }, catalog, launch.uploads);
       const target = workspaceTurnTarget(input);
-      const ports = await host.connect(context, input, target, catalog);
+      const ports = await host.connect(context, input, target, catalog, launch);
       let authorized: (() => Promise<void>) | undefined;
       const driver = createWorkspaceTurnDriver(ports.host, ports.runner, check => { authorized = check; });
       revoke = () => driver.stop(target);

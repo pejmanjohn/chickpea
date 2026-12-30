@@ -22,7 +22,7 @@ import { createSlackOwner } from './helpers/slack-owner.ts';
 const counts = { inputTokens: 8, outputTokens: 3, totalTokens: 11, cacheReadTokens: 2, cacheWriteTokens: 0 };
 type Observation = Parameters<typeof reconcile>[0];
 
-async function fixture(t: TestContext, direct = false) {
+async function fixture(t: TestContext, direct = false, ownBot = false) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, tenancy);
@@ -64,7 +64,8 @@ async function fixture(t: TestContext, direct = false) {
   const at = Date.now() - 90_000;
   const channelId = direct ? 'D1' : 'C1';
   Object.assign(turn, {
-    workspaceId, channelId, userId, actorMembershipId: membership.id, speaker: { kind: 'chickpea_as_agent' },
+    workspaceId, channelId, userId, actorMembershipId: membership.id,
+    speaker: ownBot ? { kind: 'own_bot', botUserId: 'UAGENT' } : { kind: 'chickpea_as_agent' },
     messageTs: Math.floor(at / 1000) + '.000000', threadTs: (Math.floor(at / 1000) - 1) + '.000000',
     ...(direct ? { channelType: 'im', source: 'dm_message', contextMode: 'dm_history', sessionThreadTs: 'dm' }
       : { channelType: 'channel' }),
@@ -128,9 +129,9 @@ async function fixture(t: TestContext, direct = false) {
   return { request, expire, grant, receipt, answer, selected, detail, snapshot, recorder, executionId, agent, db };
 }
 
-for (const direct of [false, true]) {
-  test('two observers keep one measurement and the original ' + (direct ? 'DM' : 'thread') + ' hold', async t => {
-    const { request, expire, detail, snapshot, executionId, db } = await fixture(t, direct);
+for (const surface of ['DM', 'thread', 'Agent app thread']) {
+  test('two observers keep one measurement and the original ' + surface + ' hold', async t => {
+    const { request, expire, detail, snapshot, executionId, db } = await fixture(t, surface === 'DM', surface === 'Agent app thread');
     assert.equal(await reconcile(request), undefined);
     expire();
     const before = snapshot();

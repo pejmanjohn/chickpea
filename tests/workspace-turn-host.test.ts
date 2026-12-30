@@ -16,6 +16,7 @@ import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
 import { workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
+import { checkReadCatalog, readDescriptorDigest } from '../src/sandbox/antigravity/read-session.ts';
 import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
 import { createWebTurn } from '../src/web/turn.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
@@ -125,8 +126,13 @@ test('a workspace session binds the original file order to its prompt and delive
           };
           return catalog;
         },
-        async connect(_, input, target) {
+        async connect(_, input, target, catalog, launch) {
           assert.equal(mode, 'prepared');
+          assert.deepEqual(launch, {
+            uploads: ['file:2'], memoryEpoch: request.memoryEpoch,
+            descriptorDigest: readDescriptorDigest(checkReadCatalog(catalog).descriptor),
+          });
+          assert(Object.isFrozen(launch) && Object.isFrozen(launch.uploads));
           assert(input.message.includes('Current uploads: file:2'));
           assert(!JSON.stringify(input).includes('F0ARCHIVE'));
           let row: unknown;
@@ -220,8 +226,10 @@ test('the workspace checks catalog limits and context-only eligibility before co
           assert.equal(context.contextOnlyAvailable, mode === 'fresh');
           return { ...reviewed, contextOnly: true };
         },
-        async connect(context, input, _target, catalog) {
+        async connect(context, input, _target, catalog, launch) {
           connections++;
+          assert.deepEqual(launch.uploads, []);
+          assert.equal(readDescriptorDigest(checkReadCatalog(catalog).descriptor), launch.descriptorDigest);
           assert.throws(() => context.slackReaders(policy), { kind: 'refused' });
           assert.equal(catalog.contextOnly, true);
           assert.match(input.message, /For this turn, no tools are available[.]/);
@@ -239,6 +247,95 @@ test('the workspace checks catalog limits and context-only eligibility before co
       assert.equal(connections, mode === 'fresh' ? 1 : 0, mode);
     }
   }, { sharedStore: true });
+});
+
+test('the owner receives exactly the declarations used during preparation, including their original order', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    const tool = (name: string) => ({
+      name, description: 'Read the current page.', inputSchema: { type: 'object', properties: { page: { type: 'string' } } },
+    });
+    const first = tool('read_web_page');
+    const tools = [first, tool('web_search')];
+    const source: ApprovedReadCatalog = { tools, prepare() { assert.equal(this, source); return undefined; } };
+    const original = structuredClone(tools);
+    const digest = (catalog: ApprovedReadCatalog) => readDescriptorDigest(checkReadCatalog(catalog).descriptor);
+    const expected = digest(source);
+    const connected = new Error('Stop at the host connection');
+    configureWorkspaceTurnHost({
+      read: async () => selection,
+      catalog: async () => source,
+      async connect(_context, input, _target, catalog, launch) {
+        assert.equal(launch.memoryEpoch, 7);
+        assert.equal(launch.descriptorDigest, expected);
+        assert.equal(digest(catalog), expected);
+        assert.notEqual(digest({ ...source, tools: [...tools].reverse() }), expected);
+        assert.notEqual(digest({ ...source, reviewWithoutRead: () => true }), expected);
+        assert.match(input.message, /Use read_web_page/);
+        assert(!JSON.stringify(input).includes(expected));
+        first.inputSchema.properties.page.type = 'integer';
+        assert.notEqual(digest(source), expected);
+        tools.splice(0);
+        source.prepare = () => assert.fail();
+        assert.deepEqual(catalog.tools, original);
+        assert(Object.isFrozen(catalog) && Object.isFrozen(catalog.tools));
+        assert(Object.isFrozen(catalog.tools[0]!.inputSchema.properties));
+        assert.equal(catalog.prepare(first.name, {}, { callId: 'one', remainingAfter: 1 }), undefined);
+        assert.equal(digest(catalog), expected);
+        throw connected;
+      },
+    });
+    const workspace = await resumeWorkspaceTurn({ ...request, assignment, memoryEpoch: 7 });
+    await assert.rejects(workspace.execute({
+      message: 'Read the page.', turnId: request.turn.eventId, threadFileIds: [],
+      execution: { runId: 'run-1', executionId: 'exec-1', fence: 1 },
+    }), error => error === connected);
+  });
+});
+
+test('a Web Chat access check cannot change the catalog or restore an unknown upload order', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    request.turn.channelId = request.assignment.channelId = 'Dweb_abcdefghijklmnop';
+    request.turn.source = 'dm_message';
+    request.turn.channelType = 'im';
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    let ready = false;
+    const tools = [{ name: 'read_web_page', description: 'Read this page.', inputSchema: { type: 'object' } }];
+    const connected = new Error('Stop at the host connection');
+    configureWorkspaceTurnHost({
+      read: async () => selection,
+      async catalog() {
+        ready = true;
+        return { tools, prepare: () => undefined };
+      },
+      async connect(_, input, _target, catalog, launch) {
+        assert.equal(launch.uploads, undefined);
+        assert.equal(tools[0]!.name, 'web_search');
+        assert.deepEqual(catalog.tools.map(tool => tool.name), ['read_web_page']);
+        assert.match(input.message, /Use read_web_page/);
+        assert.doesNotMatch(input.message, /Use web_search/);
+        assert.equal(launch.descriptorDigest, readDescriptorDigest(checkReadCatalog(catalog).descriptor));
+        throw connected;
+      },
+    });
+    const workspace = await resumeWorkspaceTurn({
+      ...request, assignment,
+      async confirmWebTurn() {
+        if (ready) tools[0]!.name = 'web_search';
+        return true;
+      },
+    });
+    await assert.rejects(workspace.execute({
+      message: 'Read the page.', turnId: request.turn.eventId,
+      execution: { runId: 'run-1', executionId: 'exec-1', fence: 1 },
+    }), error => error === connected);
+  });
 });
 
 test('ordinary selections, other providers and unconfigured hosts leave standard admission alone', async t => {
