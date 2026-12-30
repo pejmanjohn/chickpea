@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
 import { resolveSlackReadTarget } from './reading/links.ts';
 import type { SlackReadingService } from './reading/service.ts';
-import { createSlackReadingTools } from './reading/tools.ts';
+import { createSlackReadingTools, slackThreadReadDefinition } from './reading/tools.ts';
 import { SLACK_USER_ID } from './ui/text.ts';
 import { wholeTurnCanvas, type CanvasReader } from './whole-turn-canvas.ts';
 
@@ -54,6 +54,16 @@ function approvedRead(
   };
 }
 
+function declaration({ name, description, input }: { name: string; description: string; input: v.GenericSchema }) {
+  const { $schema: _, ...inputSchema } = toJsonSchema(input, { errorMode: 'ignore' });
+  return { name, description, inputSchema };
+}
+
+/** Compare a saved launch without mounting any readers. */
+export function wholeTurnThreadDeclaration() {
+  return declaration(slackThreadReadDefinition());
+}
+
 /** Bind one catalog to one turn. Share the Slack service's request limits
  * across reads, without opening it until the host authorizes a call. */
 export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
@@ -68,10 +78,7 @@ export function wholeTurnReaders(host: ReaderHost): ApprovedReadCatalog {
   const tools = canvas ? [...mounted, canvas.tool] : mounted;
   return {
     ...(host.reviewWithoutRead === undefined ? {} : { reviewWithoutRead: host.reviewWithoutRead }),
-    tools: tools.map(({ name, description, input }) => {
-      const { $schema: _, ...inputSchema } = toJsonSchema(input, { errorMode: 'ignore' });
-      return { name, description, inputSchema };
-    }),
+    tools: tools.map(declaration),
     prepare(name, args, call) {
       if (canvas?.tool.name === name) return canvas.prepare(args, call, run => approvedRead(host, name, call, run));
       if (canvas?.continuing()) return;

@@ -12,7 +12,7 @@ import {
   reconcileWorkspaceTurnUsage, undeliveredWorkspaceExecution, type WorkspaceTurnRecovery,
 } from './workspace-turn-usage.ts';
 import type { WorkspaceTurnHost } from './workspace-turn-runtime.ts';
-import { publishHeldWorkspaceWebReply } from './workspace-web-reply.ts';
+import { publishHeldWorkspaceWebReply, webReplyCatalog, type WebReplyReads } from './workspace-web-reply.ts';
 
 export type WorkspaceRecoverySubject = Readonly<{
   installationId: string;
@@ -25,7 +25,7 @@ type Grant = { close(): void | Promise<void> };
 type Observation = Grant & Pick<WorkspaceTurnRecovery, 'binding' | 'host' | 'currentInTransaction'>;
 type SlackPost = Pick<Parameters<typeof publishHeldWorkspaceSlackReply>[0], 'leaseOwner' | 'post' | 'channel'>;
 type Permission = Grant & Pick<Publication, 'binding' | 'publicationHost' | 'consumeInTransaction' | 'completedAt'> &
-  ({ surface: 'web' } | ({ surface: 'slack' } & SlackPost));
+  (({ surface: 'web' } & WebReplyReads) | ({ surface: 'slack' } & SlackPost));
 
 interface Recovery extends Pick<Publication, 'env' | 'stores' | 'read' | 'runId' | 'slack' | 'now' | 'publicUrl' | 'productTelemetry'> {
   /** The same registered host and the same local store still own this call. */
@@ -146,7 +146,7 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
       }
       if (launch.uploads.length ||
           (!web && (!('turn' in initial.held) || slackConversationKind(initial.held.turn) === 'mpim')) ||
-          (web && (launch.tools.length || initial.original.attempt.modelInvocationStatus !== 'invoked')) ||
+          (web && (initial.original.attempt.modelInvocationStatus !== 'invoked' || !await webReplyCatalog(launch.tools))) ||
           !same(inspect(), initial)) return;
 
       const grant = await openPublication.call(request, subject);
@@ -165,7 +165,14 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
           consumeInTransaction: (...args) => allowed(() => consumeInTransaction.call(grant, ...args)),
           ...(publicUrl !== undefined && { publicUrl }), ...(productTelemetry && { productTelemetry }),
         };
-        if (web) return await publishHeldWorkspaceWebReply(publication);
+        if (surface === 'web') {
+          const { reads } = grant;
+          return await publishHeldWorkspaceWebReply({
+            ...publication, ...(reads !== undefined && { reads }),
+            consumeInTransaction: (...args) =>
+              grant.reads === reads && publication.consumeInTransaction(...args) && grant.reads === reads,
+          });
+        }
         if (surface === 'slack') {
           const { leaseOwner, post, channel } = grant;
           return await publishHeldWorkspaceSlackReply({

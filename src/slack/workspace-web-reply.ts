@@ -21,23 +21,41 @@ const firstExecution = [
 const delivered = [...firstExecution, 'work.execution_settled', 'work.response_recorded',
   'work.delivery_started', 'work.delivery_delivered'].sort();
 
+export interface WebReplyReads {
+  /** Only the owner can attest to successful reads of this same Web Chat
+   * thread. Verify the original manifest, results, channel and root, then
+   * recheck every source message and permission in consumeInTransaction. */
+  reads?: 'original_thread';
+}
+
+// The prompt can be identical for different declarations. Check the
+// complete saved schema before asking for permission to release the reply.
+export async function webReplyCatalog(tools: Publication['binding']['tools']) {
+  if (same(tools, [])) return true;
+  if (!Array.isArray(tools) || tools.length !== 1 || tools[0]?.name !== 'read_slack_thread') return false;
+  const { wholeTurnThreadDeclaration } = await import('./whole-turn-readers.ts');
+  return same(tools, [wholeTurnThreadDeclaration()]);
+}
+
 /**
- * Local owner only. The grant must bind the exact context-only launch,
- * chat generation, revisions and confirmed chat fee, with no outstanding
- * task, credit, tool or other effect. Deliver the measured result in a single
- * installation transaction. There is no runner, payment or remote send.
+ * Local owner only. The grant must bind the exact launch, chat generation,
+ * revisions and confirmed chat fee. Only context or verified original thread
+ * reads are eligible, without any task, credit, other tool or pending effect.
+ * Deliver and record the measured result in one installation transaction.
+ * There is no runner, payment or remote send.
  * Core handles context and completion notifications. The caller must not
  * repeat them. Undefined includes a lost commit acknowledgement. Inspect
  * durable state without starting another operation to discover the outcome.
  */
-export function publishHeldWorkspaceWebReply(request: Publication): Promise<'delivered' | undefined> {
+export function publishHeldWorkspaceWebReply(request: Publication & WebReplyReads): Promise<'delivered' | undefined> {
   return outsideTurnReads(async () => {
     try {
       const input = { ...request, binding: structuredClone(request.binding) };
       const { stores, runId, publicationHost: host, binding, env, now = Date.now, consumeInTransaction, completedAt } = input;
       if (!host || typeof host.currentInTransaction !== 'function') return;
-      if (typeof consumeInTransaction !== 'function' || binding.tools.length || binding.uploads.length ||
-          !input.slack || !Number.isSafeInteger(completedAt)) return;
+      if (typeof consumeInTransaction !== 'function' || binding.uploads.length || !input.slack ||
+          !Number.isSafeInteger(completedAt) || !await webReplyCatalog(binding.tools) ||
+          input.reads !== (binding.tools.length ? 'original_thread' : undefined)) return;
       const { config, work, usage, presentations } = stores;
       const db = config.db;
       const resolveUrl = () => input.publicUrl !== undefined ? input.publicUrl ?? undefined : localSlackPublicUrl(env, stores.settings);
@@ -91,7 +109,8 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
           request.stores === stores && request.runId === runId && request.publicationHost === host &&
           request.env === env && request.publicUrl === input.publicUrl && resolveUrl() === publicUrl &&
           request.consumeInTransaction === consumeInTransaction && request.completedAt === completedAt &&
-          same(request.binding, binding) && same(config.getWorkspaceInstallation(workspaceId), installation) &&
+          request.reads === input.reads && same(request.binding, binding) &&
+          same(config.getWorkspaceInstallation(workspaceId), installation) &&
           same(chat.live(workspaceId, channelId), conversation) && same(presentations.get(runId), presentation) &&
           senderCurrent() &&
           presentations.getLatestThreadSessionGeneration(presentation.root) === presentation.sessionGeneration &&
@@ -109,7 +128,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
         // change, fallback or repricing is accepted on this path.
         const check = new UsageStoreLogic(tx, now);
         requireCommit(check.reconcileWorkspaceTurn(observed.admission, observed.terminal, observed.current) === 'existing');
-        requireCommit(consumeInTransaction(target, receipt, digest, completedAt) === true);
+        requireCommit(consumeInTransaction(target, receipt, digest, completedAt) === true && request.reads === input.reads);
 
         const retention = env.TAG_RUN_BODY_RETENTION_DAYS;
         const writer = new WorkStoreLogic(tx, {
