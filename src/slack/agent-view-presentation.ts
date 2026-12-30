@@ -3139,7 +3139,7 @@ export function deriveSlackThreadTitle(message: string, workLabel?: string): str
   return sanitized.length <= 80 ? sanitized : `${sanitized.slice(0, 77).trimEnd()}…`;
 }
 
-function streamStartPayload(
+export function streamStartPayload(
   presentation: SlackRunPresentation,
   input: { markdownText?: string; taskChunks?: AnyChunk[] },
 ): Parameters<WebClient['chat']['startStream']>[0] {
@@ -3227,7 +3227,7 @@ function safeMilestoneReason(value: string): string {
   return safe.length <= 320 ? safe : `${safe.slice(0, 319).trimEnd()}…`;
 }
 
-function terminalFlueIdentity(
+export function terminalFlueIdentity(
   presentation: SlackRunPresentation,
 ): NonNullable<SlackRunPresentation['stream']['flue']> {
   return presentation.stream.flue ?? {

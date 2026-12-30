@@ -31,7 +31,7 @@ type WebAccess = {
   authority: WebChatAuthority;
 };
 
-interface Recovery {
+export interface WorkspaceTurnRecovery {
   stores: TagStateStores;
   env: PlatformEnv;
   runId: RunId;
@@ -56,7 +56,7 @@ interface Recovery {
   now?: () => number;
 }
 
-async function webAccess({ stores, runId, slack }: Recovery, chat: WebChatStoreLogic) {
+async function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: WebChatStoreLogic) {
   const subject = chat.heldWorkspaceSubject(runId);
   if (!subject || !slack) return;
   const { identity, config } = localGatewayAppStores(stores);
@@ -71,14 +71,16 @@ async function webAccess({ stores, runId, slack }: Recovery, chat: WebChatStoreL
 
 // All stores belong to the same installation. Called synchronously under
 // its transaction, including at the final comparison before an insert.
-function held(input: Recovery, web: WebAccess | undefined, at: number) {
+function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: number, purpose: Purpose) {
   const { stores, runId, env } = input;
   const { config, identity, work } = stores;
   const scope = requireInstallationScope(env);
   const installation = InstallationBindingLogic.read(config.db);
   if (!scope || installation?.installationId !== scope.installationId || !usageRuntimeRecordingEnabled(env)) return;
   const job = web
-    ? web.chat.heldWorkspaceTurnInTransaction(runId, web.subject, web.authority)
+    ? purpose === 'web_reply'
+      ? web.chat.heldWorkspaceReplyInTransaction(runId, web.subject, web.authority)
+      : web.chat.heldWorkspaceTurnInTransaction(runId, web.subject, web.authority)
     : stores.turnJobs.heldWorkspaceTurn(runId);
   if (!job) return;
   const { turn, assignment } = job;
@@ -148,74 +150,88 @@ function held(input: Recovery, web: WebAccess | undefined, at: number) {
   return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
 }
 
+type Purpose = 'usage' | 'web_reply';
+
+// Both callers run outside cached turn reads and handle failures as
+// unconfirmed. Compare the same admission, prepared input and receipt.
+// The caller must invoke current again in its installation transaction.
+export async function observeHeldWorkspaceTurn(request: WorkspaceTurnRecovery, purpose: Purpose) {
+  const input = { ...request, binding: structuredClone(request.binding) };
+  const { env, stores, read, runId, binding, host, now = Date.now } = input;
+  const { target, receipt, memoryEpoch } = binding;
+  Object.freeze(target);
+  Object.freeze(receipt);
+  const start = now();
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(memoryEpoch) || memoryEpoch < 1) return;
+  const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
+  const access = web ? await webAccess(input, await stores.webChat()) : undefined;
+  if ((web || purpose === 'web_reply') && !access) return;
+  const db = stores.config.db;
+  const original = db.transaction(() => held(input, access, start, purpose));
+  if (!original) return;
+  const { job, attempt, message } = original;
+  const { turn, id: turnId } = job;
+  const { workspaceTurnKey, modelUnavailable: _, ...assignment } = job.assignment;
+  const admission = interactiveUsageAdmission({
+    turn, assignment, operationId: turnId, runId, platformEnv: env, requestedModel: antigravityModel, engine: 'antigravity',
+  }, now);
+  if (!stores.usage.hasWorkspaceTurnAdmission(admission)) return;
+  const selected = await selectWorkspaceTurn(env, read, {
+    workspaceId: turn.workspaceId, model: antigravityModel, ...(assignment.effort && { effort: assignment.effort }),
+  });
+  if (selected?.kind !== 'subscription' || workspaceTurnKeyFor(selected) !== workspaceTurnKey) return;
+  const prepared = await prepareWorkspaceTurn({ env, read, selected, turn, assignment, memoryEpoch });
+  const execution = { runId, executionId: attempt.id, fence: attempt.fencingToken };
+  const bound = prepared.input({ message, turnId, execution }, { tools: binding.tools }, binding.uploads);
+  if (!isDeepStrictEqual(workspaceTurnTarget(bound), target)) return;
+
+  const current = () => {
+    const at = now();
+    return Number.isSafeInteger(at) && at >= start && at - start < INSTALLATION_ADMISSION_TTL_MS &&
+      isDeepStrictEqual(request.binding, binding) && isDeepStrictEqual(held(input, access, at, purpose), original) &&
+      input.currentInTransaction(target, receipt) === true;
+  };
+  const report = await readWorkspaceTurnUsage({
+    async current(subject) {
+      if (!await prepared.current()) return;
+      if (access) {
+        const latest = await webAccess(input, access.chat);
+        if (!latest || !isDeepStrictEqual(latest.subject, access.subject) ||
+            !isDeepStrictEqual(latest.authority, access.authority)) return;
+      }
+      const grant = await host.current(subject);
+      return grant && db.transaction(current) ? grant : undefined;
+    },
+    async readSettlement(subject) {
+      const result = await host.readSettlement(subject);
+      return result && isDeepStrictEqual(result.receipt, receipt) ? result : undefined;
+    },
+  }, bound);
+  if (!report || report.requestedModel !== antigravityModel) return;
+  const at = now();
+  if (!Number.isSafeInteger(at) || at < start || at - start >= INSTALLATION_ADMISSION_TTL_MS) return;
+  const terminal = {
+    operationId: turnId, executionId: `exec:${turnId}:antigravity`, runExecutionId: attempt.id, billingRunId: runId,
+    observedAt: at, finishedAt: at, requestedProvider: admission.requestedProvider, requestedModel: admission.requestedModel,
+    credentialRefId: null, credentialVersion: null, ...notPriced(),
+    ...interactiveSuccessFields(report, admission.requestedProvider, 'antigravity'),
+  };
+  return { admission, terminal, current, original, binding, access };
+}
+
 /**
  * Fill only the missing usage of an already admitted turn. Undefined
  * includes unknown outcomes and conflicts. Every result leaves the hold,
  * Work, tool history, fees and delivery exactly where they were.
  */
-export function reconcileWorkspaceTurnUsage(request: Recovery): Promise<'recorded' | 'existing' | undefined> {
+export function reconcileWorkspaceTurnUsage(request: WorkspaceTurnRecovery): Promise<'recorded' | 'existing' | undefined> {
   return outsideTurnReads(async () => {
     try {
-      const input = { ...request, binding: structuredClone(request.binding) };
-      const { env, stores, read, runId, binding, host, now = Date.now } = input;
-      const { target, receipt, memoryEpoch } = binding;
-      Object.freeze(target);
-      Object.freeze(receipt);
-      const start = now();
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(memoryEpoch) || memoryEpoch < 1) return;
-      const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
-      const access = web ? await webAccess(input, await stores.webChat()) : undefined;
-      if (web && !access) return;
-      const db = stores.config.db;
-      const original = db.transaction(() => held(input, access, start));
-      if (!original) return;
-      const { job, attempt, message } = original;
-      const { turn, id: turnId } = job;
-      const { workspaceTurnKey, modelUnavailable: _, ...assignment } = job.assignment;
-      const admission = interactiveUsageAdmission({
-        turn, assignment, operationId: turnId, runId, platformEnv: env, requestedModel: antigravityModel, engine: 'antigravity',
-      }, now);
-      if (!stores.usage.hasWorkspaceTurnAdmission(admission)) return;
-      const selected = await selectWorkspaceTurn(env, read, {
-        workspaceId: turn.workspaceId, model: antigravityModel, ...(assignment.effort && { effort: assignment.effort }),
-      });
-      if (selected?.kind !== 'subscription' || workspaceTurnKeyFor(selected) !== workspaceTurnKey) return;
-      const prepared = await prepareWorkspaceTurn({ env, read, selected, turn, assignment, memoryEpoch });
-      const execution = { runId, executionId: attempt.id, fence: attempt.fencingToken };
-      const bound = prepared.input({ message, turnId, execution }, { tools: binding.tools }, binding.uploads);
-      if (!isDeepStrictEqual(workspaceTurnTarget(bound), target)) return;
-
-      const current = () => {
-        const at = now();
-        return Number.isSafeInteger(at) && at >= start && at - start < INSTALLATION_ADMISSION_TTL_MS &&
-          isDeepStrictEqual(request.binding, binding) && isDeepStrictEqual(held(input, access, at), original) &&
-          input.currentInTransaction(target, receipt) === true;
-      };
-      const report = await readWorkspaceTurnUsage({
-        async current(subject) {
-          if (!await prepared.current()) return;
-          if (access) {
-            const latest = await webAccess(input, access.chat);
-            if (!latest || !isDeepStrictEqual(latest.subject, access.subject) ||
-                !isDeepStrictEqual(latest.authority, access.authority)) return;
-          }
-          const grant = await host.current(subject);
-          return grant && db.transaction(current) ? grant : undefined;
-        },
-        async readSettlement(subject) {
-          const result = await host.readSettlement(subject);
-          return result && isDeepStrictEqual(result.receipt, receipt) ? result : undefined;
-        },
-      }, bound);
-      if (!report || report.requestedModel !== antigravityModel) return;
-      const at = now();
-      if (!Number.isSafeInteger(at) || at < start || at - start >= INSTALLATION_ADMISSION_TTL_MS) return;
-      return stores.usage.reconcileWorkspaceTurn(admission, {
-        operationId: turnId, executionId: `exec:${turnId}:antigravity`, runExecutionId: attempt.id, billingRunId: runId,
-        observedAt: at, finishedAt: at, requestedProvider: admission.requestedProvider, requestedModel: admission.requestedModel,
-        credentialRefId: null, credentialVersion: null, ...notPriced(),
-        ...interactiveSuccessFields(report, admission.requestedProvider, 'antigravity'),
-      }, current);
+      const { stores } = request;
+      const observed = await observeHeldWorkspaceTurn(request, 'usage');
+      if (!observed) return;
+      const { admission, terminal, current } = observed;
+      return stores.usage.reconcileWorkspaceTurn(admission, terminal, current);
     } catch {
       // No callback or storage failure establishes a known outcome.
       return;
