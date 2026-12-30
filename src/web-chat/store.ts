@@ -355,6 +355,40 @@ export class WebChatStoreLogic {
 
   /** The installation already holds its transaction when recording usage. */
   heldWorkspaceTurnInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    return this.heldSend(runId, expected, passed)?.job;
+  }
+
+  /**
+   * Local state owner only. A usage observer can still reconcile an earlier
+   * turn after the person has moved on. A first reply must also be for the
+   * latest send, with no later message or recorded Stop. Check under the
+   * same installation transaction as publication. This does not replace an
+   * exclusive grant, revocation check or proof that the old writer is gone.
+   */
+  heldWorkspaceReplyInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    const send = this.heldSend(runId, expected, passed);
+    if (!send) return;
+    const { job, admittedAt } = send;
+    const at = this.now();
+    if (!Number.isSafeInteger(at) || at < admittedAt || at - admittedAt >= WEB_CHAT_ANSWER_TTL_MS) return;
+    // Even hidden and deleted messages count. The store mints increasing,
+    // fixed-width timestamps within one conversation generation.
+    if (this.db.get(
+      `SELECT 1 FROM web_chat_messages WHERE ${HERE} AND ts > ? LIMIT 1`,
+      ...here(job.turn), job.turn.messageTs,
+    )) return;
+    // A held turn isn't pending. A Stop can have reserved its key or
+    // recorded "none" without ever marking the original queue row.
+    if (this.db.get(
+      `SELECT 1 FROM web_chat_answers
+       WHERE workspace_id = ? AND membership_id = ? AND agent_id = ? AND action = 'stop'
+         AND (created_at >= ? OR leased_at >= ? OR target = ?) LIMIT 1`,
+      expected.workspaceId, expected.actorMembershipId, expected.agentId, admittedAt, admittedAt, job.id,
+    )) return;
+    return job;
+  }
+
+  private heldSend(runId: string, expected: WebSubject, passed: WebChatAuthority) {
     if (!this.supported || !expected || !passed) return;
     const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
     if (!job) return;
@@ -380,7 +414,7 @@ export class WebChatStoreLogic {
       if (!record || 'judging' in record || record.admitted.turnId !== job.id ||
           !Number.isSafeInteger(record.admitted.at) || record.admitted.browser !== undefined ||
           record.admitted.proposal !== undefined) return;
-      return job;
+      return { job, admittedAt: record.admitted.at };
     } catch {
       // An unreadable send cannot identify a held request.
       return;

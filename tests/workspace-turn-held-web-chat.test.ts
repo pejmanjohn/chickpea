@@ -6,10 +6,10 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { webTurnSubject } from '../src/slack/installation-execution.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
-import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
+import { TurnJobStoreLogic, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { configureWorkspaceTurnHost, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
-import { WebChatStoreLogic } from '../src/web-chat/store.ts';
+import { WEB_CHAT_ANSWER_TTL_MS, WEB_STOP_NO_TURN, WebChatStoreLogic } from '../src/web-chat/store.ts';
 import { authorizeWebTurn } from '../src/web-chat/turn-fence.ts';
 import type { WebChatAuthority } from '../src/web-chat/types.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -71,20 +71,27 @@ async function hold(t: TestContext, world: World, followUp = false) {
   }
   const passed = await authorize();
   assert(passed);
+  const admittedAt = db.get(
+    "SELECT json_extract(send_json, '$.admitted.at') AS at FROM web_chat_messages WHERE channel_id = ? AND ts = ?",
+    world.channelId, job.turn.messageTs,
+  )?.at;
+  assert(typeof admittedAt === 'number');
   const read = () => logic.heldWorkspaceTurn(runId, subject, passed);
-  return { rows, job, runId, subject, passed, read, authorize };
+  const reply = (store = logic) => db.transaction(() => store.heldWorkspaceReplyInTransaction(runId, subject, passed));
+  return { rows, job, runId, subject, passed, read, reply, authorize, platformEnv, admittedAt };
 }
 
 for (const followUp of [false, true]) {
   test('the original Web Chat admission stays held across reads, ' + (followUp ? 'follow-up' : 'root'), async t => {
     await withWorld(async world => {
       const { db, logic, channelId } = world;
-      const { rows, job, runId, subject, passed, read } = await hold(t, world, followUp);
+      const { rows, job, runId, subject, passed, read, reply } = await hold(t, world, followUp);
       const { id, evtKey, msgKey, turn, assignment } = job;
       assert.equal(turn.messageTs !== turn.threadTs, followUp);
       const changes = db.get('SELECT total_changes()');
       for (let i = 0; i < 2; i++) {
         assert.deepEqual(read(), { id, evtKey, msgKey, runId, turn, assignment });
+        assert.deepEqual(reply(), read());
         assert.equal(rows.heldWorkspaceTurn(runId), undefined);
         assert.equal(rows.getPendingByRunId(runId), undefined);
         assert.deepEqual(rows.listPending(10, 'legacy'), []);
@@ -101,6 +108,7 @@ for (const followUp of [false, true]) {
       const next = logic.restart('T1', channelId, 'U1');
       assert(next && next.channelId !== channelId);
       assert.equal(read(), undefined);
+      assert.equal(reply(), undefined);
     });
   });
 }
@@ -108,30 +116,140 @@ for (const followUp of [false, true]) {
 test('recheck a held send against the same person, grants and Agent revision after deciding access', async t => {
   await withWorld(async world => {
     const { stores, membershipId } = world;
-    const { job, read, authorize, subject, runId } = await hold(t, world);
+    const { job, read, reply, authorize, subject, runId } = await hold(t, world);
     assert(read());
     await stores.config.putAgentChannelGrant({
       workspaceId: 'T1', channelId: 'C1', agentId: subject.agentId, status: 'pending', createdByMembershipId: membershipId,
     });
     assert.equal(read(), undefined);
+    assert.equal(reply(), undefined);
     await stores.config.updateAgent(subject.agentId, { instructions: 'Updated.' }, job.assignment.agent.revision);
     const after = await authorize();
     assert(after);
     assert.equal(world.logic.heldWorkspaceTurn(runId, subject, after), undefined);
+    assert.equal(world.db.transaction(() => world.logic.heldWorkspaceReplyInTransaction(runId, subject, after)), undefined);
   });
 });
 
 test('suspending the member after authorization withholds the held send', async t => {
   await withWorld(async world => {
     const { stores, membershipId } = world;
-    const { read, authorize } = await hold(t, world);
+    const { read, reply, authorize } = await hold(t, world);
     const member = await stores.identity.getMembership(membershipId);
     assert(member && read());
     await stores.identity.setMembershipAccessOverlay({
       membershipId, organizationId: member.organizationId, accessStatus: 'suspended',
     });
     assert.equal(read(), undefined);
+    assert.equal(reply(), undefined);
     assert.equal(await authorize(), undefined);
+  });
+});
+
+test('a queued follow-up withholds the earlier reply while leaving the original usage hold intact', async t => {
+  await withWorld(async world => {
+    const { read, reply, rows, platformEnv } = await hold(t, world);
+    const original = read();
+    assert(original);
+    assert.equal((await world.send('next', 'Please check Wednesday.', { platformEnv })).outcome, 'accepted');
+    const next = world.enqueued[1];
+    assert(next && rows.runnerView(next.id).status === 'pending');
+    assert.equal(reply(), undefined);
+    assert.deepEqual(read(), original);
+  });
+});
+
+for (const kind of ['ephemeral', 'deleted']) {
+  test('a later ' + kind + ' message still withholds the reply', async t => {
+    await withWorld(async world => {
+      const { logic, channelId } = world;
+      const { read, reply, job } = await hold(t, world, true);
+      const original = read();
+      assert(original);
+      const bot = { workspaceId: 'T1', channelId, botUserId: 'UBOT' };
+      const post = logic.execute({
+        ...bot, op: 'post', threadTs: job.turn.threadTs, text: 'Checking.',
+        ...(kind === 'ephemeral' ? { ephemeralRecipient: 'U1' } : {}),
+      });
+      assert(post.ok && post.message);
+      const { ts } = post.message;
+      if (kind === 'deleted') assert(logic.execute({ ...bot, op: 'delete', ts }).ok);
+      assert.equal(logic.execute({ ...bot, op: 'message', ts }).ok, false);
+      assert.equal(reply(), undefined);
+      assert.deepEqual(read(), original);
+    });
+  });
+}
+
+test('a Stop reserved at admission withholds the reply even when the queue finds no turn to stop', async t => {
+  await withWorld(async world => {
+    const { db, channelId, membershipId } = world;
+    const { read, reply, rows, job, admittedAt } = await hold(t, world);
+    const original = read();
+    assert(original);
+    const store = new WebChatStoreLogic(attachStateDb(db), () => admittedAt, 1);
+    const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId, slackUserId: 'U1' };
+    const reservation = { key: 'stop', fingerprint: 'fingerprint', owner: 'first' };
+    const request = { op: 'answer', action: 'stop', person, ...reservation } as const;
+    assert.deepEqual(reply(store), original);
+    assert.deepEqual(store.panel(request), { ok: true, op: 'answer', state: 'reserved' });
+    assert.equal(reply(store), undefined);
+    const stop = store.retirement({
+      op: 'stop', workspaceId: 'T1', channelId, membershipId, reservation,
+      threadKey: turnStopThreadKey(job.turn, job.assignment),
+    }, request => rows.stopWebTurnInTransaction(request));
+    assert.deepEqual(stop, { op: 'stop', decision: { outcome: 'enqueue', undelivered: false }, target: WEB_STOP_NO_TURN });
+    const answer = '{"stopped":false}';
+    assert.deepEqual(store.panel({ ...request, answer }), { ok: true, op: 'answer', state: 'answered', answer });
+    assert.equal(db.get('SELECT stop_json FROM turn_jobs WHERE id = ?', job.id)?.stop_json, null);
+    const changes = db.get('SELECT total_changes()');
+    assert.equal(reply(store), undefined);
+    assert.deepEqual(read(), original);
+    assert.deepEqual(db.get('SELECT total_changes()'), changes);
+  });
+});
+
+test('earlier and unrelated Stops allow a reply until a request takes over the earlier Stop', async t => {
+  await withWorld(async world => {
+    const { read, reply, admittedAt, job, rows } = await hold(t, world);
+    const original = read();
+    assert(original);
+    let at = admittedAt - 1;
+    const store = new WebChatStoreLogic(attachStateDb(world.db), () => at, 1);
+    const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
+    const earlier = { op: 'answer', action: 'stop', person, key: 'prior', fingerprint: 'prior', owner: 'first' } as const;
+    const reserved = { ok: true, op: 'answer', state: 'reserved' };
+    assert.deepEqual(store.panel(earlier), reserved);
+    store.retirement({
+      op: 'stop', workspaceId: 'T1', channelId: world.channelId, membershipId: person.membershipId,
+      threadKey: turnStopThreadKey(job.turn, job.assignment), reservation: earlier,
+    }, request => rows.stopWebTurnInTransaction(request));
+    store.panel({ ...earlier, release: true });
+    at = admittedAt + 1;
+    for (const other of [{ workspaceId: 'T2' }, { agentId: 'agent_other' }, { membershipId: 'other' }]) {
+      assert.deepEqual(store.panel({ ...earlier, person: { ...person, ...other } }), reserved);
+    }
+    assert.deepEqual(store.panel({ ...earlier, key: 'press', action: 'press' }), reserved);
+    assert.deepEqual(reply(store), original);
+    // The same key still has its original creation time. Only its lease moved.
+    assert.deepEqual(store.panel({ ...earlier, owner: 'second' }), { ...reserved, target: WEB_STOP_NO_TURN });
+    assert.equal(reply(store), undefined);
+    assert.deepEqual(read(), original);
+  });
+});
+
+test('publication ends when Stop history may have expired and refuses a clock before admission', async t => {
+  await withWorld(async world => {
+    const { read, reply, admittedAt } = await hold(t, world);
+    const original = read();
+    assert(original);
+    const at = (delta: number) => reply(new WebChatStoreLogic(attachStateDb(world.db), () => admittedAt + delta, 1));
+    assert.equal(at(-1), undefined);
+    assert.equal(at(Number.NaN), undefined);
+    assert.deepEqual(at(0), original);
+    assert.deepEqual(at(WEB_CHAT_ANSWER_TTL_MS - 1), original);
+    assert.equal(at(WEB_CHAT_ANSWER_TTL_MS), undefined);
+    assert.deepEqual(read(), original);
   });
 });
 
@@ -168,6 +286,7 @@ test('unmatched Web Chat admissions and uncertain attempts remain held without r
       db.run(sql);
       const before = db.get('SELECT total_changes()');
       assert.equal(logic.heldWorkspaceTurn(runId, subject, passed), undefined, sql);
+      assert.equal(logic.heldWorkspaceReplyInTransaction(runId, subject, passed), undefined, sql);
       assert.deepEqual(db.get('SELECT total_changes()'), before, sql);
       db.exec('ROLLBACK TO original; RELEASE original');
     }
