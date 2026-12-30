@@ -2,9 +2,14 @@ import type { WebClient } from '@slack/web-api';
 
 import type { WebChatAccessInput } from '../web-chat/access.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
-import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver } from './installation-execution.ts';
+import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver, WebTurnIdentity } from './installation-execution.ts';
 import type { SlackTransport } from './transport/types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
+
+/** Only these fields cross from the job to the Web Chat confirmation. */
+export function webTurnSubject({ workspaceId, channelId, userId, actorMembershipId }: WebTurnIdentity, agentId: string) {
+  return actorMembershipId ? Object.freeze({ workspaceId, channelId, userId, actorMembershipId, agentId }) : undefined;
+}
 
 /**
  * The execution a resolver built, bound to the conversation it serves. For a

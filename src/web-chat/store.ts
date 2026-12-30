@@ -1,10 +1,13 @@
 import { answerBrowserActionInTransaction } from '../browser/actions.ts';
+import { readHeldWorkspaceJob } from '../slack/held-workspace-turn.ts';
+import { preserveSlackRichTextLinks } from '../slack/rich-text-links.ts';
+import { webTurnSubject } from '../slack/web-conversation-binding.ts';
 import { mintWebConversationId } from '../slack/web-conversation-id.ts';
 import { BUILD_WEB_CONVERSATION_LEVEL, WEB_TURN_NEEDS_LEVEL, webProposalConversation } from '../slack/web-conversation-support.ts';
 import { promisify } from '../state/async-facade.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import type { SqlParam, StateDb } from '../state/state-db.ts';
-import { sameAuthority, webChatAuthority } from './authority.ts';
+import { sameAuthority, webChatAuthority, webChatMembershipIsActive, type WebChatAuthorityFacts } from './authority.ts';
 import { drainUnsharedWebChatFiles, WEB_CHAT_STAGED_TTL_MS } from './file-sweep.ts';
 import { deleteWebChatMessageFiles, keepWebChatFile, readWebChatFile, shareWebChatFiles } from './files.ts';
 import { retireWebConversationsOf } from './retire.ts';
@@ -34,6 +37,8 @@ import type {
 const WEB_CHAT_REFUSED: WebChatResponse = { ok: false, error: 'channel_not_found' };
 
 type Row = Record<string, unknown>;
+type WebSubject = NonNullable<ReturnType<typeof webTurnSubject>>;
+type AuthoritySubject = Pick<WebChatConversation, 'workspaceId' | 'membershipId' | 'agentId' | 'slackUserId'>;
 type Failure = Extract<WebChatResponse, { ok: false }>;
 type Patch = Record<string, SqlParam>;
 
@@ -330,6 +335,55 @@ export class WebChatStoreLogic {
     });
   }
 
+  /** Only the coordinates the state owner needs to ask authorizeWebTurn. */
+  heldWorkspaceSubject(runId: string): WebSubject | undefined {
+    if (!this.supported) return;
+    const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
+    return job && webTurnSubject(job.turn, job.assignment.agentId);
+  }
+
+  /**
+   * State owner only, after authorizeWebTurn passed for this subject. Read
+   * the hold again with its original send and the still-live generation in
+   * one snapshot. The caller still has to match Work, the selected profile
+   * and the original execution before observing a result. A failed store
+   * read can throw. The caller must leave the hold in place on failure.
+   */
+  heldWorkspaceTurn(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    if (!this.supported || !expected || !passed) return;
+    return this.db.transaction(() => {
+      const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
+      if (!job) return;
+      const { turn, assignment } = job;
+      const { workspaceId, channelId, actorMembershipId, userId, agentId } = expected;
+      if (turn.workspaceId !== workspaceId || turn.channelId !== channelId || turn.actorMembershipId !== actorMembershipId ||
+          turn.userId !== userId || assignment.agentId !== agentId) return;
+      const conversation = this.live(workspaceId, channelId);
+      if (!conversation || conversation.agentId !== agentId || conversation.membershipId !== actorMembershipId ||
+          conversation.slackUserId !== userId || conversation.rootTs !== turn.threadTs) return;
+      const facts = this.authorityFacts(conversation, true);
+      if (!webChatMembershipIsActive(facts) || facts.agentRevision !== assignment.agent.revision ||
+          !sameAuthority(passed, webChatAuthority(facts))) return;
+      try {
+        const message = this.shown(conversation, turn.messageTs);
+        // Web sends keep the original text. The queued DM was normalized without Slack blocks.
+        if (message?.author !== userId || preserveSlackRichTextLinks(message.text, undefined) !== turn.text ||
+            message.files?.length ||
+            (message.threadTs ?? message.ts) !== turn.threadTs || !message.clientMessageId ||
+            !CLIENT_MESSAGE_ID.test(message.clientMessageId) ||
+            turn.eventId !== `web:${channelId}:${message.clientMessageId}`) return;
+        const record = this.sendRecord(conversation, turn.messageTs);
+        if (!record || 'judging' in record || record.admitted.turnId !== job.id ||
+            !Number.isSafeInteger(record.admitted.at) || record.admitted.browser !== undefined ||
+            record.admitted.proposal !== undefined) return;
+        return job;
+      } catch {
+        // An unreadable send cannot identify a held request.
+        return;
+      }
+    });
+  }
+
   /** What a person's send recorded on its message (WebSendRecord). Undefined for a send only stored. */
   private sendRecord(conversation: WebChatConversation, ts: string): WebSendRecord | undefined {
     return parsed<WebSendRecord>(
@@ -403,8 +457,13 @@ export class WebChatStoreLogic {
    * database now. A table that is missing reads as nothing, which matches no
    * authority a caller read.
    */
-  authority(conversation: Pick<WebChatConversation, 'workspaceId' | 'membershipId' | 'agentId' | 'slackUserId'>): WebChatAuthority {
+  authority(conversation: AuthoritySubject): WebChatAuthority {
+    return webChatAuthority(this.authorityFacts(conversation, false));
+  }
+
+  private authorityFacts(conversation: AuthoritySubject, strict: boolean): WebChatAuthorityFacts {
     const read = (sql: string, ...params: SqlParam[]): Row[] => {
+      if (strict) return this.db.all(sql, ...params);
       try {
         return this.db.all(sql, ...params);
       } catch {
@@ -428,7 +487,7 @@ export class WebChatStoreLogic {
        WHERE workspace_id = ? AND agent_id = ? ORDER BY channel_id`,
       conversation.workspaceId, conversation.agentId,
     );
-    return webChatAuthority({
+    return {
       membershipId: conversation.membershipId,
       slackUserId: conversation.slackUserId,
       membership: membership && {
@@ -441,7 +500,7 @@ export class WebChatStoreLogic {
       grants: grants.map((grant) => ({
         channelId: String(grant.channel_id), status: String(grant.status), revision: Number(grant.revision),
       })),
-    });
+    };
   }
 
   /**
