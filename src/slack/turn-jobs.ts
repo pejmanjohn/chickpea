@@ -64,7 +64,7 @@ import type { SlackThreadAgentTarget } from './flue-dispatch.ts';
 import type { SlackRuntimeDrainCounts } from '../config/state-rpc.ts';
 import type { SlackTurnRecoveryItem } from '../config/state-rpc.ts';
 import type { RunExecutionAuthority } from '../work/types.ts';
-import { CLAIM_TTL_MS } from './state-limits.ts';
+import { TURN_JOB_TTL_MS } from './state-limits.ts';
 import { validSlackTs, type NormalizedSlackTurn } from './types.ts';
 import type { UsagePersistenceEvent } from '../usage/runtime-recorder.ts';
 import type { SlackInteractionIntent } from './interaction-intent.ts';
@@ -207,7 +207,7 @@ export function oauthResumeTurnJobId(continuationId: string): string {
 
 // Terminal rows need only outlive Slack's redelivery horizon. Nonterminal rows
 // and their claims are retained until explicitly resolved and terminalized.
-export const TURN_JOB_TTL_MS = CLAIM_TTL_MS;
+export { TURN_JOB_TTL_MS };
 
 const SLACK_AGENT_BINDING_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const TURN_JOB_RECOVERY_BACKSTOP_MS = SLACK_AGENT_BINDING_TTL_MS;

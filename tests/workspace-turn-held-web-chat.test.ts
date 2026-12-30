@@ -6,7 +6,7 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { webTurnSubject } from '../src/slack/installation-execution.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
-import { TurnJobStoreLogic, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
+import { TURN_JOB_TTL_MS, TurnJobStoreLogic, turnStopThreadKey } from '../src/slack/turn-jobs.ts';
 import { configureWorkspaceTurnHost, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { WEB_CHAT_ANSWER_TTL_MS, WEB_STOP_NO_TURN, WebChatStoreLogic } from '../src/web-chat/store.ts';
@@ -71,14 +71,17 @@ async function hold(t: TestContext, world: World, followUp = false) {
   }
   const passed = await authorize();
   assert(passed);
-  const admittedAt = db.get(
-    "SELECT json_extract(send_json, '$.admitted.at') AS at FROM web_chat_messages WHERE channel_id = ? AND ts = ?",
+  const row = db.get(
+    "SELECT created_at, json_extract(send_json, '$.admitted.at') AS at FROM web_chat_messages WHERE channel_id = ? AND ts = ?",
     world.channelId, job.turn.messageTs,
-  )?.at;
-  assert(typeof admittedAt === 'number');
+  );
+  const admittedAt = row?.at;
+  const createdAt = row?.created_at;
+  assert(typeof admittedAt === 'number' && typeof createdAt === 'number');
   const read = () => logic.heldWorkspaceTurn(runId, subject, passed);
   const reply = (store = logic) => db.transaction(() => store.heldWorkspaceReplyInTransaction(runId, subject, passed));
-  return { rows, job, runId, subject, passed, read, reply, authorize, platformEnv, admittedAt };
+  const since = Math.min(admittedAt, createdAt, Number(job.turn.messageTs.replace('.', '').slice(0, -3)));
+  return { rows, job, runId, subject, passed, read, reply, authorize, platformEnv, admittedAt, since };
 }
 
 for (const followUp of [false, true]) {
@@ -211,10 +214,10 @@ test('a Stop reserved at admission withholds the reply even when the queue finds
 
 test('a Stop reserved before admission can still bind to no turn after the hold', async t => {
   await withWorld(async world => {
-    const { read, reply, admittedAt, job, rows } = await hold(t, world);
+    const { read, reply, admittedAt, since, job, rows } = await hold(t, world);
     const original = read();
     assert(original);
-    let at = admittedAt - 1;
+    let at = since - 1;
     const store = new WebChatStoreLogic(attachStateDb(world.db), () => at, 1);
     const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
     const earlier = { op: 'answer', action: 'stop', person, key: 'prior', fingerprint: 'prior', owner: 'first' } as const;
@@ -229,16 +232,18 @@ test('a Stop reserved before admission can still bind to no turn after the hold'
     const answer = '{"stopped":false}';
     assert.deepEqual(store.panel({ ...earlier, answer }), { ok: true, op: 'answer', state: 'answered', answer });
     assert.equal(reply(store), undefined);
+    world.db.run('UPDATE web_chat_answers SET target = NULL');
+    assert.equal(reply(store), undefined);
     assert.deepEqual(read(), original);
   });
 });
 
 test('a press on the same chat withholds the reply even without a newer message', async t => {
   await withWorld(async world => {
-    const { read, reply, admittedAt } = await hold(t, world);
+    const { read, reply, admittedAt, since } = await hold(t, world);
     const original = read();
     assert(original);
-    let at = admittedAt - 1;
+    let at = since - 1;
     const store = new WebChatStoreLogic(attachStateDb(world.db), () => at, 1);
     const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
     const press = { op: 'answer', action: 'press', person, key: 'prior', fingerprint: 'prior', owner: 'first' } as const;
@@ -259,33 +264,73 @@ test('a press on the same chat withholds the reply even without a newer message'
   });
 });
 
-test('a queued action on the same thread can have no message or action receipt', async t => {
+for (const kind of ['root', 'dm']) {
+  test('an action with only a queue record still counts under the ' + kind + ' key', async t => {
+    await withWorld(async world => {
+      const { db, channelId } = world;
+      const { read, reply, job, admittedAt, since } = await hold(t, world);
+      const original = read();
+      assert(original);
+      const key = 'T1:' + channelId + ':' + (kind === 'dm' ? 'dm' : job.turn.threadTs);
+      db.run(
+        `INSERT INTO turn_jobs (id, evt_key, msg_key, turn_json, assignment_json, thread_key, enqueued_at)
+         SELECT 'another', 'another-evt', 'another-msg', turn_json, assignment_json, ?, ?
+         FROM turn_jobs WHERE id = ?`,
+        key, since - 1, job.id,
+      );
+      assert.equal(reply(), undefined);
+      db.run("UPDATE turn_jobs SET delivered = 1 WHERE id = 'another'");
+      assert.deepEqual(reply(), original);
+      db.run("UPDATE turn_jobs SET enqueued_at = ? WHERE id = 'another'", admittedAt + 1);
+      assert.equal(reply(), undefined);
+      db.run("UPDATE turn_jobs SET thread_key = ? WHERE id = 'another'", 'T1:' + channelId + 'other:dm');
+      assert.deepEqual(reply(), original);
+      // Simulate an admission delayed by judging after message storage.
+      db.run("UPDATE web_chat_messages SET send_json = json_set(send_json, '$.admitted.at', ?)", admittedAt + 500);
+      db.run("UPDATE turn_jobs SET thread_key = ? WHERE id = 'another'", key);
+      const state = attachStateDb(db);
+      let now = admittedAt + 501;
+      const store = new WebChatStoreLogic(state, () => now, 1);
+      assert.equal(reply(store), undefined);
+      now += TURN_JOB_TTL_MS;
+      const queue = new TurnJobStoreLogic(state, () => now);
+      assert.equal(db.transaction(() => queue.enqueueInTransaction(job)), false);
+      assert.equal(db.get("SELECT 1 FROM turn_jobs WHERE id = 'another'"), undefined);
+      assert.equal(reply(store), undefined);
+      assert.deepEqual(read(), original);
+    });
+  });
+}
+
+test('an answered press during judging counts even before admission', async t => {
   await withWorld(async world => {
-    const { read, reply, job, admittedAt } = await hold(t, world);
+    const { read, reply, admittedAt } = await hold(t, world);
     const original = read();
-    const key = turnStopThreadKey(job.turn, job.assignment);
-    world.db.run(
-      `INSERT INTO turn_jobs (id, evt_key, msg_key, turn_json, assignment_json, thread_key, enqueued_at)
-       SELECT 'another', 'another-evt', 'another-msg', turn_json, assignment_json, ?, ?
-       FROM turn_jobs WHERE id = ?`,
-      key, admittedAt + 1, job.id,
-    );
-    assert.equal(reply(), undefined);
+    let now = admittedAt + 1;
+    world.db.run("UPDATE web_chat_messages SET send_json = json_set(send_json, '$.admitted.at', ?)", now + 500);
+    const store = new WebChatStoreLogic(attachStateDb(world.db), () => now, 1);
+    const person = { workspaceId: 'T1', agentId: 'agent_support', membershipId: world.membershipId, slackUserId: 'U1' };
+    const press = { op: 'answer', action: 'press', person, key: 'press', fingerprint: 'prior', owner: 'first' } as const;
+    assert.deepEqual(store.panel(press), { ok: true, op: 'answer', state: 'reserved' });
+    assert.deepEqual(store.panel({ ...press, answer: '{}' }), { ok: true, op: 'answer', state: 'answered', answer: '{}' });
+    now += 501;
+    assert.equal(reply(store), undefined);
     assert.deepEqual(read(), original);
   });
 });
 
-test('publication ends when Stop history may have expired and refuses a clock before admission', async t => {
+test('publication ends at the shorter retention limit and refuses a clock before admission', async t => {
   await withWorld(async world => {
-    const { read, reply, admittedAt } = await hold(t, world);
+    const { read, reply, admittedAt, since } = await hold(t, world);
     const original = read();
     assert(original);
-    const at = (delta: number) => reply(new WebChatStoreLogic(attachStateDb(world.db), () => admittedAt + delta, 1));
-    assert.equal(at(-1), undefined);
+    const at = (time: number) => reply(new WebChatStoreLogic(attachStateDb(world.db), () => time, 1));
+    assert.equal(at(admittedAt - 1), undefined);
     assert.equal(at(Number.NaN), undefined);
-    assert.deepEqual(at(0), original);
-    assert.deepEqual(at(WEB_CHAT_ANSWER_TTL_MS - 1), original);
-    assert.equal(at(WEB_CHAT_ANSWER_TTL_MS), undefined);
+    assert.deepEqual(at(admittedAt), original);
+    const end = since + Math.min(TURN_JOB_TTL_MS, WEB_CHAT_ANSWER_TTL_MS);
+    assert.deepEqual(at(end - 1), original);
+    assert.equal(at(end), undefined);
     assert.deepEqual(read(), original);
   });
 });
