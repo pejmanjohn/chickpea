@@ -19,6 +19,7 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
+import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
 import {
@@ -39,8 +40,12 @@ import { EVERY_PROVIDER_FUNDED } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
 type SavedMemory = 'current' | 'resumed' | 'cleared' | 'quarantined';
+type Launch = Pick<Parameters<typeof reconcile>[0]['binding'], 'tools' | 'uploads'>;
 
-async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory) {
+async function heldChat(
+  t: TestContext, owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory,
+  { tools, uploads }: Launch = { tools: [], uploads: [] },
+) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
@@ -182,7 +187,7 @@ async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platform
   }).admit();
   const memoryEpoch = stores.memory.getAgentMemory(agent.id).revision + 1;
   const projection = await prepareWorkspaceTurn({ env, read, selected, turn, assignment: plain, memoryEpoch });
-  const input = projection.input({ message, turnId, execution: { runId, executionId, fence } }, { tools: [] });
+  const input = projection.input({ message, turnId, execution: { runId, executionId, fence } }, { tools }, uploads);
   const target = workspaceTurnTarget(input);
   const { fence: _, ...address } = target;
   const receipt = { ...address, receiptId: 'original' };
@@ -195,7 +200,7 @@ async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platform
   const answer = { text: 'Tuesday.', returnedModel: null, usage: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } };
   const original = { target, route: input.route, actorId: membership.id, turnId, conversationKey: input.conversationKey };
   const request: Parameters<typeof reconcile>[0] = {
-    stores, env, runId, read, binding: { target, receipt, memoryEpoch, tools: [], uploads: [] },
+    stores, env, runId, read, binding: { target, receipt, memoryEpoch, tools, uploads },
     slack: createGatewaySlackTransport({
       workspaceId,
       async call(operation) {
@@ -275,9 +280,9 @@ type Publication = Parameters<typeof publish>[0];
 
 async function visibleChat(
   t: TestContext, expectedUrl?: string, platformUrl?: string, owner: SlackPresentationOwner = { kind: 'chickpea' },
-  memory?: SavedMemory,
+  memory?: SavedMemory, launch?: Launch,
 ) {
-  const held = await heldChat(t, owner, platformUrl, memory);
+  const held = await heldChat(t, owner, platformUrl, memory, launch);
   const persona = owner.kind === 'selected_agent' ? owner.persona : undefined;
   const completedAt = Date.now();
   const { request, db, turn, turnId, answer, original } = held;
@@ -601,9 +606,92 @@ for (const scenario of ['current', 'resumed', 'cleared', 'edited after usage', '
   });
 }
 
-for (const scenario of ['delivered', 'host reinstalled during grant', 'store replaced before consumption']) {
+// Use the ordinary declarations. Recovery must never mount a service or repeat the read.
+const declarations = wholeTurnReaders({
+  async service() { return assert.fail('Unexpected reader service'); },
+  async execute() { return assert.fail('Unexpected read'); },
+}).tools;
+const thread = declarations.find(tool => tool.name === 'read_slack_thread')!;
+const threadLaunch: Launch = { tools: [thread], uploads: [] };
+const originalThread = { reads: 'original_thread' } as const;
+
+for (const scenario of ['delivered', 'missing marker', 'marker without reader', 'read no longer current']) {
+  test('Web Chat publication after an original thread read / ' + scenario, async t => {
+    const launch = scenario === 'marker without reader' ? undefined : threadLaunch;
+    const w = await visibleChat(t, '', '', undefined, undefined, launch);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    const current = scenario !== 'read no longer current';
+    const request = { ...w.permission(current), ...(scenario !== 'missing marker' && originalThread) };
+    const delivered = scenario === 'delivered';
+    assert.equal(await publish(request), delivered ? 'delivered' : undefined);
+    assert.equal(w.claims(), Number(delivered || !current));
+    const after = w.snapshot();
+    if (!delivered) return assert.deepEqual(after, before);
+    assert.deepEqual(after.usage, before.usage);
+    assert.equal(after.usage.measurements.length, 1);
+    assert.equal(after.usage.measurements[0]?.runExecutionId, w.executionId);
+    assert.equal(w.request.stores.usage.getRunSteps(w.turnId), undefined);
+    assert(after.messages.ok && after.messages.messages?.length === 2);
+    assert.equal(after.messages.messages[1]?.text, w.answer.text);
+    assert.equal(after.publication, sha256HexNode(w.rendered));
+  });
+}
+
+test('withdrawal of the thread grant during consumption rolls back both the grant and reply', async t => {
+  const w = await visibleChat(t, '', '', undefined, undefined, threadLaunch);
+  assert.equal(await reconcile(w.request), 'recorded');
+  const before = w.snapshot();
+  const request: Publication = { ...w.permission(), ...originalThread };
+  const consume = request.consumeInTransaction;
+  request.consumeInTransaction = (...args) => {
+    const result = consume(...args);
+    delete request.reads;
+    return result;
+  };
+  assert.equal(await publish(request), undefined);
+  assert.equal(w.claims(), 1);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+// Descriptions and input schemas can change without changing the prompt.
+const unsupported: Record<string, Launch> = {
+  'other reader': { tools: [declarations.find(tool => tool.name === 'lookup_slack_user')!], uploads: [] },
+  'channel reader': { tools: [declarations.find(tool => tool.name === 'read_slack_channel')!], uploads: [] },
+  'duplicate reader': { tools: [thread, thread], uploads: [] },
+  'changed description': { tools: [{ ...thread, description: 'Read another thread.' }], uploads: [] },
+  'changed schema': { tools: [{ ...thread, inputSchema: {} }], uploads: [] },
+  upload: { tools: [thread], uploads: ['file:1'] },
+};
+for (const [scenario, launch] of Object.entries(unsupported)) {
+  test('usage can settle without opening Web Chat publication / ' + scenario, async t => {
+    const w = await visibleChat(t, '', '', undefined, undefined, launch);
+    const before = w.snapshot();
+    const { stores, env, runId, read, slack, binding, host, currentInTransaction } = w.request;
+    const openPublication = t.mock.fn(async () => undefined);
+    assert.equal(await recover({
+      stores, env, runId, read, slack: slack!, openPublication,
+      async openUsage() { return { binding, host, currentInTransaction, close() {} }; },
+    }), undefined);
+    assert.equal(openPublication.mock.callCount(), 0);
+    const after = w.snapshot();
+    assert.equal(after.usage.measurements.length, 1);
+    assert.deepEqual(after, { ...before, usage: after.usage });
+    assert.equal(await publish({ ...w.permission(), ...originalThread }), undefined);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.snapshot(), after);
+  });
+}
+
+for (const scenario of [
+  'delivered', 'original thread', 'missing marker', 'marker without reader', 'changed declaration', 'withdrawn marker',
+  'host reinstalled during grant', 'store replaced before consumption',
+]) {
   test('the installation owner recovers a Web Chat reply after reopening the store / ' + scenario, async t => {
-    const w = await visibleChat(t, agentOrigin, agentOrigin, { kind: 'selected_agent', persona: reader });
+    const withRead = ['original thread', 'missing marker', 'changed declaration', 'withdrawn marker'].includes(scenario);
+    const marker = scenario === 'marker without reader' || (withRead && scenario !== 'missing marker');
+    const w = await visibleChat(t, agentOrigin, agentOrigin, { kind: 'selected_agent', persona: reader },
+      undefined, withRead ? threadLaunch : undefined);
     assert.equal(await reconcile(w.request), 'recorded');
     const before = w.snapshot();
     const { env, runId, read, binding, host, currentInTransaction, slack } = w.request;
@@ -644,20 +732,30 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
           async openPublication(subject) {
             events.push('publish ' + subject.surface);
             if (scenario === 'host reinstalled during grant') configureWorkspaceTurnHost(registration);
-            return {
-              surface: 'web' as const, binding, publicationHost, consumeInTransaction, completedAt,
-              close() { events.push('closed'); },
+            const original = structuredClone(binding);
+            if (scenario === 'changed declaration') original.tools[0]!.description = 'Different declaration';
+            const permission = {
+              surface: 'web' as const, binding: original, publicationHost, consumeInTransaction, completedAt,
+              ...(marker && originalThread), close() { events.push('closed'); },
             };
+            if (scenario === 'withdrawn marker') {
+              permission.consumeInTransaction = (...args) => {
+                const result = consumeInTransaction(...args);
+                delete permission.reads;
+                return result;
+              };
+            }
+            return permission;
           },
         };
       },
     };
     configureWorkspaceTurnHost(registration);
     t.after(() => configureWorkspaceTurnHost(undefined));
-    const delivered = scenario === 'delivered';
+    const delivered = scenario === 'delivered' || scenario === 'original thread';
     assert.equal(await recoverOriginal(env, runId), delivered);
     assert(member.mock.callCount() > 0 && member.mock.calls.every(call => call.arguments[0] === w.turn.userId));
-    assert.equal(settlement.mock.callCount(), Number(scenario !== 'host reinstalled during grant'));
+    assert.equal(settlement.mock.callCount(), Number(delivered || scenario === 'store replaced before consumption' || scenario === 'withdrawn marker'));
     assert.equal(live !== stores, scenario === 'store replaced before consumption');
     const after = w.snapshot();
     if (delivered) {
@@ -669,6 +767,8 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
       assert.equal(reply.text, w.answer.text);
       assert.equal(after.publication, sha256HexNode(w.rendered));
       assert.deepEqual(after.usage, before.usage);
+      assert.equal(after.usage.measurements.length, 1);
+      assert.equal(stores.usage.getRunSteps(w.turnId), undefined);
       // A stale reference to a confirmed delivery cannot open either grant again.
       assert.equal(await recoverOriginal(env, runId), false);
       assert.deepEqual(w.snapshot(), after);
@@ -677,7 +777,7 @@ for (const scenario of ['delivered', 'host reinstalled during grant', 'store rep
     }
     assert.deepEqual(await Promise.all(pending), delivered ? [true, false] : [false]);
     assert.deepEqual(events, ['observe web', 'observed', 'publish web', 'closed']);
-    assert.equal(w.claims(), Number(delivered));
+    assert.equal(w.claims(), Number(delivered || scenario === 'withdrawn marker'));
     assert.equal(unexpected.mock.callCount(), 0);
   });
 }
