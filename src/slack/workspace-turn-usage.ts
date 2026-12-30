@@ -69,6 +69,36 @@ async function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: 
   return access === 'allowed' && authority ? { chat, subject, authority } : undefined;
 }
 
+// Necessary before the owner opens either grant. Only the original held
+// job and its currently authorized caller can observe this execution.
+export function undeliveredWorkspaceExecution(work: TagStateStores['work'], runId: RunId) {
+  const run = work.getRun(runId);
+  const web = run?.executionAuthority === 'legacy';
+  if (!run || run.kind !== 'interactive' || run.coordinatorKind !== 'interactive' ||
+      (run.executionAuthority !== 'legacy' && run.executionAuthority !== 'ledger') ||
+      (web ? run.status !== 'executing' || run.safeFailureCode !== null :
+        run.status !== 'recovery_required' ||
+        (run.safeFailureCode !== 'execution_lease_expired_after_submit' && run.safeFailureCode !== workspaceTurnRecovery)) ||
+      run.leaseOwner !== null || run.leaseUntil !== null || run.terminalDisposition !== null || run.settledAt !== null ||
+      run.recoveryResolutionKind !== null || run.recoveryResolvedAt !== null || run.deliveryStatus !== 'not_ready' ||
+      run.deliveryAttemptId !== null || run.deliveryMethod !== null || run.deliveryRef !== null || run.deliveryFinalizedAt !== null ||
+      run.policyApprovedOutputRef !== null || run.renderedPayloadRef !== null) return;
+  const attempts = work.listRunExecutions(run.id, 2);
+  const attempt = attempts[0];
+  if (attempts.length !== 1 || !attempt || attempt.id !== shadowRunExecutionId(run.id, 1) ||
+      attempt.attemptNumber !== 1 || attempt.fencingToken !== run.fencingToken || run.fencingToken !== 1 ||
+      attempt.executorKind !== 'agent' || attempt.canonicalModel !== antigravityModel ||
+      attempt.flueInstanceRef !== null || attempt.flueSubmissionRef !== null || attempt.providerAuthRoute !== null ||
+      attempt.modelCredentialRef !== null || attempt.modelCredentialVersion !== null ||
+      attempt.safeFailureCode !== null || attempt.safeDisagreementCode !== null) return;
+  const invoked = attempt.modelInvocationStatus === 'invoked' && attempt.outcome === 'pending' &&
+    attempt.rawSettlementStatus === null && attempt.finishedAt === null;
+  const settled = attempt.modelInvocationStatus === 'settled' && attempt.outcome === 'succeeded' &&
+    attempt.rawSettlementStatus === 'whole_turn_succeeded' && attempt.finishedAt !== null;
+  if ((!invoked && !settled) || !work.hasUndeliveredWorkspaceHistory(runId, settled)) return;
+  return { run, attempt, web };
+}
+
 // All stores belong to the same installation. Called synchronously under
 // its transaction, including at the final comparison before an insert.
 function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: number, purpose: Purpose) {
@@ -101,16 +131,10 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
       agent.credentialIncarnation !== assignment.agent.credentialIncarnation ||
       memory.agentId !== agent.id || memory.revision + 1 !== input.binding.memoryEpoch) return;
 
-  const run = work.getRun(runId);
-  if (!run || run.kind !== 'interactive' || run.coordinatorKind !== 'interactive' ||
-      run.executionAuthority !== (web ? 'legacy' : 'ledger') ||
-      (web ? run.status !== 'executing' || run.safeFailureCode !== null :
-        run.status !== 'recovery_required' ||
-        (run.safeFailureCode !== 'execution_lease_expired_after_submit' && run.safeFailureCode !== workspaceTurnRecovery)) ||
-      run.leaseOwner !== null || run.leaseUntil !== null || run.terminalDisposition !== null || run.settledAt !== null ||
-      run.recoveryResolutionKind !== null || run.recoveryResolvedAt !== null || run.deliveryStatus !== 'not_ready' ||
-      run.deliveryAttemptId !== null || run.deliveryMethod !== null || run.deliveryRef !== null || run.deliveryFinalizedAt !== null ||
-      run.policyApprovedOutputRef !== null || run.renderedPayloadRef !== null || !run.triggerContentRef || !run.preparedInputRef) return;
+  const execution = undeliveredWorkspaceExecution(work, runId);
+  if (!execution || execution.web !== !!web || execution.attempt.agentName !== agent.id) return;
+  const { run, attempt } = execution;
+  if (!run.triggerContentRef || !run.preparedInputRef) return;
   const binding = work.getBinding(run.bindingId);
   if (!binding || binding.lifecycle !== 'active' || binding.adapterKind !== 'slack' ||
       binding.workId !== run.workId || binding.sourceVisibility === 'unknown' ||
@@ -130,19 +154,6 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
   if (!trigger || trigger.body !== turn.text || trigger.sensitivity !== binding.sourceVisibility ||
       !prepared?.body?.trim() || prepared.sensitivity !== binding.sourceVisibility) return;
 
-  const attempts = work.listRunExecutions(run.id, 2);
-  const attempt = attempts[0];
-  if (attempts.length !== 1 || !attempt || attempt.id !== shadowRunExecutionId(run.id, 1) ||
-      attempt.attemptNumber !== 1 || attempt.fencingToken !== run.fencingToken || run.fencingToken !== 1 ||
-      attempt.agentName !== agent.id || attempt.executorKind !== 'agent' || attempt.canonicalModel !== antigravityModel ||
-      attempt.flueInstanceRef !== null || attempt.flueSubmissionRef !== null || attempt.providerAuthRoute !== null ||
-      attempt.modelCredentialRef !== null || attempt.modelCredentialVersion !== null ||
-      attempt.safeFailureCode !== null || attempt.safeDisagreementCode !== null) return;
-  const invoked = attempt.modelInvocationStatus === 'invoked' && attempt.outcome === 'pending' &&
-    attempt.rawSettlementStatus === null && attempt.finishedAt === null;
-  const settled = attempt.modelInvocationStatus === 'settled' && attempt.outcome === 'succeeded' &&
-    attempt.rawSettlementStatus === 'whole_turn_succeeded' && attempt.finishedAt !== null;
-  if ((!invoked && !settled) || !work.hasUndeliveredWorkspaceHistory(runId, settled)) return;
   return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
 }
 

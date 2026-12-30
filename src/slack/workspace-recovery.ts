@@ -1,0 +1,108 @@
+import { isDeepStrictEqual as same } from 'node:util';
+import { installationScopeOf } from '../config/installation-scope.ts';
+import { outsideTurnReads } from '../config/turn-reads.ts';
+import { InstallationBindingLogic } from '../identity/installation-binding.ts';
+import type { Publication } from './workspace-reply.ts';
+import { publishHeldWorkspaceSlackReply } from './workspace-slack-reply.ts';
+import {
+  reconcileWorkspaceTurnUsage, undeliveredWorkspaceExecution, type WorkspaceTurnRecovery,
+} from './workspace-turn-usage.ts';
+import { publishHeldWorkspaceWebReply } from './workspace-web-reply.ts';
+
+export type WorkspaceRecoverySubject = Readonly<{
+  installationId: string;
+  runId: Publication['runId'];
+  executionId: string;
+  surface: 'web' | 'slack';
+}>;
+
+type Grant = { close(): void | Promise<void> };
+type Observation = Grant & Pick<WorkspaceTurnRecovery, 'binding' | 'host' | 'currentInTransaction'>;
+type SlackPost = Pick<Parameters<typeof publishHeldWorkspaceSlackReply>[0], 'leaseOwner' | 'post'>;
+type Permission = Grant & Pick<Publication, 'binding' | 'publicationHost' | 'consumeInTransaction' | 'completedAt'> &
+  ({ surface: 'web' } | ({ surface: 'slack' } & SlackPost));
+
+interface Recovery extends Pick<Publication, 'env' | 'stores' | 'read' | 'runId' | 'slack' | 'now' | 'publicUrl' | 'productTelemetry'> {
+  /** Permit reading the original settlement. Core retains only its usage here. */
+  openUsage(subject: WorkspaceRecoverySubject): Promise<Observation | undefined>;
+  /** Independently authorize a first reply, with the original fees settled.
+   * The owner binds the exact render, destination and single-attempt sender. */
+  openPublication(subject: WorkspaceRecoverySubject): Promise<Permission | undefined>;
+}
+
+/**
+ * Installation owner only, for one original run after its writer retired.
+ * Both grants must check current access and expire independently of close.
+ * A slow or missing return can accompany a visible post. Neither permits
+ * another attempt. Inspect the durable records instead.
+ */
+export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered' | undefined> {
+  return outsideTurnReads(async () => {
+    try {
+      const { env, stores, runId, read, slack, now, productTelemetry, publicUrl, openUsage, openPublication } = request;
+      const scope = installationScopeOf(env);
+      if (!scope) return;
+      const { installationId } = scope;
+      const { db } = stores.config;
+      const installed = InstallationBindingLogic.read(db);
+      if (installed?.installationId !== installationId) return;
+      const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
+      if (web && !slack) return;
+      const chat = web ? await stores.webChat() : undefined;
+      // A held queue entry is only a prerequisite. Reconciliation and
+      // publication each verify the live member and original admission.
+      const inspect = () => db.transaction(() => {
+        if (!same(InstallationBindingLogic.read(db), installed)) return;
+        const original = undeliveredWorkspaceExecution(stores.work, runId);
+        if (!original || original.web !== web) return;
+        const held = web ? chat?.heldWorkspaceSubject(runId) : stores.turnJobs.heldWorkspaceTurn(runId);
+        if (held) return { original, held };
+      });
+      const initial = inspect();
+      if (!initial) return;
+      const subject: WorkspaceRecoverySubject = Object.freeze({
+        installationId, runId, executionId: initial.original.attempt.id, surface: web ? 'web' : 'slack',
+      });
+      const local = { env, stores, runId, read, ...(slack && { slack }), ...(now && { now }) };
+      const observation = await openUsage.call(request, subject);
+      if (!observation) return;
+      const closeUsage = observation.close;
+      if (typeof closeUsage !== 'function') return;
+      let launch: Observation['binding'];
+      try {
+        const { binding, host, currentInTransaction } = observation;
+        if (!same(inspect(), initial)) return;
+        launch = structuredClone(binding);
+        if (!await reconcileWorkspaceTurnUsage({ ...local, binding, host, currentInTransaction }) ||
+            !same(launch, binding)) return;
+      } finally {
+        // Do not open a second grant if closing the observation failed.
+        await closeUsage.call(observation);
+      }
+      if (launch.uploads.length || launch.memoryEpoch !== 1 || (web && launch.tools.length) ||
+          !same(inspect(), initial)) return;
+
+      const grant = await openPublication.call(request, subject);
+      if (!grant) return;
+      const closePublication = grant.close;
+      if (typeof closePublication !== 'function') return;
+      try {
+        const { binding, surface, completedAt, publicationHost, consumeInTransaction } = grant;
+        if (surface !== subject.surface || !same(binding, launch) || !same(inspect(), initial)) return;
+        const publication = {
+          ...local, binding, completedAt, publicationHost, consumeInTransaction,
+          ...(publicUrl !== undefined && { publicUrl }), ...(productTelemetry && { productTelemetry }),
+        };
+        if (web) return await publishHeldWorkspaceWebReply(publication);
+        if (surface === 'slack') {
+          const { leaseOwner, post } = grant;
+          return await publishHeldWorkspaceSlackReply({ ...publication, leaseOwner, post });
+        }
+      } finally {
+        try { await closePublication.call(grant); } catch { /* Closing cannot undo a confirmed delivery. */ }
+      }
+    } catch {
+      return;
+    }
+  });
+}
