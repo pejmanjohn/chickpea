@@ -184,8 +184,8 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
     if (kind === 'channel') {
       const destination = config.getChannel(workspaceId, channelId);
       const grant = config.listAgentChannelGrants(workspaceId, channelId).find(row => row.agentId === agent.id);
-      if (destination?.lifecycle !== 'active' || !destination.revision || grant?.status !== 'active' ||
-          !grant.revision || assignment.threadGuest) return;
+      if (destination?.lifecycle !== 'active' || !destination.revision || destination.revision !== assignment.channelRevision ||
+          grant?.status !== 'active' || !grant.revision || assignment.threadGuest) return;
       channel = {
         botUserId: speaker.kind === 'own_bot' ? speaker.botUserId : app.botUserId,
         revision: destination.revision, grantRevision: grant.revision,

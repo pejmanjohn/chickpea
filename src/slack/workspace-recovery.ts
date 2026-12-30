@@ -76,6 +76,18 @@ function guarded(host: Observation['host'], current: () => boolean): Observation
   };
 }
 
+function guardedChannel(channel: NonNullable<SlackPost['channel']>, current: () => boolean) {
+  const { reader, botUserId, grantRevision } = channel;
+  return {
+    botUserId, grantRevision,
+    reader: {
+      conversation: (id: string) => current() ? reader.conversation(id) : Promise.resolve({ ok: false }),
+      user: (id: string) => current() ? reader.user(id) : Promise.resolve({ ok: false }),
+      members: (id: string) => current() ? reader.members(id) : Promise.resolve({ ok: false, ids: [] }),
+    },
+  };
+}
+
 /**
  * Installation owner only, for one original run after its writer retired.
  * Both grants must check current access and expire independently of close.
@@ -157,7 +169,8 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         if (surface === 'slack') {
           const { leaseOwner, post, channel } = grant;
           return await publishHeldWorkspaceSlackReply({
-            ...publication, leaseOwner, post: post.bind(grant), ...(channel && { channel }),
+            ...publication, leaseOwner, post: post.bind(grant),
+            ...(channel && { channel: guardedChannel(channel, current) }),
           });
         }
       } finally {

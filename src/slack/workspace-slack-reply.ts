@@ -10,7 +10,7 @@ import { WorkStoreLogic } from '../work/store.ts';
 import { SlackStateLogic } from './claim-store.ts';
 import { localSlackPublicUrl } from './credentials.ts';
 import type { SlackRunPresentationV3 } from './run-presentations.ts';
-import { slackAgentThreadKey } from './thread-key.ts';
+import { slackAgentThreadKey, slackConversationKind } from './thread-key.ts';
 import { TurnJobStoreLogic } from './turn-jobs.ts';
 import { classifySlackUserForAdmission } from './user-classification.ts';
 import { parseSlackDeliveryRef, type PersistedSlackDeliveryReceipt } from './web-client-presenter.ts';
@@ -19,9 +19,10 @@ import { acknowledgeIntent, projectPost, stageIntent } from './workspace-slack-p
 
 interface SlackPublication extends Publication {
   leaseOwner: string;
-  /** Required for a channel. The owner binds these fresh reads and the
-   * one post to the same current app and original credential generation. */
-  channel?: MemoryScopeSlack;
+  /** The owner supplies the original bot and Agent grant, including for
+   * the main app. It binds these fresh reads and the single post to that
+   * same live credential generation, and rejects any reissued grant. */
+  channel?: Readonly<{ reader: MemoryScopeSlack; botUserId: string; grantRevision: number }>;
   /** A single attempt using the original verified Slack app and speaker.
    * The host must bind this exact port and destination to its grant, ensure
    * a current deadline, and never retry a possibly successful call. */
@@ -168,9 +169,12 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
         same(config.getWorkspaceInstallation(workspaceId), installation) &&
         same(usage.getOperationByRunId(runId), measured) && !usage.getRunSteps(job.id);
 
-      const { channel } = observed.original;
-      if (channel && (!input.channel ||
-          !await channelAccess(input.channel, job.turn, channel.botUserId, sensitivity === 'private', now))) return;
+      if (slackConversationKind(job.turn) !== 'im') {
+        const { channel } = observed.original;
+        const grant = input.channel;
+        if (!channel || !grant || grant.botUserId !== channel.botUserId || grant.grantRevision !== channel.grantRevision ||
+            !await channelAccess(grant.reader, job.turn, channel.botUserId, sensitivity === 'private', now)) return;
+      }
 
       const pending = commitTogether(db, tx => {
         const at = now();
