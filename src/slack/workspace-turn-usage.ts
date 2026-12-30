@@ -142,11 +142,7 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
     attempt.rawSettlementStatus === null && attempt.finishedAt === null;
   const settled = attempt.modelInvocationStatus === 'settled' && attempt.outcome === 'succeeded' &&
     attempt.rawSettlementStatus === 'whole_turn_succeeded' && attempt.finishedAt !== null;
-  const history = work.listAuditEvents(runId, 100).map(event => event.eventType);
-  if ((!invoked && !settled) || history.length >= 100 ||
-      history.some(type => type.startsWith('work.delivery_') || type === 'work.response_recorded') ||
-      history.filter(type => type === 'work.execution_invoked').length !== 1 ||
-      history.filter(type => type === 'work.execution_settled').length !== Number(settled)) return;
+  if ((!invoked && !settled) || !work.hasUndeliveredWorkspaceHistory(runId, settled)) return;
   return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
 }
 

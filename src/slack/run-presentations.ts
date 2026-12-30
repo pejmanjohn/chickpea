@@ -1,5 +1,6 @@
 import { NamedError } from '../core-error.ts';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { checkSlackBlocks } from './ui/block-kit-limits.ts';
 import { schemaInstallRequired, type StateDb } from '../state/state-db.ts';
@@ -1220,6 +1221,89 @@ export class SlackRunPresentationStoreLogic {
     const generation = Number(row.session_generation);
     validatePositiveInteger(generation, 'Session generation');
     return generation;
+  }
+
+  /**
+   * Installation owner only. In one synchronous transaction the caller
+   * checks the original held turn and response, claims its delivery lease,
+   * advances the presentation fence and records the pending answer. Stage
+   * that first post before claiming delivery. Any refusal must abort the
+   * entire transaction. Use the attached installation handle and one
+   * fixed clock for all three writes. A staged projection alone never
+   * permits a send.
+   */
+  stageWorkspacePost(input: {
+    original: SlackRunPresentationV3;
+    operationId: string;
+    runFencingToken: number;
+    leaseOwner: string;
+    leaseUntil: number;
+    authorityEpoch: number;
+  }): SlackRunPresentationV3 {
+    return this.db.transaction(() => {
+      const { original, operationId, runFencingToken, leaseOwner, leaseUntil, authorityEpoch } = input;
+      const at = this.now();
+      requireV3(original);
+      validateId(original.runId, 'Run id');
+      validateId(leaseOwner, 'Delivery lease owner');
+      validatePositiveInteger(leaseUntil, 'Delivery lease deadline');
+      validatePositiveInteger(authorityEpoch, 'Authority epoch');
+      validatePositiveInteger(original.projectionVersion, 'Projection version');
+      validatePositiveInteger(original.workBindingGeneration, 'Work binding generation');
+      validateNonNegativeInteger(at, 'Staging time');
+      if (this.db.schema !== 'attach' || leaseUntil <= at || runFencingToken !== 2 ||
+          (original.runFencingToken !== 0 && original.runFencingToken !== 1) ||
+          !Number.isSafeInteger(original.projectionVersion + 3) ||
+          original.updatedAt < original.createdAt || original.updatedAt > at ||
+          !allowsFirstWorkspacePost(original, operationId)) {
+        throw stateError('invalid_transition', 'The original presentation cannot start a workspace post.');
+      }
+      // Reproduce both ordinary transitions at the transaction's fixed
+      // clock. Matching just the version could accept a different terminal,
+      // owner, thread, activity or plan at the same fence.
+      const advanced = nextPresentation(original, { kind: 'advance_run_fence', runFencingToken }, at);
+      const expected = nextPresentation(advanced, {
+        kind: 'record_terminal_delivery_intent', operationId, result: 'answer',
+      }, at);
+      const row = this.getRow(original.runId);
+      if (!row || !isDeepStrictEqual(decodePresentation(row), expected) ||
+          this.getLatestThreadSessionGeneration(original.root) !== original.sessionGeneration) {
+        throw stateError('identity_conflict', 'The workspace post no longer owns this presentation.');
+      }
+
+      requireV3(expected);
+      // Use the existing non-streaming terminal transition. It records
+      // intent only. The actual method belongs to the Work delivery.
+      const next = nextPresentation(expected, { kind: 'mark_file_share_intent' }, at);
+      requireV3(next);
+      const updated = this.db.run(
+        `UPDATE slack_run_presentations
+         SET projection_version = ?, stream_state = 'fallback', presentation_json = ?
+         WHERE run_id = ? AND binding_generation = ? AND run_fencing_token = ?
+           AND projection_version = ? AND stream_state = 'absent' AND message_ts IS NULL
+           AND finalized_at IS NULL AND hard_expires_at > ? AND repair_required = 1
+           AND created_at = ? AND updated_at = ? AND presentation_json = ?
+           AND EXISTS (
+             SELECT 1 FROM runs r JOIN bindings b ON b.id = r.binding_id
+             JOIN works w ON w.id = b.work_id AND w.id = r.work_id
+             WHERE r.id = ? AND r.binding_id = ? AND b.generation = ?
+               AND b.adapter_kind = 'slack' AND b.lifecycle = 'active' AND w.lifecycle = 'open'
+               AND r.execution_authority = 'ledger' AND r.coordinator_kind = 'interactive'
+               AND r.status = 'response_ready' AND r.delivery_status = 'not_ready'
+               AND r.delivery_attempt_id IS NULL AND r.authority_epoch = ?
+               AND r.fencing_token = ? AND r.lease_owner = ? AND r.lease_until = ?
+           )`,
+        next.projectionVersion, JSON.stringify(next),
+        original.runId, original.workBindingGeneration, runFencingToken, expected.projectionVersion,
+        at, original.createdAt, at, row.presentation_json,
+        original.runId, original.bindingId, original.workBindingGeneration,
+        authorityEpoch, runFencingToken, leaseOwner, leaseUntil,
+      );
+      if (updated.changes !== 1 || !isDeepStrictEqual(this.get(original.runId), next)) {
+        throw stateError('identity_conflict', 'The workspace delivery lease or presentation changed.');
+      }
+      return next;
+    });
   }
 
   transition(input: SlackPresentationTransitionInput): SlackPresentationTransitionResult {
@@ -3798,6 +3882,31 @@ function v3RepairRequired(presentation: SlackRunPresentationV3): boolean {
   return receipts.some((receipt) =>
     receipt !== undefined && receipt.certainty !== 'acknowledged'
   );
+}
+
+// An acknowledged opening status may already be visible. A suggested
+// plan carries no native task chunks until one of its tasks changes.
+function allowsFirstWorkspacePost(p: SlackRunPresentationV3, operationId: string): boolean {
+  const { agentSession: session, currentActivity: activity, progressiveEligibility: eligibility } = p;
+  return isDeepStrictEqual(p.compatibility, { sourceSchemaVersion: 3 }) &&
+    (p.owner.kind === 'agent_app' || p.owner.kind === 'selected_agent') &&
+    (p.lifecyclePhase === 'admitted' || p.lifecyclePhase === 'active') &&
+    isDeepStrictEqual(p.stream, { state: 'absent', acknowledgedByteLength: 0, slackAppendCursor: 0 }) &&
+    isDeepStrictEqual(p.terminalDelivery, { state: 'none' }) &&
+    isDeepStrictEqual(p.cleanup, { state: 'not_required' }) &&
+    p.continuations === undefined && p.midRunReplies === undefined && p.repair === undefined && !p.repairRequired &&
+    (!p.title || p.title.outcome === 'set' || p.title.outcome === 'failed') &&
+    (!p.plan || p.plan.tasks.every(task =>
+      task.status === 'pending' && task.outcome === undefined && task.detail === undefined)) &&
+    p.telemetry?.firstProgressiveEffectAt === undefined &&
+    isDeepStrictEqual(p.progressiveIntent, { status: 'unresolved' }) &&
+    (eligibility.status === 'pending' || (eligibility.status === 'frozen' && eligibility.allowed === false)) &&
+    session.desired === 'processing' && session.disposition === undefined &&
+    ((session.acknowledged === 'processing' && session.operation?.certainty === 'acknowledged') ||
+      (session.acknowledged === 'none' && session.operation === undefined)) &&
+    isDeepStrictEqual(p.activityProjection, { surface: 'assistant_status', state: 'visible' }) &&
+    activity?.generation === p.sessionGeneration && activity.operation.certainty === 'acknowledged' &&
+    activity.operation.operationId !== operationId && session.operation?.operationId !== operationId;
 }
 
 /** An admitted V3 presentation nothing has been shown for or intended through yet. */

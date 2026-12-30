@@ -9,6 +9,7 @@ import { tableExists } from '../state/schema-links.ts';
 import { openStateDb, resolveStateDbPath } from '../state/node-state-db.ts';
 import { inspectStateDbIntegrity, schemaInstallRequired, type StateDb } from '../state/state-db.ts';
 import { installWorkMigrations } from './migrations.ts';
+import { opaqueId } from './opaque-id.ts';
 import { runBodyExpiry } from './retention.ts';
 import {
   WorkStateError,
@@ -588,83 +589,166 @@ export class WorkStoreLogic {
     validateClaimNextInput(input);
     return this.db.transaction(() => {
       this.reconcileExpiredInteractiveLeases(input.claimedAt, input.authorityEpoch);
-      // One ordering key can span Bindings, each with its own sequence.
-      // Use SQLite insertion order within the key, since clocks can tie or
-      // go backwards. Honor an existing lease unconditionally and finish
-      // previously claimed work first, even if an older coordinator chose
-      // a different head. Creation time still schedules independent keys.
-      const row = this.db.get(
-        `SELECT r.id
-         FROM runs r
-         INNER JOIN bindings b ON b.id = r.binding_id
-         WHERE r.executor_selection_ref IS NULL
-           AND r.execution_authority = 'ledger'
-           AND r.coordinator_kind = 'interactive'
-           AND r.authority_epoch = ?
-           AND r.status IN ('admitted', 'queued', 'input_ready', 'response_ready')
-           AND r.lease_owner IS NULL
-           AND b.lifecycle = 'active'
-           AND NOT EXISTS (
-             SELECT 1
-             FROM runs prior
-             INNER JOIN bindings prior_binding ON prior_binding.id = prior.binding_id
-             WHERE prior.id <> r.id
-               AND prior_binding.ordering_key = b.ordering_key
-               AND (prior.executor_selection_ref IS NOT NULL OR
-                    (prior.execution_authority = 'ledger' AND prior.authority_epoch = r.authority_epoch))
-               AND prior.status <> 'settled'
-               AND (
-                 prior.lease_owner IS NOT NULL OR
-                 (prior.fencing_token = 0, prior.rowid) < (r.fencing_token = 0, r.rowid)
-               )
-           )
-         ORDER BY r.created_at, r.id
-         LIMIT 1`,
-        input.authorityEpoch,
-      );
-      if (!row) return undefined;
-      const run = requiredRun(this.getRun(String(row.id) as RunId));
-      const phase = run.status === 'response_ready' ? 'delivery' : 'execute';
-      const fencingToken = run.fencingToken + 1;
-      const leaseUntil = input.claimedAt + input.leaseDurationMs;
-      const nextStatus = run.status === 'admitted' || run.status === 'queued'
-        ? 'preparing_input'
-        : run.status;
-      const updated = this.db.run(
-        `UPDATE runs
-         SET status = ?, lease_owner = ?, lease_until = ?, fencing_token = ?, updated_at = ?
-         WHERE id = ? AND fencing_token = ? AND lease_owner IS NULL`,
-        nextStatus,
-        input.ownerId,
-        leaseUntil,
-        fencingToken,
-        input.claimedAt,
-        run.id,
-        run.fencingToken,
-      );
-      if (updated.changes !== 1) return undefined;
-      const claimed = requiredRun(this.getRun(run.id));
-      this.appendLifecycleAudit(
-        'work.run_claimed',
-        claimed.id,
-        input.claimedAt,
-        {
-          runId: claimed.id,
-          phase,
-          fencingToken: String(fencingToken),
-        },
-        `${claimed.id}:${fencingToken}`,
-      );
-      return {
-        work: requiredWork(this.getWork(claimed.workId)),
-        binding: requiredBinding(this.getBinding(claimed.bindingId)),
-        run: claimed,
-        phase,
-        fencingToken,
-        leaseOwner: input.ownerId,
-        leaseUntil,
-      };
+      const run = this.interactiveHead(input.authorityEpoch);
+      return run && this.leaseInteractiveRun(run, input);
     });
+  }
+
+  /**
+   * Local installation owner only. The caller must check the original job,
+   * usage, fee, writer retirement and exact approved payload in this same
+   * transaction. Authorization is a synchronous read. Stage only the
+   * matching presentation, with no external work. Once a response is
+   * recorded every failure must abort the transaction. A caller lending
+   * its own transaction must propagate any exception. A lost return is
+   * never permission to dispatch or to try a second claim.
+   */
+  claimHeldWorkspaceDelivery(
+    input: { response: RecordRunResponseInput; lease: ClaimNextInteractiveRunInput; attemptId: string },
+    authorize: (run: RunRecord, execution: RunExecutionRecord) => boolean,
+    stage: (claim: InteractiveRunClaim) => boolean,
+  ): InteractiveRunClaim | undefined {
+    const { attemptId } = input;
+    const response = { ...input.response };
+    const lease = { ...input.lease };
+    validateRecordRunResponse(response);
+    validateClaimNextInput(lease);
+    const { runId, recordedAt } = response;
+    // Leave room for one Slack request and its acknowledgement.
+    if (response.fencingToken !== 1 || !response.executionId || recordedAt !== lease.claimedAt ||
+        lease.leaseDurationMs <= 15_000 || !Number.isSafeInteger(recordedAt + lease.leaseDurationMs) ||
+        attemptId !== opaqueId('delivery', runId + ':2:persisted') ||
+        typeof authorize !== 'function' || typeof stage !== 'function') return;
+    return this.db.transaction(() => {
+      // Never run the general expired-lease sweep when targeting a single reply.
+      const run = this.interactiveHead(lease.authorityEpoch, runId);
+      if (!run || run.kind !== 'interactive' || run.fencingToken !== 1 || run.leaseUntil !== null ||
+          (run.safeFailureCode !== 'execution_lease_expired_after_submit' &&
+           run.safeFailureCode !== 'workspace_turn_reconciliation_required') ||
+          !run.triggerContentRef || !run.preparedInputRef || run.policyApprovedOutputRef !== null ||
+          run.renderedPayloadRef !== null || run.deliveryStatus !== 'not_ready' || run.deliveryMethod !== null ||
+          run.deliveryAttemptId !== null || run.deliveryRef !== null || run.deliveryFinalizedAt !== null ||
+          run.terminalDisposition !== null || run.settledAt !== null || run.recoveryResolutionKind !== null ||
+          run.recoveryResolvedAt !== null || run.recoveryRequestId !== null || run.updatedAt > recordedAt) return;
+      const binding = this.getBinding(run.bindingId);
+      if (!binding || binding.workId !== run.workId || binding.adapterKind !== 'slack' ||
+          binding.sourceVisibility !== response.sensitivity || this.getWork(run.workId)?.lifecycle !== 'open' ||
+          !this.getContent(run.triggerContentRef, recordedAt) || !this.getContent(run.preparedInputRef, recordedAt)) return;
+      const attempts = this.listRunExecutions(runId, 2);
+      const execution = attempts[0];
+      if (!execution || attempts.length !== 1 || execution.id !== response.executionId ||
+          execution.attemptNumber !== 1 || execution.fencingToken !== 1 || execution.executorKind !== 'agent' ||
+          execution.flueInstanceRef !== null || execution.flueSubmissionRef !== null ||
+          execution.outcome !== 'succeeded' || execution.modelInvocationStatus !== 'settled' ||
+          execution.rawSettlementStatus !== 'whole_turn_succeeded' ||
+          execution.rawSettlementRef !== opaqueId('settlement', execution.id + ':whole_turn_succeeded') ||
+          execution.safeDisagreementCode !== null || execution.safeFailureCode !== null ||
+          execution.finishedAt === null || execution.finishedAt < execution.startedAt || execution.finishedAt > recordedAt) return;
+      if (!this.hasUndeliveredWorkspaceHistory(runId, true) || authorize({ ...run }, { ...execution }) !== true) return;
+
+      const ready = this.writeFirstResponse(run, response);
+      const claim = this.leaseInteractiveRun(ready, lease);
+      if (!claim || claim.phase !== 'delivery' || claim.fencingToken !== 2 ||
+          stage(structuredClone(claim)) !== true) {
+        throw workError('work_transition_invalid', 'Held reply could not be staged.');
+      }
+      const pending = this.startDeliveryInTransaction({
+        runId, fencingToken: claim.fencingToken, method: 'slack_chat_post_message', attemptId, startedAt: recordedAt,
+      }, current => current.deliveryStatus === 'not_ready' && current.deliveryAttemptId === null &&
+        current.leaseOwner === claim.leaseOwner && current.leaseUntil === claim.leaseUntil &&
+        current.policyApprovedOutputRef === ready.policyApprovedOutputRef &&
+        current.renderedPayloadRef === ready.renderedPayloadRef);
+      if (pending?.deliveryStatus !== 'pending' || pending.deliveryAttemptId !== attemptId) {
+        throw workError('work_transition_invalid', 'Held reply could not be claimed.');
+      }
+      return { ...claim, run: pending };
+    });
+  }
+
+  private interactiveHead(authorityEpoch: number, heldId?: RunId): RunRecord | undefined {
+    // One ordering key can span Bindings, each with its own sequence.
+    // Use SQLite insertion order within the key, since clocks can tie or
+    // go backwards. Honor an existing lease unconditionally and finish
+    // previously claimed work first, even if an older coordinator chose
+    // a different head. Creation time still schedules independent keys.
+    const eligible = heldId === undefined
+      ? "r.status IN ('admitted', 'queued', 'input_ready', 'response_ready')"
+      : "r.status = 'recovery_required' AND r.id = ?";
+    const row = this.db.get(
+      `SELECT r.id
+       FROM runs r
+       INNER JOIN bindings b ON b.id = r.binding_id
+       WHERE r.executor_selection_ref IS NULL
+         AND r.execution_authority = 'ledger'
+         AND r.coordinator_kind = 'interactive'
+         AND r.authority_epoch = ?
+         AND ${eligible}
+         AND r.lease_owner IS NULL
+         AND b.lifecycle = 'active'
+         AND NOT EXISTS (
+           SELECT 1
+           FROM runs prior
+           INNER JOIN bindings prior_binding ON prior_binding.id = prior.binding_id
+           WHERE prior.id <> r.id
+             AND prior_binding.ordering_key = b.ordering_key
+             AND (prior.executor_selection_ref IS NOT NULL OR
+                  (prior.execution_authority = 'ledger' AND prior.authority_epoch = r.authority_epoch))
+             AND prior.status <> 'settled'
+             AND (
+               prior.lease_owner IS NOT NULL OR
+               (prior.fencing_token = 0, prior.rowid) < (r.fencing_token = 0, r.rowid)
+             )
+         )
+       ORDER BY r.created_at, r.id
+       LIMIT 1`,
+      authorityEpoch,
+      ...(heldId === undefined ? [] : [heldId]),
+    );
+    if (!row) return undefined;
+    return requiredRun(this.getRun(String(row.id) as RunId));
+  }
+
+  private leaseInteractiveRun(run: RunRecord, input: ClaimNextInteractiveRunInput): InteractiveRunClaim | undefined {
+    const phase = run.status === 'response_ready' ? 'delivery' : 'execute';
+    const fencingToken = run.fencingToken + 1;
+    const leaseUntil = input.claimedAt + input.leaseDurationMs;
+    const nextStatus = run.status === 'admitted' || run.status === 'queued'
+      ? 'preparing_input'
+      : run.status;
+    const updated = this.db.run(
+      `UPDATE runs
+       SET status = ?, lease_owner = ?, lease_until = ?, fencing_token = ?, updated_at = ?
+       WHERE id = ? AND fencing_token = ? AND lease_owner IS NULL`,
+      nextStatus,
+      input.ownerId,
+      leaseUntil,
+      fencingToken,
+      input.claimedAt,
+      run.id,
+      run.fencingToken,
+    );
+    if (updated.changes !== 1) return undefined;
+    const claimed = requiredRun(this.getRun(run.id));
+    this.appendLifecycleAudit(
+      'work.run_claimed',
+      claimed.id,
+      input.claimedAt,
+      {
+        runId: claimed.id,
+        phase,
+        fencingToken: String(fencingToken),
+      },
+      `${claimed.id}:${fencingToken}`,
+    );
+    return {
+      work: requiredWork(this.getWork(claimed.workId)),
+      binding: requiredBinding(this.getBinding(claimed.bindingId)),
+      run: claimed,
+      phase,
+      fencingToken,
+      leaseOwner: input.ownerId,
+      leaseUntil,
+    };
   }
 
   renewRunLease(input: RenewRunLeaseInput): RunRecord {
@@ -1276,37 +1360,41 @@ export class WorkStoreLogic {
         }
         requireCurrentFence(run, execution, input.fencingToken);
       }
-      const approved = this.putContentInTransaction({
-        sensitivity: input.sensitivity,
-        body: input.approvedOutput,
-        createdAt: input.recordedAt,
-      });
-      const rendered = this.putContentInTransaction({
-        sensitivity: input.sensitivity,
-        body: input.renderedPayload,
-        createdAt: input.recordedAt,
-      });
-      this.assertRunContentSensitivity(run, approved);
-      this.assertRunContentSensitivity(run, rendered);
-      this.db.run(
-        `UPDATE runs SET policy_approved_output_ref = ?, rendered_payload_ref = ?,
-           status = 'response_ready', delivery_status = 'not_ready', updated_at = ?
-         WHERE id = ? AND fencing_token = ?`,
-        approved.ref,
-        rendered.ref,
-        input.recordedAt,
-        input.runId,
-        input.fencingToken,
-      );
-      this.appendLifecycleAudit(
-        'work.response_recorded',
-        input.runId,
-        input.recordedAt,
-        { runId: input.runId },
-        rendered.ref,
-      );
-      return requiredRun(this.getRun(input.runId));
+      return this.writeFirstResponse(run, input);
     });
+  }
+
+  private writeFirstResponse(run: RunRecord, input: RecordRunResponseInput): RunRecord {
+    const approved = this.putContentInTransaction({
+      sensitivity: input.sensitivity,
+      body: input.approvedOutput,
+      createdAt: input.recordedAt,
+    });
+    const rendered = this.putContentInTransaction({
+      sensitivity: input.sensitivity,
+      body: input.renderedPayload,
+      createdAt: input.recordedAt,
+    });
+    this.assertRunContentSensitivity(run, approved);
+    this.assertRunContentSensitivity(run, rendered);
+    this.db.run(
+      `UPDATE runs SET policy_approved_output_ref = ?, rendered_payload_ref = ?,
+         status = 'response_ready', delivery_status = 'not_ready', updated_at = ?
+       WHERE id = ? AND fencing_token = ?`,
+      approved.ref,
+      rendered.ref,
+      input.recordedAt,
+      input.runId,
+      input.fencingToken,
+    );
+    this.appendLifecycleAudit(
+      'work.response_recorded',
+      input.runId,
+      input.recordedAt,
+      { runId: input.runId },
+      rendered.ref,
+    );
+    return requiredRun(this.getRun(input.runId));
   }
 
   startRunDelivery(input: StartRunDeliveryInput): RunRecord {
@@ -1321,38 +1409,40 @@ export class WorkStoreLogic {
 
   private recordDeliveryStart(input: StartRunDeliveryInput, authorized?: (run: RunRecord) => boolean) {
     validateStartDelivery(input);
-    return this.db.transaction(() => {
-      const run = requiredRun(this.getRun(input.runId));
-      requireRunFence(run, input.fencingToken);
-      if (authorized && (run.status !== 'response_ready' || !['not_ready', 'failed'].includes(run.deliveryStatus) ||
-          run.deliveryAttemptId === input.attemptId || authorized(run) !== true)) return undefined;
-      if (run.deliveryStatus === 'pending' && run.deliveryAttemptId === input.attemptId) {
-        if (run.deliveryMethod === input.method) return run;
-        throw workError('work_delivery_conflict', 'Delivery attempt method changed.');
-      }
-      if (run.status !== 'response_ready' || !['not_ready', 'failed'].includes(run.deliveryStatus)) {
-        throw workError('work_transition_invalid', 'Run is not ready for delivery.');
-      }
-      this.db.run(
-        `UPDATE runs SET delivery_status = 'pending', delivery_method = ?,
-           delivery_attempt_id = ?, delivery_ref = NULL, delivery_finalized_at = NULL,
-           safe_failure_code = NULL, updated_at = ?
-         WHERE id = ? AND fencing_token = ?`,
-        input.method,
-        input.attemptId,
-        input.startedAt,
-        input.runId,
-        input.fencingToken,
-      );
-      this.appendLifecycleAudit(
-        'work.delivery_started',
-        input.runId,
-        input.startedAt,
-        { deliveryAttemptId: input.attemptId, runId: input.runId },
-        input.attemptId,
-      );
-      return requiredRun(this.getRun(input.runId));
-    });
+    return this.db.transaction(() => this.startDeliveryInTransaction(input, authorized));
+  }
+
+  private startDeliveryInTransaction(input: StartRunDeliveryInput, authorized?: (run: RunRecord) => boolean) {
+    const run = requiredRun(this.getRun(input.runId));
+    requireRunFence(run, input.fencingToken);
+    if (authorized && (run.status !== 'response_ready' || !['not_ready', 'failed'].includes(run.deliveryStatus) ||
+        run.deliveryAttemptId === input.attemptId || authorized(run) !== true)) return undefined;
+    if (run.deliveryStatus === 'pending' && run.deliveryAttemptId === input.attemptId) {
+      if (run.deliveryMethod === input.method) return run;
+      throw workError('work_delivery_conflict', 'Delivery attempt method changed.');
+    }
+    if (run.status !== 'response_ready' || !['not_ready', 'failed'].includes(run.deliveryStatus)) {
+      throw workError('work_transition_invalid', 'Run is not ready for delivery.');
+    }
+    this.db.run(
+      `UPDATE runs SET delivery_status = 'pending', delivery_method = ?,
+         delivery_attempt_id = ?, delivery_ref = NULL, delivery_finalized_at = NULL,
+         safe_failure_code = NULL, updated_at = ?
+       WHERE id = ? AND fencing_token = ?`,
+      input.method,
+      input.attemptId,
+      input.startedAt,
+      input.runId,
+      input.fencingToken,
+    );
+    this.appendLifecycleAudit(
+      'work.delivery_started',
+      input.runId,
+      input.startedAt,
+      { deliveryAttemptId: input.attemptId, runId: input.runId },
+      input.attemptId,
+    );
+    return requiredRun(this.getRun(input.runId));
   }
 
   private recoveredTerminalDisposition(runId: RunId): 'succeeded' | 'failed' {
@@ -1776,6 +1866,21 @@ export class WorkStoreLogic {
       });
       return requiredRun(this.getRun(input.runId));
     });
+  }
+
+  // A long turn can renew its lease many times. Check the full history
+  // for this run without paging past a prior reply or losing its invocation.
+  hasUndeliveredWorkspaceHistory(runId: RunId, settled: boolean): boolean {
+    if (!this.getRun(runId)) return false;
+    const counts = this.db.get(
+      `SELECT COUNT(CASE WHEN event_type = 'work.execution_invoked' THEN 1 END) AS invocations,
+              COUNT(CASE WHEN event_type = 'work.execution_settled' THEN 1 END) AS settlements,
+              COUNT(CASE WHEN event_type = 'work.response_recorded' OR event_type GLOB 'work.delivery_*'
+                         THEN 1 END) AS responses
+       FROM audit_events WHERE domain = 'work' AND subject_id = ?`,
+      runId,
+    );
+    return counts?.invocations === 1 && counts.settlements === Number(settled) && counts.responses === 0;
   }
 
   listAuditEvents(runId: RunId, limit = 100): AuditEvent[] {
