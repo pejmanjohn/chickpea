@@ -1,6 +1,7 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { requireInstallationScope } from '../config/installation-scope.ts';
 import { outsideTurnReads } from '../config/turn-reads.ts';
+import { memoryConversationMatches, type MemoryScopeSlack } from '../memory/scope.ts';
 import { sha256HexNode } from '../security/digest.ts';
 import type { StateDb } from '../state/state-db.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
@@ -11,12 +12,16 @@ import { localSlackPublicUrl } from './credentials.ts';
 import type { SlackRunPresentationV3 } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
 import { TurnJobStoreLogic } from './turn-jobs.ts';
+import { classifySlackUserForAdmission } from './user-classification.ts';
 import { parseSlackDeliveryRef, type PersistedSlackDeliveryReceipt } from './web-client-presenter.ts';
 import { commitTogether, completeReply, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
 import { acknowledgeIntent, projectPost, stageIntent } from './workspace-slack-presentation.ts';
 
 interface SlackPublication extends Publication {
   leaseOwner: string;
+  /** Required for a channel. The owner binds these fresh reads and the
+   * one post to the same current app and original credential generation. */
+  channel?: MemoryScopeSlack;
   /** A single attempt using the original verified Slack app and speaker.
    * The host must bind this exact port and destination to its grant, ensure
    * a current deadline, and never retry a possibly successful call. */
@@ -24,6 +29,36 @@ interface SlackPublication extends Publication {
 }
 
 type Job = NonNullable<ReturnType<TurnJobStoreLogic['heldWorkspaceTurn']>>;
+
+const channelReadMs = 10_000;
+
+// This is the last async step before the claim. A slow or incomplete
+// lookup never starts another attempt. Finding both IDs in an incomplete
+// list is enough, just as it is on the ordinary delivery lease.
+async function channelAccess(
+  reader: MemoryScopeSlack, turn: Job['turn'], botUserId: string, privateChannel: boolean, now: () => number,
+) {
+  const start = now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), channelReadMs);
+    });
+    const result = await Promise.race([timeout, Promise.all([
+      reader.conversation(turn.channelId), reader.user(turn.userId), reader.members(turn.channelId),
+    ])]);
+    const elapsed = now() - start;
+    if (!result || !Number.isSafeInteger(elapsed) || elapsed < 0 || elapsed >= channelReadMs) return false;
+    const [conversation, actor, members] = result;
+    const { facts } = conversation;
+    return facts?.teamId === turn.workspaceId && facts.private === privateChannel &&
+      !facts.shared && !facts.externallyShared && !facts.organizationShared && !facts.pendingShared &&
+      actor.user?.id === turn.userId && classifySlackUserForAdmission(actor.user, turn.workspaceId, botUserId) === 'eligible_human' &&
+      memoryConversationMatches(turn, botUserId, false, conversation, actor, members);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // No folds or Stops, including a member that points to this head. Hold
 // when another job already has work or newer activity on the same thread.
@@ -133,12 +168,16 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
         same(config.getWorkspaceInstallation(workspaceId), installation) &&
         same(usage.getOperationByRunId(runId), measured) && !usage.getRunSteps(job.id);
 
+      const { channel } = observed.original;
+      if (channel && (!input.channel ||
+          !await channelAccess(input.channel, job.turn, channel.botUserId, sensitivity === 'private', now))) return;
+
       const pending = commitTogether(db, tx => {
         const at = now();
         requireCommit(Number.isSafeInteger(at) && at >= measurement.observedAt && unchanged() &&
           request.stores === stores && request.env === env && request.runId === runId &&
           request.completedAt === completedAt && request.publicationHost === publicationHost &&
-          request.post === post && request.consumeInTransaction === consumeInTransaction &&
+          request.post === post && request.channel === input.channel && request.consumeInTransaction === consumeInTransaction &&
           request.leaseOwner === leaseOwner && request.publicUrl === input.publicUrl && resolveUrl() === publicUrl &&
           same(request.binding, binding) && same(presentations.get(runId), presentation));
         requireCommit(new UsageStoreLogic(tx, () => at).reconcileWorkspaceTurn(

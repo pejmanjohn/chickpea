@@ -31,6 +31,25 @@ export interface MemoryScopeSlack {
   members(channelId: string): Promise<MemoryScopeSlackResult<never> & { ids: string[] }>;
 }
 
+/** The lookup's member flag concerns the reading client. The list must
+ * independently place both the requester and the posting bot here. */
+export function memoryConversationMatches(
+  turn: { workspaceId: string; channelId: string; userId: string },
+  botUserId: string,
+  groupDm: boolean,
+  conversation: Awaited<ReturnType<MemoryScopeSlack['conversation']>>,
+  actor: Awaited<ReturnType<MemoryScopeSlack['user']>>,
+  members: Awaited<ReturnType<MemoryScopeSlack['members']>>,
+): boolean {
+  const facts = conversation.facts;
+  return Boolean(
+    conversation.ok && facts && facts.id === turn.channelId &&
+    (!facts.teamId || facts.teamId === turn.workspaceId) && !facts.archived && !facts.frozen &&
+    !facts.im && facts.mpim === groupDm && facts.member && actor.ok && actor.user &&
+    members.ok && members.ids.includes(turn.userId) && members.ids.includes(botUserId),
+  );
+}
+
 export async function verifyMemoryMutationMembership(
   channelId: string,
   actorId: string,
