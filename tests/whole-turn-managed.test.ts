@@ -17,7 +17,8 @@ const answer = 'Crew briefing is in Room 24.';
 const allow = async () => true;
 
 for (const scenario of [
-  'approved answer', 'answer declined', 'binding narrowed during read',
+  'approved answer', 'initial provider stamp', 'stamp plus account change', 'answer declined',
+  'binding narrowed during read',
   'account revoked before review', 'member suspended during review',
 ] as const) {
   test('whole-turn Calendar lookup with ' + scenario, async t => {
@@ -59,6 +60,13 @@ for (const scenario of [
           await call.revalidateAuthority();
           dispatched.push(call.capability);
           if (call.capability === list) {
+            if (scenario === 'stamp plus account change') {
+              assert(account.policy.kind === 'managed');
+              await config.putConnectionAccount({
+                ...account, label: 'Changed',
+                policy: { ...account.policy, providerGeneration: 3, providerLineage: 'a'.repeat(24) },
+              }, account.revision);
+            }
             calendarId = randomUUID();
             return { data: { items: [{ id: calendarId, summary: 'Crew', description: 'internal notes' }] } };
           }
@@ -69,7 +77,8 @@ for (const scenario of [
           }
           return { data: { items: [{ summary: query, location: 'Room 24', description: 'internal notes' }] } };
         },
-      }]);
+      }], scenario.includes('stamp') ? { composio: { generation: 3, lineage: 'a'.repeat(24) } } : {});
+      const allowed = scenario === 'approved answer' || scenario === 'initial provider stamp';
       // The runner and host grants stay current. Only the connection or member changes.
       const { catalog } = await wholeTurnManagedReaders({
         input: {
@@ -113,8 +122,22 @@ for (const scenario of [
         callId: 'calendars', remainingAfter: MAX_READS - 1,
       });
       assert.ok(calendars);
+      if (scenario === 'stamp plus account change') {
+        await assert.rejects(calendars(signal), /Read session unavailable/);
+        assert.deepEqual(dispatched, [list]);
+        assert.deepEqual(screened, []);
+        assert.equal(attempts[0]?.outcome, 'success');
+        return;
+      }
       const first = await calendars(signal);
       assert.ok(first.more && calendarId);
+      if (scenario === 'initial provider stamp') {
+        const [adopted] = await config.listConnectionAccounts(workspaceId);
+        assert(adopted?.policy.kind === 'managed');
+        assert.equal(adopted.revision, account.revision + 1);
+        assert.equal(adopted.policy.providerGeneration, 3);
+        assert.equal(adopted.policy.providerLineage, 'a'.repeat(24));
+      }
       const selected = JSON.parse(first.output);
       assert.deepEqual(selected, { calendarId });
       const events = guest.prepare('google_calendar_list_events', { ...selected, query }, {
@@ -138,15 +161,15 @@ for (const scenario of [
         }
         const proposed = scenario === 'answer declined' ? 'It was cancelled.' : 'Crew briefing is in ' + facts.room + '.';
         const review = second.reviewReply(proposed, signal);
-        if (scenario === 'approved answer') assert.equal(await review, true);
+        if (allowed) assert.equal(await review, true);
         else await assert.rejects(Promise.resolve(review), /Read session unavailable/);
         if (scenario === 'member suspended during review') {
           assert.equal((await identity.getMembershipAccessOverlay(actorMembershipId))?.accessStatus, 'suspended');
         }
         assert.deepEqual(reviewed, scenario === 'account revoked before review' ? [] : [proposed]);
-        assert.equal(session.approved(proposed), scenario === 'approved answer');
+        assert.equal(session.approved(proposed), allowed);
       }
-      assert.equal(session.approved(answer), scenario === 'approved answer');
+      assert.equal(session.approved(answer), allowed);
       assert.deepEqual(dispatched, [list, lookup]);
       // A withdrawn result still incurred a provider call. Both reads remain correlated.
       assert.deepEqual(attempts.map(row => row.capability), [list, lookup]);

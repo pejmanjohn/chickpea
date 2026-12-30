@@ -229,6 +229,8 @@ export async function workspaceManagedReaders(context: WorkspaceReadContext, pol
       stores: { config: getConfigStore(env), identity: getIdentityStore(env), usage: getUsageStore(env) },
       // runTurn uses the admitted job ID as this interactive operation's ID.
       usageCorrelation: { operationId: turnId, runId: execution.runId, runExecutionId: execution.executionId },
+      // Subscription jobs don't fold follow-ups (TurnJobStoreLogic).
+      // Clicks and setup notices aren't account choices by the requester.
       requestText: requesterTextSource ? '' : requesterText ?? '',
       reservedToolNames: [...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? [])],
       ...(previousSelections && { previousSelections }),

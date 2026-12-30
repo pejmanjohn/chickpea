@@ -10,9 +10,10 @@ import { invokeManagedConnectionCapability } from './managed.ts';
 import { managedToolBindings, type ManagedToolUsageCorrelation } from './managed-tools.ts';
 import {
   isActiveConnectionActor, projectEffectiveManagedConnections, resolveEffectiveConnectionAccounts,
+  resolveManagedConnectionForInvocation,
   selectConnectionsForRequest,
 } from './runtime.ts';
-import type { ConnectionAccountSelection } from './types.ts';
+import type { ConnectionAccountSelection, EffectiveConnectionAccount } from './types.ts';
 
 type Invocation = Parameters<typeof invokeManagedConnectionCapability>[0];
 type Operation = {
@@ -92,6 +93,27 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
 
   // Do not repeat account choice during a turn. A replacement with the
   // same name, tools and local handles is still a different selection.
+  // An ordinary successful invocation can stamp a legacy account with
+  // the registry's generation and lineage. Accept exactly that one write
+  // after success. Pin it for later calls and keep comparing every field.
+  async function confirmAdoption(original: EffectiveConnectionAccount) {
+    const { account, policy } = original;
+    if (policy.kind !== 'managed' || account.policy.kind !== 'managed' ||
+        policy.providerGeneration !== undefined || policy.providerLineage !== undefined) return;
+    const configuration = providers.configuration(policy.adapterId);
+    if (!configuration) return;
+    const live = await resolveManagedConnectionForInvocation({ ...subject, connectionAccountId: account.id });
+    if (isDeepStrictEqual(original, live)) return; // Stamping is best effort.
+    const stamp = { providerGeneration: configuration.generation, providerLineage: configuration.lineage };
+    const adopted = {
+      ...original, policy: { ...policy, ...stamp },
+      account: { ...account, policy: { ...account.policy, ...stamp },
+        revision: account.revision + 1, updatedAt: live.account.updatedAt },
+    };
+    if (!isDeepStrictEqual(live, adopted)) return unavailable();
+    Object.assign(original, adopted);
+  }
+
   const used = new Set<string>();
   async function accountsCurrent(signal: AbortSignal) {
     if (signal.aborted) return false;
@@ -133,6 +155,7 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
       args: data, extra: { capability, descriptor, connectionAccountId: id },
       async run({ signal }) {
         const original = originals.find(item => item.account.id === id);
+        if (!original) return unavailable();
         const result = await invokeManagedConnectionCapability({
           ...subject, usage, providers, correlation, signal, mode: 'apply',
           connectionAccountId: id, capability, arguments: data,
@@ -140,6 +163,8 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
             return isDeepStrictEqual(original, live) && await current(signal) && !signal.aborted;
           },
         });
+        signal.throwIfAborted();
+        await confirmAdoption(original);
         return result.serializedData;
       },
     };
