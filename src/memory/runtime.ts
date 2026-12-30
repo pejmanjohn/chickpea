@@ -29,7 +29,7 @@ import {
 } from '../slack/thread-key.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import type { WebClientPresenter } from '../slack/web-client-presenter.ts';
-import { parseMemoryCommand, type MemoryCommand } from './commands.ts';
+import { parseAddressedMemoryCommand, type MemoryCommand } from './commands.ts';
 import {
   createMemoryScopeSlack,
   createMemoryScopeSlackFromWebClient,
@@ -79,6 +79,7 @@ export async function handleMemoryCommand(input: {
   platformEnv: PlatformEnv | undefined;
   client: WebClient;
   presenter: WebClientPresenter;
+  installationBotUserId?: string;
   botToken?: string;
   botUserId?: string;
   assignment: ResolvedAssignment;
@@ -94,11 +95,9 @@ export async function handleMemoryCommand(input: {
   if (leadingUserAddress && !resolvedBotUserId) return false;
   const { agentUserGroupId, agentBotUserId } = agentSlackAddress(input.assignment.agent);
   if (leadingAddress && !resolvedBotUserId && !agentUserGroupId) return false;
-  const command = parseMemoryCommand(
-    input.turn.text,
-    resolvedBotUserId ?? '',
-    agentUserGroupId ?? '',
-    agentBotUserId,
+  const command = parseAddressedMemoryCommand(
+    input.turn.text, { botUserId: resolvedBotUserId, agentUserGroupId, agentBotUserId },
+    input.assignment.workspaceTurnKey !== undefined ? input.installationBotUserId : undefined,
   );
   if (!command || command.kind === 'candidate') return false;
 

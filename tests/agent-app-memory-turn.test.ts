@@ -391,6 +391,30 @@ test("`!memory` addressed to the Agent's bot is the Agent's memory command where
   assert.match(posted, /This Agent has one shared memory/, "Support's memory is listed");
 }));
 
+test("a pinned Agent answers its memory command locally when both bots are addressed", async t => withHarness(t, async h => {
+  const context = await h.context();
+  assert.equal(context.botUserId, AGENT_BOT_USER);
+  assert.equal(context.installationBotUserId, WORKSPACE_BOT_USER);
+  const assignment = {
+    ...assignmentFor(h.agent, 'C1'), workspaceTurnKey: 'fixture', modelUnavailable: true as const,
+  };
+  const flue = t.mock.fn(async () => assert.fail('a local command cannot use Flue'));
+  for (const [first, second] of [[WORKSPACE_BOT_USER, AGENT_BOT_USER], [AGENT_BOT_USER, WORKSPACE_BOT_USER]]) {
+    const before = h.calls.length;
+    const turn = {
+      ...channelMention(52 + before), text: `<@${first}> <@${second}> !memory list`,
+      speaker: { kind: 'own_bot' as const, botUserId: AGENT_BOT_USER },
+    };
+    await runTurn(turn, assignment, h.env, { installationContext: context, usageRecordingEnabled: false, agentPrompt: flue });
+    const calls = h.calls.slice(before);
+    assert.ok(calls.every(call => call.token !== 'xoxb-workspace-bot'));
+    const chat = calls.filter(call => call.method.startsWith('chat.'));
+    assert.ok(chat.every(call => call.token === AGENT_BOT));
+    assert.match(chat.map(call => readable(call.body)).join('\n'), /This Agent has one shared memory/);
+    assert.equal(flue.mock.callCount(), 0);
+  }
+}));
+
 /** A person's reply, in a #C1 thread its app's bot spoke in, that Chickpea's bot answers for `agent`. */
 async function threadReplyAsChickpea(h: Harness, agent: CustomAgentConfig): Promise<Array<[string, string]>> {
   h.members.push(WORKSPACE_BOT_USER);

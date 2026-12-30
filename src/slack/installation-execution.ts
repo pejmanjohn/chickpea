@@ -49,6 +49,8 @@ export interface SlackInstallationExecutionContext {
   sharedAppReads: boolean;
   botToken?: string;
   botUserId: string;
+  /** The verified main bot when the Agent's own app is speaking. Address matching only. */
+  installationBotUserId?: string;
   displayName?: string;
   client: WebClient;
   /** The installation's `agentApps`: false only when no Agent here has a Slack app record. */

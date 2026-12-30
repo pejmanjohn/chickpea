@@ -76,6 +76,7 @@ import {
 import { parseMemoryCommand } from '../memory/commands.ts';
 import { handleMemoryCommand, prepareMemoryTurn } from '../memory/runtime.ts';
 import { promptMemory } from '../memory/thread-memory.ts';
+import { shouldHandleRoutineCommandTurn } from '../routines/command-routing.ts';
 import { replyFooterModelLabel } from './message-format.ts';
 import { createMidRunReplyHandler } from './midrun-reply.ts';
 import { isSandboxDisconnect } from '../sandbox/reconnect.ts';
@@ -130,7 +131,7 @@ import {
   isHandedBackTurn,
   personRequestText,
 } from './agent-asks.ts';
-import { slackTextCommand, slackTurnTypedByPerson } from './turn-commands.ts';
+import { isDeterministicSlackCommand, isSlackMemoryCommand, slackTurnTypedByPerson } from './turn-commands.ts';
 import {
   effectiveTurnSlackInstallationId,
   resolveSlackInstallationExecutionContext,
@@ -843,8 +844,7 @@ async function runTurnAttempt(
   // The thread's own Agent, handed a teammate's answer: it may end the turn
   // silently, so its reply never streams before it is known.
   const handedBack = isHandedBackTurn(turn, assignment);
-  const command = typedByPerson ? slackTextCommand(turn, commandAddress, assignment.workspaceTurnKey) : undefined;
-  if (command === 'routine') {
+  if (typedByPerson && shouldHandleRoutineCommandTurn(turn, commandAddress)) {
     const { handleRoutineSlackRequest, routineResponseVisibility } = await import('../routines/commands.ts');
     const routineText = await handleRoutineSlackRequest(turn, platformEnv, {
       ...(installationContext ? { installationContext } : {}),
@@ -886,8 +886,10 @@ async function runTurnAttempt(
       return;
     }
   }
-  const memoryCommand = command === 'memory';
-  const deterministicCommand = Boolean(command || turn.managementApprovalProposalId);
+  const memoryCommand = typedByPerson && isSlackMemoryCommand(
+    turn.text, commandAddress, assignment.workspaceTurnKey, installationContext?.installationBotUserId,
+  );
+  const deterministicCommand = isDeterministicSlackCommand(turn, commandAddress, memoryCommand);
   // Delivery-only recovery replays the exact persisted answer. It must not
   // re-resolve current Agent memory (which could both block recovery
   // on a changed lease and unnecessarily touch live state).
@@ -2286,6 +2288,7 @@ async function runTurnAttempt(
         platformEnv,
         client,
         presenter,
+        ...(installationContext?.installationBotUserId ? { installationBotUserId: installationContext.installationBotUserId } : {}),
         ...(installationContext
           ? { botToken: installationContext.botToken, botUserId: installationContext.botUserId }
           : {}),

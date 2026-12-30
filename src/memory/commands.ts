@@ -1,4 +1,5 @@
 import {
+  type SlackCommandAddress,
   stripResolvedSlackCommandAddress,
   stripUnresolvedSlackCommandAddress,
 } from '../slack/command-address.ts';
@@ -16,6 +17,16 @@ type ParsedMemoryCommand = MemoryCommand | { kind: 'candidate' };
 
 const TARGET = '[a-z0-9][a-z0-9/-]{0,128}';
 const DASH = '\\s+(?:—|-)\\s+';
+
+// The installation may hear the message and the Agent's app may answer.
+// Recognize both addresses without changing the bot used for memory access.
+export function parseAddressedMemoryCommand(
+  text: string, { botUserId, agentUserGroupId, agentBotUserId }: SlackCommandAddress, installationBotUserId?: string,
+) {
+  const main = botUserId && botUserId === agentBotUserId && installationBotUserId
+    ? installationBotUserId : botUserId;
+  return parseMemoryCommand(text, main ?? '', agentUserGroupId ?? '', agentBotUserId);
+}
 
 export function parseMemoryCommand(
   rawText: string,
