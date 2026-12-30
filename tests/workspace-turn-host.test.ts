@@ -12,7 +12,8 @@ import {
   antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnSelection,
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
-import { workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
+import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
+import { workspaceManagedReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
 import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
 import { createWebTurn } from '../src/web/turn.ts';
@@ -445,4 +446,56 @@ test('Slack DM admission consults the Google API credential only after an explic
       assert.equal(read.mock.calls.some(call => call.arguments[0] === 'google'), choice === 'ordinary');
     }
   });
+});
+
+test('remembered managed choices follow only this requester and Agent in this conversation', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    request.turn.text = 'List calendars again.';
+    const context = await readerContext(lane, 'ledger', request);
+    const { agentId, memberId, channelId, threadTs } = context.route;
+    const allowedCapabilities = ['calendar.calendars.list'];
+    for (const label of ['Harbor', 'Studio']) {
+      const id = 'calendar_' + label.toLowerCase();
+      await lane.stores.config.createAgentOwnedConnection({
+        account: {
+          id, workspaceId: WORKSPACE, providerId: 'google', label, ownerKind: 'member',
+          ownerMembershipId: memberId, createdByMembershipId: memberId, lifecycle: 'ready', secretRefId: 'unused_' + id,
+          policy: {
+            kind: 'managed', adapterId: 'composio', toolkit: 'googlecalendar', allowedCapabilities,
+            principalRef: 'person_' + id, accountRef: 'remote_' + id,
+          },
+        },
+        binding: { agentId, connectionAccountId: id, providerId: 'google', enabled: true, allowedCapabilities },
+      });
+    }
+    const policy = {
+      providers: createManagedConnectionProviderRegistry([]),
+      authorized: async () => true, execute: async () => assert.fail(), screen: async () => assert.fail(),
+    };
+    const previous = {
+      ...scope, agentId, channelId, threadTs, actorMembershipId: memberId, ownerIncarnation: context.plan.ownerIncarnation!,
+      selections: [{ group: 'google:calendar', providerId: 'google', accountId: 'calendar_studio' }],
+    };
+    for (const change of [
+      { actorMembershipId: 'another' }, { channelId: 'another' }, { threadTs: 'another' }, { agentId: 'another' },
+      { ownerIncarnation: previous.ownerIncarnation + 1 }, { installationId: 'another' }, { workspaceId: 'another' },
+    ]) {
+      const pending = await workspaceManagedReaders(context, { ...policy, previous: { ...previous, ...change } });
+      assert.equal(pending.ambiguous.length, 1);
+      assert.deepEqual(pending.catalog.tools, []);
+    }
+    const readers = await workspaceManagedReaders(context, { ...policy, previous });
+    assert.deepEqual(readers.catalog.tools.map(tool => tool.name), ['google_calendar_list_calendars']);
+    assert.deepEqual(readers.ambiguous, []);
+    const signal = new AbortController().signal;
+    await assert.rejects(readers.current(signal), /Workspace turn unavailable/);
+    await lane.stores.work.markRunExecutionInvoked({
+      executionId: context.execution.executionId, fencingToken: 1, invokedAt: Date.now(),
+    });
+    assert.equal(await readers.current(signal), true);
+    await lane.stores.slackState.markTurnRecoveryRequired!(context.turnId, 'workspace_turn_reconciliation_required');
+    await assert.rejects(readers.current(signal), /Workspace turn unavailable/);
+  }, { sharedStore: true });
 });

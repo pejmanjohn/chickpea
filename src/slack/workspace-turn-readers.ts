@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
-import { getIdentityStore, getSlackStateStore, getWorkStore } from '../config/state-backend.ts';
+import { getConfigStore, getIdentityStore, getSlackStateStore, getUsageStore, getWorkStore } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
+import type { ConnectionAccountSelection } from '../connections/types.ts';
+import type { ManagedReadPolicy } from '../connections/whole-turn-readers.ts';
 import { instructionLinkSpaces, textBeforeIdentityLine } from '../web/instruction-links.ts';
 import { connectionPathSpaces, webRequest } from '../web/tools.ts';
 import { wholeTurnWebReaders, type WebReadPolicy } from '../web/whole-turn-readers.ts';
@@ -185,4 +187,56 @@ export function workspaceWebReaders(context: WorkspaceReadContext, policy: Works
     execute: call => policy.execute(call),
     screen: call => policy.screen(call),
   });
+}
+
+interface PreviousChoices {
+  installationId: string;
+  workspaceId: string;
+  agentId: string;
+  actorMembershipId: string;
+  channelId: string;
+  threadTs: string;
+  ownerIncarnation: number;
+  selections: readonly ConnectionAccountSelection[];
+}
+
+export interface WorkspaceManagedPolicy extends Omit<ManagedReadPolicy, 'input'> {
+  providers: ManagedReadPolicy['input']['providers'];
+  reservedToolNames?: readonly string[];
+  /** From the host's own history. Never accept a guest-supplied choice. */
+  previous?: PreviousChoices;
+}
+
+/** Selection is per requester, independent of the workspace subscription.
+ * Return ambiguity and choices only to the host. Mount just the catalog. */
+export async function workspaceManagedReaders(context: WorkspaceReadContext, policy: WorkspaceManagedPolicy) {
+  const { route, plan, env, turnId, execution } = context;
+  const { principal, check } = workspaceReaderAccess(context, signal => policy.authorized(signal));
+  const { installationId, workspaceId, channelId, threadTs, agentId, memberId: actorMembershipId } = route;
+  const scope = {
+    installationId, workspaceId, channelId, threadTs, agentId, actorMembershipId,
+    ownerIncarnation: plan.ownerIncarnation ?? 1,
+  };
+  const { selections: prior, ...previous } = policy.previous ?? {};
+  const previousSelections = isDeepStrictEqual(scope, previous) ? structuredClone(prior) : undefined;
+  const { requesterText, requesterTextSource } = principal.signal;
+  // Discovery precedes invocation. No task, provider or runner is started.
+  if (!await context.current()) throw new Error('Inactive workspace reader.');
+  const { wholeTurnManagedReaders } = await import('../connections/whole-turn-readers.ts');
+  const { selections, ...readers } = await wholeTurnManagedReaders({
+    input: {
+      workspaceId, agentId, actorMembershipId, providers: policy.providers,
+      stores: { config: getConfigStore(env), identity: getIdentityStore(env), usage: getUsageStore(env) },
+      // runTurn uses the admitted job ID as this interactive operation's ID.
+      usageCorrelation: { operationId: turnId, runId: execution.runId, runExecutionId: execution.executionId },
+      requestText: requesterTextSource ? '' : requesterText ?? '',
+      reservedToolNames: [...plan.skills.map(skill => skill.name), ...(policy.reservedToolNames ?? [])],
+      ...(previousSelections && { previousSelections }),
+    },
+    async authorized(signal) { await check(signal); return true; },
+    execute: call => policy.execute(call),
+    screen: call => policy.screen(call),
+  });
+  if (!await context.current()) throw new Error('Inactive workspace reader.');
+  return { ...readers, previous: { ...scope, selections } };
 }
