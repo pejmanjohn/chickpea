@@ -1,19 +1,119 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import type { WebClient } from '@slack/web-api';
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { wakeNodeTurnRelay } from '../src/slack/node-turn-relay.ts';
 import { slackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
 import { executeTurnJob, type TurnExecutionPorts } from '../src/slack/turn-executor.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
-import { hasWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
+import {
+  configureWorkspaceTurnHost, hasWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery,
+} from '../src/slack/workspace-turn-host.ts';
+import type { WorkspaceTurnHost } from '../src/slack/workspace-turn-runtime.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
+import { stateStoreHostFunctions } from '../src/state/state-store-host.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { createWorkExecutionLifecycle } from '../src/work/executor.ts';
 import { shadowRunExecutionId } from '../src/work/lifecycle.ts';
+import type { RunId } from '../src/work/types.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
+import { hostedInstallation } from './helpers/installation-objects.ts';
 import { SLACK_FIXTURES, withRunPlanLane } from './helpers/run-plan-lane.ts';
+
+function invocationOwner(t: TestContext) {
+  const { env, storage, stores, installationId } = hostedInstallation('installation_1');
+  t.after(() => storage.database.close());
+  const unexpected = (): never => assert.fail('Unexpected dispatch or erasure');
+  const host: WorkspaceTurnHost = {
+    read: unexpected, catalog: unexpected, connect: unexpected, recovery: () => undefined, invocation: () => undefined,
+  };
+  configureWorkspaceTurnHost(host);
+  t.after(() => configureWorkspaceTurnHost(undefined));
+  const tasks: Promise<unknown>[] = [];
+  const active = t.mock.fn((): typeof stores | undefined => stores);
+  const owner = createWorkspaceTurnRecovery(active, task => tasks.push(task));
+  // Every RPC constructs fresh host functions on the same installation.
+  const rpc = () => stateStoreHostFunctions({
+    env, storage, restoreContext: storage.restoreContext, stores: () => stores, workspaceRecovery: owner, onErased: unexpected,
+  });
+  const command = (digit = '1') => {
+    const runId = ('run_' + digit.repeat(40)) as RunId;
+    return {
+      installationId, runId, executionId: shadowRunExecutionId(runId, 1), fence: 1 as const,
+      receiptId: '10000000-0000-4000-8000-000000000001', targetDigest: 'a'.repeat(64),
+    };
+  };
+  return { host, active, owner, tasks, rpc, command, stores, installationId };
+}
+
+test('the invocation RPC rejects malformed, foreign and unregistered requests before opening stores', async t => {
+  const { active, owner, tasks, rpc, command } = invocationOwner(t);
+  const foreign = { ...command(), installationId: 'installation_2' };
+  const extra = { ...command(), retry: true };
+  const getter = t.mock.fn(() => command().installationId);
+  const accessor = Object.defineProperty(command(), 'installationId', { get: getter });
+  for (const request of [foreign, extra, accessor, { ...command(), receiptId: '' }]) {
+    assert.equal(await rpc().chickpeaHostClaimWorkspaceInvocation(request), false);
+  }
+  configureWorkspaceTurnHost(undefined);
+  assert.equal(await rpc().chickpeaHostClaimWorkspaceInvocation(command()), false);
+  assert.equal(getter.mock.callCount(), 0);
+  assert.equal(active.mock.callCount(), 0);
+  assert.equal(tasks.length, 0);
+  assert(!owner.pending());
+});
+
+test('both competing invocation RPCs block restore and same-run recovery until the last owner check', async t => {
+  const { active, owner, tasks, rpc, command, installationId } = invocationOwner(t);
+  const first = rpc().chickpeaHostClaimWorkspaceInvocation(command());
+  const second = rpc().chickpeaHostClaimWorkspaceInvocation(command());
+  const blocked = rpc().chickpeaHostRecoverWorkspaceTurn(command());
+  assert(owner.pending());
+  assert.equal(active.mock.callCount(), 2);
+  assert.equal(tasks.length, 0);
+  const restore = assert.rejects(rpc().chickpeaHostRestoreBookmarks({
+    installationId, timestamp: Date.now() - 1_000,
+  }), { code: 'restore_object_busy' });
+  // Retire the owner before the imports complete. Each contender checks its
+  // own lifetime, even when another contender has already returned false.
+  const checks: boolean[] = [];
+  active.mock.mockImplementation(() => { checks.push(owner.pending()); return undefined; });
+  assert.deepEqual(await Promise.all([first, second, blocked]), [false, false, false]);
+  await restore;
+  assert.deepEqual(checks, [true, true]);
+  assert(!owner.pending());
+  assert.equal(tasks.length, 0);
+});
+
+test('recovery excludes only the same invocation and re-registration invalidates both in-flight owners', async t => {
+  const { host, active, tasks, owner, rpc, command, stores } = invocationOwner(t);
+  const reads = t.mock.method(stores.config.db, 'get');
+  const recovery = rpc().chickpeaHostRecoverWorkspaceTurn(command());
+  const blocked = rpc().chickpeaHostClaimWorkspaceInvocation(command());
+  assert.equal(active.mock.callCount(), 1);
+  const other = rpc().chickpeaHostClaimWorkspaceInvocation(command('2'));
+  assert.equal(active.mock.callCount(), 2);
+  assert.equal(tasks.length, 1);
+  configureWorkspaceTurnHost(host);
+  assert.deepEqual(await Promise.all([recovery, blocked, other]), [false, false, false]);
+  assert.equal(reads.mock.callCount(), 0);
+  assert(!owner.pending());
+});
+
+test('a scheduled restore refuses new workspace invocation claims in the retiring session', async t => {
+  const { active, owner, rpc, command, installationId } = invocationOwner(t);
+  const { currentBookmark, targetBookmark, contentDigest } = await rpc().chickpeaHostRestoreBookmarks({
+    installationId, timestamp: Date.now() - 1_000,
+  });
+  await rpc().chickpeaHostRestore({
+    installationId, expectedCurrentBookmark: currentBookmark, expectedContentDigest: contentDigest, targetBookmark,
+  });
+  assert.equal(await rpc().chickpeaHostClaimWorkspaceInvocation(command()), false);
+  assert.equal(active.mock.callCount(), 0);
+  assert(!owner.pending());
+});
 
 for (const executor of ['Node', 'Worker']) {
   for (const interrupted of [true, false]) {

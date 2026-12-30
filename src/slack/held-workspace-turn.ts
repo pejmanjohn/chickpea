@@ -30,18 +30,19 @@ function ordinarySlack({ channelId, channelType, source }: NormalizedSlackTurn) 
 
 // Read the single retained job before choosing a store. A failed Web
 // authorization must never turn into a second attempt as Slack.
-function heldRow(db: Reader, runId: string) {
+function workspaceRow(db: Reader, runId: string, state: 'held' | 'runner') {
   if (!runId) return;
   const row = db.get(
     `SELECT id, evt_key, msg_key, message_ts, turn_json, assignment_json, execution_authority FROM turn_jobs
      WHERE id = (SELECT MIN(id) FROM turn_jobs WHERE run_id = ? HAVING COUNT(*) = 1)
        AND attempts = 1 AND delivered = 0
-       AND status = 'recovery_required' AND recovery_reason = ?
+       AND status = ? AND recovery_reason IS ?
+       AND (? = 'held' OR (execution_authority = 'legacy' AND executor = 'runner'))
        AND stop_json IS NULL AND fold_json IS NULL AND early_engine_json IS NULL
        AND runtime_plan_json IS NULL AND agent_instance_id IS NULL AND dispatch_started_at IS NULL
        AND dispatch_envelope_json IS NULL AND dispatch_receipt_json IS NULL AND flue_settlement_json IS NULL
        AND turn_envelope_json IS NULL AND observation_json IS NULL AND submission_id IS NULL`,
-    runId, workspaceTurnRecovery,
+    runId, state === 'held' ? 'recovery_required' : 'pending', state === 'held' ? workspaceTurnRecovery : null, state,
   );
   if (!row) return;
   try {
@@ -79,16 +80,31 @@ function heldRow(db: Reader, runId: string) {
   }
 }
 
+/** Only a confirmed runner may request its first invocation. An alarm
+ * job, a handoff and a recovery hold are all different owners. */
+export function readRunnerWorkspaceJob(db: Reader, runId: string) {
+  const row = workspaceRow(db, runId, 'runner');
+  if (!row || row.authority !== 'legacy' || row.mode === 'ledger_slack') return;
+  // A later queued message can wait its turn. Only an actual fold changes
+  // which messages this reservation would answer.
+  if (db.get(
+    `SELECT 1 FROM turn_jobs WHERE thread_key = (SELECT thread_key FROM turn_jobs WHERE id = ?)
+       AND fold_json IS NOT NULL AND json_extract(fold_json, '$.headId') = ? LIMIT 1`,
+    row.job.id, row.job.id,
+  )) return;
+  return { mode: row.mode, job: row.job };
+}
+
 /** Neither store can see a held job belonging to the other coordinator. */
 export function readHeldWorkspaceJob(db: Reader, runId: string, mode: 'ledger_slack' | 'web') {
-  const row = heldRow(db, runId);
+  const row = workspaceRow(db, runId, 'held');
   return row?.mode === mode ? row.job : undefined;
 }
 
 /** Match the original Work authority. Web Chat alone can release its
  * admitted send after checking access and the live conversation. */
 export function heldWorkspaceSource(db: Reader, runId: string, authority: 'legacy' | 'ledger') {
-  const row = heldRow(db, runId);
+  const row = workspaceRow(db, runId, 'held');
   if (!row || row.authority !== authority) return;
   return row.mode === 'web' ? { mode: row.mode } as const : { mode: row.mode, job: row.job } as const;
 }

@@ -1339,7 +1339,7 @@ test('the digest and quiesce source matches the fingerprint recorded for the dig
   });
   assert.equal(
     createHash('sha256').update(JSON.stringify(declarations)).digest('hex'),
-    '07fbc7b3299116020f3a586dc6c3807ceb862dd76449d6226da45e97453a9307',
+    'a3da9621743a9d4242a15343236a7e4e8838bb92310293e48937f07d891b2709',
     'The digest or a restore quiesce path changed. If the change affects the digest\'s time or what it reads, '
       + 'bump OBJECT_DIGEST_CONTRACT; either way, record the new fingerprint here. If it now calls a declaration '
       + 'not listed in DIGEST_CONTRACT_SOURCE, list it.',
@@ -1611,6 +1611,7 @@ test('a workspace recovery and a restore cannot overlap on one state store', asy
   let calls = 0;
   const workspaceRecovery = {
     pending: () => active,
+    claim: unexpected,
     async recover() {
       calls++;
       active = true;

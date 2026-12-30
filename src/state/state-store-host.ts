@@ -4,6 +4,7 @@ import type { PlatformEnv } from '../config/state-backend.ts';
 import type { RoutinePersistenceTelemetrySink } from '../routines/telemetry.ts';
 import { readSandboxContainerUsage } from '../sandbox/container-lease.ts';
 import { readMonthlySandboxSessions } from '../sandbox/session-cap.ts';
+import { parseWorkspaceInvocation, type WorkspaceInvocationCommand } from '../slack/workspace-invocation-command.ts';
 import { promisify } from './async-facade.ts';
 import {
   assertObjectHostCall,
@@ -52,6 +53,9 @@ export interface StateSandboxCensus {
 
 /** The state store's host functions: every object's, its inventory, and its own pending work. */
 export interface StateStoreHostRpc extends Omit<InstallationObjectHostRpc, 'chickpeaHostCancelPendingWork'> {
+  /** Only a fresh true can release this caller's original launch. A missing
+   * result leaves it held for observation without repeating the request. */
+  chickpeaHostClaimWorkspaceInvocation(request: WorkspaceInvocationCommand): Promise<boolean>;
   /** One original run. False or a failed RPC does not rule out a visible
    * post. Inspect durable state without repeating the request. */
   chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }): Promise<boolean>;
@@ -113,11 +117,23 @@ export function stateStoreHostFunctions(store: {
       assertOwner: ({ installationId }) => assertBinding(installationId),
       quiesce: async () => {
         if (store.workspaceRecovery?.pending()) {
-          throw new ObjectRestoreError('restore_object_busy', 'The state store is still recovering a workspace turn.');
+          throw new ObjectRestoreError('restore_object_busy', 'The state store is still processing a workspace turn.');
         }
         quiesceStateStoreForRestore(store.stores());
       },
     }),
+    async chickpeaHostClaimWorkspaceInvocation(request) {
+      const available = () => !store.restoreContext || !objectRestoreScheduled(store.restoreContext);
+      if (!store.workspaceRecovery || !available()) return false;
+      try {
+        const command = parseWorkspaceInvocation(request);
+        if (!command) return false;
+        assertObjectHostCall(store.env, command);
+        return await store.workspaceRecovery.claim(store.env as PlatformEnv, command, available);
+      } catch {
+        return false;
+      }
+    },
     async chickpeaHostRecoverWorkspaceTurn(request) {
       assertObjectHostCall(store.env, request);
       if (store.restoreContext && objectRestoreScheduled(store.restoreContext)) return false;

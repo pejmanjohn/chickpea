@@ -1266,6 +1266,15 @@
           ],
           "returns": "#StatePendingWorkCancellation"
         },
+        "chickpeaHostClaimWorkspaceInvocation": {
+          "params": [
+            {
+              "name": "request",
+              "type": "#WorkspaceInvocationCommand"
+            }
+          ],
+          "returns": "boolean"
+        },
         "chickpeaHostErase": {
           "params": [
             {
@@ -30515,6 +30524,16 @@
             "\"gateway\""
           ]
         }
+      }
+    },
+    "WorkspaceInvocationCommand": {
+      "object": {
+        "executionId": "string",
+        "fence": "1",
+        "installationId": "string",
+        "receiptId": "string",
+        "runId": "string",
+        "targetDigest": "string"
       }
     },
     "WorkspaceManagementToolResult": {
