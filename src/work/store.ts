@@ -599,7 +599,8 @@ export class WorkStoreLogic {
    * usage, fee, writer retirement and exact approved payload in this same
    * transaction. Authorization is a synchronous read. Stage only the
    * matching presentation, with no external work. Once a response is
-   * recorded every failure must abort the transaction. A lost return is
+   * recorded every failure must abort the transaction. A caller lending
+   * its own transaction must propagate any exception. A lost return is
    * never permission to dispatch or to try a second claim.
    */
   claimHeldWorkspaceDelivery(
@@ -643,11 +644,7 @@ export class WorkStoreLogic {
           execution.rawSettlementRef !== opaqueId('settlement', execution.id + ':whole_turn_succeeded') ||
           execution.safeDisagreementCode !== null || execution.safeFailureCode !== null ||
           execution.finishedAt === null || execution.finishedAt < execution.startedAt || execution.finishedAt > recordedAt) return;
-      const events = this.listAuditEvents(runId).map(event => event.eventType);
-      if (events.length >= 100 || events.some(type => type.startsWith('work.delivery_') || type === 'work.response_recorded') ||
-          events.filter(type => type === 'work.execution_invoked').length !== 1 ||
-          events.filter(type => type === 'work.execution_settled').length !== 1 ||
-          authorize({ ...run }, { ...execution }) !== true) return;
+      if (!this.hasUndeliveredWorkspaceHistory(runId, true) || authorize({ ...run }, { ...execution }) !== true) return;
 
       const ready = this.writeFirstResponse(run, response);
       const claim = this.leaseInteractiveRun(ready, lease);
@@ -1869,6 +1866,21 @@ export class WorkStoreLogic {
       });
       return requiredRun(this.getRun(input.runId));
     });
+  }
+
+  // A long turn can renew its lease many times. Check the full history
+  // for this run without paging past a prior reply or losing its invocation.
+  hasUndeliveredWorkspaceHistory(runId: RunId, settled: boolean): boolean {
+    if (!this.getRun(runId)) return false;
+    const counts = this.db.get(
+      `SELECT COUNT(CASE WHEN event_type = 'work.execution_invoked' THEN 1 END) AS invocations,
+              COUNT(CASE WHEN event_type = 'work.execution_settled' THEN 1 END) AS settlements,
+              COUNT(CASE WHEN event_type = 'work.response_recorded' OR event_type GLOB 'work.delivery_*'
+                         THEN 1 END) AS responses
+       FROM audit_events WHERE domain = 'work' AND subject_id = ?`,
+      runId,
+    );
+    return counts?.invocations === 1 && counts.settlements === Number(settled) && counts.responses === 0;
   }
 
   listAuditEvents(runId: RunId, limit = 100): AuditEvent[] {

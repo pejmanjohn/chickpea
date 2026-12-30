@@ -129,6 +129,20 @@ async function fixture(t: TestContext, direct = false, ownBot = false) {
   return { request, expire, grant, receipt, answer, selected, detail, snapshot, recorder, executionId, agent, db };
 }
 
+test('a held turn can reconcile usage after more than a page of lease renewals', async t => {
+  const { request, expire, detail } = await fixture(t);
+  const { stores: { work }, runId } = request;
+  const started = work.getRun(runId)!.updatedAt;
+  for (let i = 1; i <= 125; i++) {
+    work.renewRunLease({ runId, ownerId: 'driver', fencingToken: 1, renewedAt: started + i, leaseDurationMs: 30_000 });
+  }
+  expire();
+  assert(!work.listAuditEvents(runId).some(event => event.eventType === 'work.execution_invoked'));
+  assert.equal(await reconcile(request), 'recorded');
+  assert.equal(await reconcile(request), 'existing');
+  assert.equal(detail().measurements.length, 1);
+});
+
 for (const surface of ['DM', 'thread', 'Agent app thread']) {
   test('two observers keep one measurement and the original ' + surface + ' hold', async t => {
     const { request, expire, detail, snapshot, executionId, db } = await fixture(t, surface === 'DM', surface === 'Agent app thread');

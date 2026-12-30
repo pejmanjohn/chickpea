@@ -1228,7 +1228,9 @@ export class SlackRunPresentationStoreLogic {
    * checks the original held turn and response, claims its delivery lease,
    * advances the presentation fence and records the pending answer. Stage
    * that first post before claiming delivery. Any refusal must abort the
-   * entire transaction. A staged projection alone never permits a send.
+   * entire transaction. Use the attached installation handle and one
+   * fixed clock for all three writes. A staged projection alone never
+   * permits a send.
    */
   stageWorkspacePost(input: {
     original: SlackRunPresentationV3;
@@ -1270,12 +1272,10 @@ export class SlackRunPresentationStoreLogic {
       }
 
       requireV3(expected);
-      const next: SlackRunPresentationV3 = {
-        ...expected,
-        projectionVersion: expected.projectionVersion + 1,
-        stream: { ...expected.stream, state: 'fallback', presentationOutcome: 'terminal_only' },
-      };
-      next.repairRequired = v3RepairRequired(next);
+      // Use the existing non-streaming terminal transition. It records
+      // intent only. The actual method belongs to the Work delivery.
+      const next = nextPresentation(expected, { kind: 'mark_file_share_intent' }, at);
+      requireV3(next);
       const updated = this.db.run(
         `UPDATE slack_run_presentations
          SET projection_version = ?, stream_state = 'fallback', presentation_json = ?
