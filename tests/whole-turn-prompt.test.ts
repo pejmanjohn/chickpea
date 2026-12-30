@@ -40,7 +40,7 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   const full = wholeTurnPrompt({ plan, message, tools: [unrelated, ...tools.toReversed()] });
   assert.equal(full.split(SLACK_ONLY_READING_INSTRUCTION).length, 2);
   assert.match(full, /only the supplied read tools/);
-  assert.match(full, /12,000 characters/);
+  assert.match(full, /fewer than 8,000 characters/);
   assert.doesNotMatch(full, /your other tools/);
   for (const skipped of tools) {
     const partial = tools.filter(tool => tool !== skipped);

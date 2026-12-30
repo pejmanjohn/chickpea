@@ -905,6 +905,7 @@ async function runTurnAttempt(
   const agentViewPresentation = options.presentationState && options.runId
     ? new SlackAgentViewPresentation({
         client,
+        ...(assignment.workspaceTurnKey !== undefined && { singleMessageOnly: true as const }),
         ...(liveAgentHandles ? { liveAgentHandles } : {}),
         state: options.presentationState,
         readGate: createSlackReadGate({

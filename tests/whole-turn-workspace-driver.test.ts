@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
+import { slackReplyParts } from '../src/slack/reply-continuations.ts';
 import {
   createWholeTurnDriver, createWorkspaceTurnDriver, readWorkspaceTurnUsage, wholeTurnTarget, workspaceTurnTarget,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
@@ -365,6 +366,7 @@ test('one full Markdown answer survives protected settlement, usage lookup, deli
   f.pilot.flags.answer = '  ' + answer + '\r\n';
   const { text, ...usage } = await execute();
   assert.equal(text, answer);
+  assert.deepEqual(slackReplyParts(text, 'markdown'), [answer]);
   assert.deepEqual(await readWorkspaceTurnUsage(f.host(), f.input), usage);
   assert.deepEqual(await execute(), { text, ...usage });
   assert.equal(checks.length, 2);

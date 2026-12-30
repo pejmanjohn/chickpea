@@ -148,7 +148,8 @@ export function parseWholeTurnAnswer(value: unknown): WholeTurnAnswer {
 
 /** Workspace turns use the ordinary final presenter with no live handles.
  * A second message would require another delivery decision. Keep room for
- * metadata and framing in the protected reply even after JSON escaping. */
+ * metadata, JSON framing and base64url expansion under the protected
+ * checkpoint’s 65,536-character ciphertext limit. */
 function workspaceReplyText(value: string) {
   const text = canonicalSlackReplyText(value, 'markdown');
   if (!slackMarkdownPartFits(text) || Buffer.byteLength(JSON.stringify(text)) > 48_000 ||

@@ -73,7 +73,7 @@ export function wholeTurnPrompt({ plan, message, tools, uploads = [] }: {
     names.size
       ? 'For this turn, use only the supplied read tools and return one complete Markdown reply.'
       : 'For this turn, no tools are available. Return one complete Markdown reply from the supplied context.',
-    'Keep the answer within one message, up to 40 blocks and 12,000 characters including Slack escaping and heading overhead. Offer to cover longer material in sections.',
+    'Keep the answer to one message. Aim for fewer than 8,000 characters and at most 15 headings, tables, dividers and code blocks in total. Offer to cover longer material in sections.',
     'Current Slack request and visible context',
     userSignal({ tagName: 'slack_request', type: 'message', attributes: {}, body: message }),
   ].join(PART_SEPARATOR);

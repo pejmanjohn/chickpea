@@ -37,6 +37,7 @@ function harness(input: {
   progressive?: boolean;
   native?: boolean;
   schemaVersion?: 1 | 2 | 3;
+  singleMessageOnly?: true;
   failIntentMutation?: boolean;
   startStreamError?: unknown;
   stopStreamError?: unknown;
@@ -211,6 +212,7 @@ function harness(input: {
   };
   const marks = new AnswerMarks(input.answerRelease?.holdChars, () => clock);
   const presentation = new SlackAgentViewPresentation({
+    ...(input.singleMessageOnly && { singleMessageOnly: true }),
     ...(input.answerRelease ? { answerMarks: marks } : {}),
     client,
     state,
@@ -3172,6 +3174,36 @@ test('a resumed final-answer read replays narration and tool work without correc
 function slackPlatformError(error: string) {
   return { code: ErrorCode.PlatformError, data: { ok: false, error } };
 }
+
+test('single-message recovery never replaces a known full reply with an update and follow-ups', async () => {
+  for (const extra of ['', 'x']) {
+    const h = harness({
+      schemaVersion: 3, singleMessageOnly: true, stopStreamError: slackPlatformError('message_not_in_streaming_state'),
+    });
+    try {
+      const events: Array<Record<string, unknown>> = [];
+      const text = '&'.repeat(800) + extra;
+      const finalize = () => h.presentation.finalize(text, 'markdown', 'complete', observer(events));
+      if (extra) {
+        await assert.rejects(finalize());
+        assert.equal(events.at(-1)?.outcome, 'unknown');
+        assert.equal(events.at(-1)?.safeFailureCode, 'slack_stream_finalize_unknown');
+        assert.deepEqual(h.calls.map(call => call.method), ['chat.startStream', 'chat.stopStream']);
+      } else {
+        assert.equal((await finalize()).handled, true);
+        assert.equal(events.at(-1)?.outcome, 'delivered');
+        assert.deepEqual(h.calls.map(call => call.method),
+          ['chat.startStream', 'chat.stopStream', 'chat.stopStream', 'chat.update']);
+      }
+      const stored = h.store.get(h.runId);
+      assert(stored?.schemaVersion === 3);
+      assert.equal(stored.continuations, undefined);
+      await assert.rejects(h.presentation.planContinuations(['first', 'extra']), /requires reconciliation/);
+    } finally {
+      h.db.close();
+    }
+  }
+});
 
 test('a sealed stream after a long gap is finalized in place on its known message', async () => {
   const h = harness({ schemaVersion: 3, stopStreamError: slackPlatformError('message_not_in_streaming_state') });
