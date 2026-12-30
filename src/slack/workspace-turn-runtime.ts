@@ -1,6 +1,7 @@
 import { selectWorkspaceTurn, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
 import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
-import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
+import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-catalog.ts';
+import { checkReadCatalog } from '../sandbox/antigravity/read-session.ts';
 import {
   WholeTurnFailure, workspaceTurnTarget, createWorkspaceTurnDriver,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
@@ -159,10 +160,10 @@ export async function resumeWorkspaceTurn(
       const catalog = await host.catalog(context);
       // Only a deliberate file-free first preparation may omit every reader.
       // Never turn a failed mount or a restored prompt into a new permission.
-      contextOnly = catalog.contextOnly === true;
-      if (catalog.tools.length === 0
-        ? !contextOnly || !contextOnlyAvailable || typeof catalog.reviewWithoutRead !== 'function'
-        : catalog.contextOnly !== undefined) {
+      try {
+        contextOnly = checkReadCatalog(catalog).descriptor.contextOnly === true;
+        if (contextOnly && !contextOnlyAvailable) throw new WholeTurnFailure('refused');
+      } catch {
         // A restored prompt cannot establish what happened on an earlier attempt.
         if (original) throw new FreshCatalogRefusal();
         throw new WholeTurnFailure('refused');
