@@ -3,6 +3,9 @@ import type { RuntimePlanV2 } from '../agents/runtime-plan.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
 import { getIdentityStore, getSlackStateStore, getWorkStore } from '../config/state-backend.ts';
 import type { ResolvedAssignment } from '../config/types.ts';
+import { instructionLinkSpaces, textBeforeIdentityLine } from '../web/instruction-links.ts';
+import { connectionPathSpaces, webRequest } from '../web/tools.ts';
+import { wholeTurnWebReaders, type WebReadPolicy } from '../web/whole-turn-readers.ts';
 import type { RunExecutionId, RunId } from '../work/types.ts';
 import { personRequestText, personRequestTextSource } from './agent-asks.ts';
 import { slackCanvasService } from './canvases/tools.ts';
@@ -63,9 +66,9 @@ export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 
   authorized(): Promise<boolean>;
 }
 
-/** Give an installed host the ordinary Slack readers for this exact turn.
- * No Slack read, fee or execution starts while listing or preparing a tool. */
-export function workspaceSlackReaders(context: WorkspaceReadContext, policy: WorkspaceReadPolicy) {
+function workspaceReaderAccess(
+  context: WorkspaceReadContext, authorized: WebReadPolicy['authorized'], savedInstructions?: string,
+) {
   const { route, plan, env, execution, turnId } = context;
   const principal = workspaceMessagePrincipal(context);
   const { runId, executionId, fence } = execution;
@@ -90,6 +93,7 @@ export function workspaceSlackReaders(context: WorkspaceReadContext, policy: Wor
     if (view?.status !== 'pending' || !job || job.id !== turnId || job.runId !== runId ||
         job.stop && job.stop.role !== 'released' || job.assignment.modelUnavailable !== true ||
         job.assignment.modelCredential || job.assignment.modelRoute || job.assignment.modelProblem ||
+        savedInstructions !== undefined && job.assignment.agent.instructions !== savedInstructions ||
         !isDeepStrictEqual(readerAssignment(job.assignment), assignment)) {
       throw new Error('Workspace turn unavailable.');
     }
@@ -104,13 +108,21 @@ export function workspaceSlackReaders(context: WorkspaceReadContext, policy: Wor
         attempt.modelInvocationStatus !== 'invoked' || attempt.outcome !== 'pending') {
       throw new Error('Workspace turn unavailable.');
     }
-    if (await policy.authorized() !== true ||
+    if (await authorized(signal) !== true ||
         run.executionAuthority === 'ledger' && (!run.leaseOwner || !run.leaseUntil || run.leaseUntil <= Date.now())) {
       throw new Error('Workspace turn unavailable.');
     }
     signal.throwIfAborted();
   }
 
+  return { principal, speaker, check };
+}
+
+/** Give an installed host the ordinary Slack readers for this exact turn.
+ * No Slack read, fee or execution starts while listing or preparing a tool. */
+export function workspaceSlackReaders(context: WorkspaceReadContext, policy: WorkspaceReadPolicy) {
+  const { plan, env } = context;
+  const { principal, speaker, check } = workspaceReaderAccess(context, () => policy.authorized());
   return wholeTurnReaders({
     ...(policy.reviewWithoutRead && { reviewWithoutRead: policy.reviewWithoutRead }),
     service: () => slackReadingService(plan, principal, env, speaker),
@@ -143,5 +155,34 @@ export function workspaceSlackReaders(context: WorkspaceReadContext, policy: Wor
         open = false;
       }
     },
+  });
+}
+
+export interface WorkspaceWebPolicy extends Omit<WebReadPolicy, 'input'> {
+  input: Pick<WebReadPolicy['input'], 'turn' | 'readPage' | 'searchProvider'>;
+}
+
+/** Opt in for one admitted request. The host supplies its guarded page
+ * transport, any search provider with ordinary reservation, and the same
+ * WebTurn for the lifetime of the job. Only Chickpea supplies link scope. */
+export function workspaceWebReaders(context: WorkspaceReadContext, policy: WorkspaceWebPolicy) {
+  const { plan, turnId } = context;
+  const { turn, readPage, searchProvider } = policy.input;
+  if (turn.turnKey !== turnId) throw new Error('Inactive workspace web reader.');
+  const saved = context.assignment.agent.instructions;
+  const { principal, check } = workspaceReaderAccess(context, signal => policy.authorized(signal), saved);
+  const { requesterText, requesterTextSource } = principal.signal;
+  // The workspace prompt places identity first. Use only the original
+  // saved text, with the same cutoff as instruction-link expansion review.
+  const links = instructionLinkSpaces(textBeforeIdentityLine(saved) ?? saved);
+  return wholeTurnWebReaders({
+    input: {
+      turn, readPage, request: webRequest(requesterText, requesterTextSource),
+      agentSpaces: [...connectionPathSpaces(plan), ...links],
+      ...(plan.webSearch && searchProvider && { searchProvider }),
+    },
+    async authorized(signal) { await check(signal); return true; },
+    execute: call => policy.execute(call),
+    screen: call => policy.screen(call),
   });
 }

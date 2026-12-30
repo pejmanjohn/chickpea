@@ -11,6 +11,7 @@ import {
   type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute,
 } from '../config/whole-turn-selection.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
+import { webSearchConfigured } from '../web/exa.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { slackConversationKey } from './thread-key.ts';
 import type { NormalizedSlackTurn } from './types.ts';
@@ -50,6 +51,7 @@ export async function prepareWorkspaceTurn({
   const plan = compileRuntimePlanV2({
     turn, installation, assignment: { ...assignment, effort: 'low' },
     runtimeModel: 'antigravity/' + antigravityModelId,
+    webSearch: webSearchConfigured(env),
     // Keep one copy of the saved instructions. This read-only catalog
     // cannot ask another Agent to take over part of the work.
     instructions: [runtimeIdentityInstruction(assignment), savedAgentInstructionsBlock(agent.instructions)].join('\n'),
