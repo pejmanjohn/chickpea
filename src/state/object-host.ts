@@ -374,8 +374,10 @@ async function restoreExclusive<T>(ctx: HostObjectRestoreContext, operation: () 
  * (`setupUrl`, `handoffUrl`) or in text that carries the link (a posted
  * Slack message, a transcript), is cut, leaving the link without the
  * capability. The inbox of event triggers stays too, and the event text that
- * a run's envelope keeps for a day: only the inbox says when to delete it. Both modes omit personal engine connections. `full` keeps other
- * credentials, so it is only as safe as wherever it is stored.
+ * a run's envelope keeps for a day: only the inbox says when to delete it.
+ * Both modes omit personal engine connections and the host's workspace
+ * turn records for launch, dispatch, fee decisions and delivery. `full`
+ * keeps other credentials, so it is only as safe as wherever it is stored.
  */
 export type ObjectExportMode = 'portable' | 'full';
 
@@ -542,6 +544,12 @@ export async function eraseObjectStorage(storage: HostObjectStorage): Promise<Ob
   return { erased: true };
 }
 
+// These records belong to the original installation. Its restore digest
+// must still cover them, so apply this list only when exporting.
+const HOSTED_TURN_TABLES = new Set([
+  'hosted_workspace_launch', 'hosted_workspace_dispatch', 'hosted_workspace_fee_event', 'hosted_workspace_delivery',
+]);
+
 /**
  * One page of an object's storage: its SQL tables in name order, each row
  * in key order, then its key-value entries. A cursor resumes exactly where
@@ -582,6 +590,9 @@ export async function exportObjectPage(
   }
   if (cursor.phase === 'sql') {
     for (const table of listTables(storage)) {
+      // SQLite folds only ASCII letters in identifiers. An older cursor
+      // inside an omitted table resumes at the next table or KV entry.
+      if (HOSTED_TURN_TABLES.has(table.name.replace(/[A-Z]/g, letter => letter.toLowerCase()))) continue;
       if (cursor.table !== undefined && table.name < cursor.table) continue;
       let after = cursor.table === table.name ? cursor.after : undefined;
       if (cursor.table !== table.name || !cursor.started) {
