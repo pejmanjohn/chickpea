@@ -57,6 +57,8 @@ const MEMBERS_MAX_PAGES = 5;
 const MEMBERSHIP_UNVERIFIED = 'Current channel membership could not be verified.';
 
 export interface RoutineRuntimeAccess {
+  /** A whole-turn selection cannot be passed to an ordinary dispatcher. */
+  workspaceTurnKey?: never;
   engine?: ResolvedRoutineAuthority['engine'];
   config: EffectiveSlackConfig;
   accessHash: string;
@@ -152,6 +154,24 @@ export async function resolveRoutineRuntimeAccess(
   env: PlatformEnv | undefined,
   dependencies: RoutineAccessDependencies = {},
 ): Promise<RoutineRuntimeAccess> {
+  const { workspaceTurnKey, ...access } = await resolveRoutineTurnAccess(run, routine, env, dependencies);
+  // The existing dispatcher and previews can only prepare ordinary or
+  // native-engine plans. EffectiveSlackConfig alone loses this decision.
+  if (workspaceTurnKey !== undefined) {
+    throw (await import('../config/installation-model-access.ts')).providerSetupRequired(access.config.provider, true);
+  }
+  return access;
+}
+
+/** Read the model choice together with the saved member's access. A
+ * workspace selection is separate from the access hash and must also match
+ * before an occurrence can reuse a prepared plan. */
+export async function resolveRoutineTurnAccess(
+  run: RoutineRun,
+  routine: RoutineDefinition,
+  env: PlatformEnv | undefined,
+  dependencies: RoutineAccessDependencies = {},
+): Promise<Omit<RoutineRuntimeAccess, 'workspaceTurnKey'> & { workspaceTurnKey?: string }> {
   const revision = run.revision;
   if (!revision) {
     throw new RoutineRuntimeError('result_invalid', 'The saved routine revision is unavailable.');
@@ -181,6 +201,7 @@ export async function resolveRoutineRuntimeAccess(
   } else {
     config = await dependencies.config(routine.workspaceId, routine.channelId, env);
   }
+  const workspaceTurnKey = authority?.assignment.workspaceTurnKey;
   const getConversation = dependencies.conversation ?? slackConversationsInfo;
   const getMembers = dependencies.members ?? slackConversationsMembers;
   let botToken: string | undefined;
@@ -367,6 +388,7 @@ export async function resolveRoutineRuntimeAccess(
     return {
       config,
       accessHash,
+      ...(workspaceTurnKey ? { workspaceTurnKey } : {}),
       legacyAccessHashWithHandleForm: directAccessHash(routineConfigHashWithHandleForm(config)),
       legacyAccessHashForCatalogRevision: (catalogRevision) => directAccessHash(
         computeSnapshotHash(configWithCatalogRevision(config, catalogRevision)),
@@ -494,6 +516,7 @@ export async function resolveRoutineRuntimeAccess(
   return {
     config,
     accessHash,
+    ...(workspaceTurnKey ? { workspaceTurnKey } : {}),
     legacyAccessHashWithHandleForm: channelAccessHash(routineConfigHashWithHandleForm(config)),
     legacyAccessHashForCatalogRevision: (catalogRevision) => channelAccessHash(
       computeSnapshotHash(configWithCatalogRevision(config, catalogRevision)),
