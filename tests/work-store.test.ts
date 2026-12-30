@@ -507,6 +507,66 @@ test('private content follows the Work sensitivity ceiling and unknown authority
   }
 });
 
+test('only the first invocation can commit its launch, in the same transaction as Work and audit', t => {
+  const db = openStateDb(':memory:');
+  t.after(() => db.close());
+  const store = new WorkStoreLogic(db, { now: () => NOW });
+  const config = store.putConfigRevision(safeConfig());
+  const { run } = store.createGraph(graph(config.id, 'launch'));
+  const prepared = store.putContent({ sensitivity: 'public', body: 'prepared input', createdAt: NOW });
+  db.run("UPDATE runs SET status = 'input_ready', prepared_input_ref = ? WHERE id = ?", prepared.ref, run.id);
+  const executionId = 'execution_launch' as RunExecutionId;
+  store.createRunExecution({
+    id: executionId, runId: run.id, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
+    agentName: 'reader', canonicalModel: 'google/gemini-4-neon', startedAt: NOW + 1,
+  });
+  store.recordRunExecutionRoute({ executionId, recordedAt: NOW + 1 });
+  const invocation = { executionId, fencingToken: 1, invokedAt: NOW + 2 };
+  db.exec('CREATE TABLE fixture_launch (execution_id TEXT PRIMARY KEY, revision INTEGER NOT NULL)');
+  db.run('INSERT INTO fixture_launch VALUES (?, 1)', executionId);
+  const snapshot = () => ({
+    slot: db.get('SELECT * FROM fixture_launch'), execution: store.getRunExecution(executionId),
+    run: store.getRun(run.id), events: store.listAuditEvents(run.id),
+  });
+  const before = snapshot();
+  assert.equal(before.execution?.modelInvocationStatus, 'ready');
+  const advance = (expected: number) => db.run(
+    'UPDATE fixture_launch SET revision = revision + 1 WHERE execution_id = ? AND revision = ?',
+    executionId, expected,
+  ).changes === 1;
+  const unexpected = t.mock.fn(() => false);
+  assert.equal(store.claimRunExecutionInvocation(invocation, () => false, unexpected), false);
+  assert.deepEqual(snapshot(), before);
+  for (const commit of [
+    () => advance(2),
+    () => { advance(1); return false; },
+    () => { advance(1); throw new Error('Private launch detail'); },
+    () => { advance(1); return Promise.resolve(true) as unknown as boolean; },
+  ]) {
+    assert.throws(
+      () => store.claimRunExecutionInvocation(invocation, () => true, commit),
+      (error: unknown) => error instanceof WorkStateError && error.code === 'work_transition_invalid' &&
+        error.message === 'The launch was not recorded.',
+    );
+    assert.deepEqual(snapshot(), before);
+  }
+  const won = store.claimRunExecutionInvocation(invocation, () => true, execution => {
+    assert.equal(execution.id, executionId);
+    assert.equal(execution.modelInvocationStatus, 'invoked');
+    assert.equal(store.listAuditEvents(run.id).filter(e => e.eventType === 'work.execution_invoked').length, 1);
+    return advance(1);
+  });
+  assert.equal(won, true);
+  const saved = snapshot();
+  assert.equal(saved.slot?.revision, 2);
+  assert.equal(saved.execution?.modelInvocationStatus, 'invoked');
+  assert.equal(saved.events.length, before.events.length + 1);
+  assert.equal(store.claimRunExecutionInvocation(invocation, () => true, unexpected), false);
+  assert.equal(store.markRunExecutionInvoked(invocation).modelInvocationStatus, 'invoked');
+  assert.deepEqual(snapshot(), saved);
+  assert.equal(unexpected.mock.callCount(), 0);
+});
+
 test('RunExecution keeps route evidence immutable and rejects internal or secret fields', () => {
   const db = openStateDb(':memory:');
   try {
