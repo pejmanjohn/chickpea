@@ -7,7 +7,9 @@ import {
 import { webTurnSubject, type SlackInstallationExecutionContext } from './installation-execution.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
-import { workspaceSlackReaders, type WorkspaceReadPolicy } from './workspace-turn-readers.ts';
+import {
+  workspaceSlackReaders, workspaceWebReaders, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
+} from './workspace-turn-readers.ts';
 
 type Prepared = Awaited<ReturnType<typeof prepareWorkspaceTurn>>;
 type Input = WholeTurnInput<WorkspaceTurnRoute>;
@@ -17,6 +19,7 @@ export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> 
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
   slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
+  webReaders(policy: WorkspaceWebPolicy): ApprovedReadCatalog;
 };
 
 /** Installed once by a host with an isolated runner. Neither opening the
@@ -107,7 +110,11 @@ export async function resumeWorkspaceTurn(
         env, assignment, turn, plan: prepared.plan, route: prepared.route, current, turnId, execution,
         ...(observer.observationSignal && { signal: observer.observationSignal }),
       };
-      const context: Context = { ...request, slackReaders: policy => workspaceSlackReaders(request, policy) };
+      const context: Context = {
+        ...request,
+        slackReaders: policy => workspaceSlackReaders(request, policy),
+        webReaders: policy => workspaceWebReaders(request, policy),
+      };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
       const catalog = await host.catalog(context);

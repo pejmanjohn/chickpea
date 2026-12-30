@@ -12,7 +12,10 @@ import {
   antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnSelection,
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
-import { workspaceSlackReaders } from '../src/slack/workspace-turn-readers.ts';
+import { workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
+import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
+import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
+import { createWebTurn } from '../src/web/turn.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { opaqueId } from '../src/work/opaque-id.ts';
 import type { RunExecutionId } from '../src/work/types.ts';
@@ -127,48 +130,54 @@ test('the optional canvas read is limited to Slack channel turns', async t => {
   });
 });
 
+async function readerContext(
+  lane: RunPlanLane, authority: 'legacy' | 'ledger', request: Awaited<ReturnType<typeof job>>,
+) {
+  const { work, identity, slackState } = lane.stores;
+  const { env, turn } = request;
+  const { resolution } = await identity.provisionSlackMember({ slackTeamId: WORKSPACE, slackUserId: turn.userId });
+  turn.actorMembershipId = resolution.membership.id;
+  const turnId = turn.eventId;
+  const assignment = await admitWorkspaceTurn(request.assignment, env);
+  assert(assignment?.workspaceTurnKey);
+  const { run } = await work.admitShadowRun(prepareSlackShadowAdmission({
+    turn, assignment, admittedAt: Date.now(), sourceVisibility: 'public', executionAuthority: authority,
+  }));
+  const runId = run.id;
+  assert(await slackState.enqueueTurn!({
+    turn, assignment, id: turnId, runId, evtKey: 'evt:' + turnId, msgKey: 'msg:' + turnId, executionAuthority: authority,
+  }));
+  if (authority === 'ledger') {
+    const claim = await work.claimNextInteractiveRun({
+      ownerId: 'fixture', authorityEpoch: 1, claimedAt: Date.now(), leaseDurationMs: 60_000,
+    });
+    assert.equal(claim?.fencingToken, 1);
+  }
+  const executionId = opaqueId('execution', runId) as RunExecutionId;
+  await work.prepareRunInput({ runId, body: turn.text, sensitivity: 'public', preparedAt: Date.now() });
+  await work.createRunExecution({
+    runId, id: executionId, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
+    agentName: assignment.agentId, canonicalModel: antigravityModel, startedAt: Date.now(),
+  });
+  await work.recordRunExecutionRoute({ executionId, recordedAt: Date.now() });
+  const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
+  return { env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 } };
+}
+
 for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read_slack_channel', 'read_slack_canvas']) {
   test(name + ' follows the active job and execution under ' + authority + ' authority', async t => {
     setup(t);
     await withRunPlanLane(async lane => {
-      const { work, identity, slackState } = lane.stores;
-      const request = await job(lane, 1);
-      const { turn } = request;
-      const { resolution } = await identity.provisionSlackMember({ slackTeamId: WORKSPACE, slackUserId: turn.userId });
-      turn.actorMembershipId = resolution.membership.id;
-      const turnId = turn.eventId;
-      const assignment = await admitWorkspaceTurn(request.assignment, env);
-      assert(assignment?.workspaceTurnKey);
-      const { run } = await work.admitShadowRun(prepareSlackShadowAdmission({
-        turn, assignment, admittedAt: Date.now(), sourceVisibility: 'public', executionAuthority: authority,
-      }));
-      const runId = run.id;
-      assert(await slackState.enqueueTurn!({
-        turn, assignment, id: turnId, runId, evtKey: 'evt:' + turnId, msgKey: 'msg:' + turnId, executionAuthority: authority,
-      }));
-      if (authority === 'ledger') {
-        const claim = await work.claimNextInteractiveRun({
-          ownerId: 'fixture', authorityEpoch: 1, claimedAt: Date.now(), leaseDurationMs: 60_000,
-        });
-        assert.equal(claim?.fencingToken, 1);
-      }
-      const executionId = opaqueId('execution', runId) as RunExecutionId;
-      await work.prepareRunInput({ runId, body: turn.text, sensitivity: 'public', preparedAt: Date.now() });
-      await work.createRunExecution({
-        runId, id: executionId, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
-        agentName: assignment.agentId, canonicalModel: antigravityModel, startedAt: Date.now(),
-      });
-      await work.recordRunExecutionRoute({ executionId, recordedAt: Date.now() });
-      const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
+      const { work, slackState } = lane.stores;
+      const context = await readerContext(lane, authority, await job(lane, 1));
+      const { turn, turnId, execution: { executionId } } = context;
       const admitted = t.mock.fn();
       const started = t.mock.fn();
       const released = t.mock.fn();
       let allowed = true;
       let beforeRead = () => {};
       let afterRead = () => {};
-      const catalog = workspaceSlackReaders({
-        env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 },
-      }, {
+      const catalog = workspaceSlackReaders(context, {
         includeCanvas: name === 'read_slack_canvas',
         authorized: async () => allowed,
         async execute({ read }) {
@@ -214,6 +223,148 @@ for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read
     }, { sharedStore: true });
   });
 }
+
+const typed = 'https://events.example/schedule?day=1';
+
+async function webJob(lane: RunPlanLane, search = false) {
+  const request = await job(lane, 1);
+  request.env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', EXA_API_KEY: search ? 'fixture' : '' }, scope);
+  request.turn.text = 'Read <' + typed + '|schedule>.';
+  request.assignment.agent = {
+    ...request.assignment.agent, instructions: 'See https://guide.example/ops/ for procedures.',
+    name: 'Ops https://identity.example/other',
+  };
+  return request;
+}
+
+function webPolicy(turnKey: string) {
+  const events: string[] = [];
+  const policy: WorkspaceWebPolicy = {
+    authorized: async () => true,
+    input: {
+      turn: createWebTurn(turnKey, { turnKey, reads: 0, searches: 0, sourced: [] }),
+      async readPage(url) {
+        events.push(url.href);
+        return {
+          outcome: 'read', url: url.href, status: 200, untrusted: true, instruction: WEB_CONTENT_INSTRUCTION,
+          text: 'Doors open at ten.', links: [], truncated: false,
+        };
+      },
+      async searchProvider(key, callId) {
+        events.push('provider ' + key + ' ' + callId);
+        return {
+          async reserve() { events.push('reserve'); return undefined; },
+          async search(query) { events.push(query); return []; },
+        };
+      },
+    },
+    async execute({ read }) {
+      events.push('admitted');
+      return read(() => events.push('started'));
+    },
+    async screen({ raw }) { return { output: JSON.parse(raw).outcome, reviewReply: () => true }; },
+  };
+  return { events, policy };
+}
+
+function webCall(catalog: ApprovedReadCatalog) {
+  let count = 0;
+  return async (name: string, args: Record<string, string>) => {
+    const run = catalog.prepare(name, args, { callId: 'web-' + ++count, remainingAfter: MAX_READS - count });
+    assert(run);
+    return (await run(new AbortController().signal)).output;
+  };
+}
+
+test('web reads require this job, an invoked execution and a grant still active after admission', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const context = await readerContext(lane, 'legacy', await webJob(lane));
+    const { turnId, execution: { executionId } } = context;
+    const { events, policy } = webPolicy(turnId);
+    assert.throws(() => workspaceWebReaders(context, webPolicy('different-job').policy), /Inactive workspace/);
+    const read = () => webCall(workspaceWebReaders(context, policy))('read_web_page', { url: typed });
+    await assert.rejects(read(), /Web read unavailable/);
+    assert.deepEqual(events, []);
+    await lane.stores.work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: Date.now() });
+    let allowed = true;
+    policy.authorized = async () => allowed;
+    const admit = policy.execute;
+    policy.execute = async call => {
+      allowed = false;
+      return admit(call);
+    };
+    await assert.rejects(read(), /Web read unavailable/);
+    assert.deepEqual(events, ['admitted']);
+    allowed = true;
+    policy.execute = admit;
+    const run = workspaceWebReaders(context, policy).prepare('read_web_page', { url: typed }, {
+      callId: 'accepted', remainingAfter: MAX_READS - 1,
+    });
+    assert(run);
+    const signal = new AbortController().signal;
+    const result = await run(signal);
+    assert.equal(result.output, 'read');
+    assert(result.reviewReply);
+    assert.deepEqual(events, ['admitted', 'admitted', 'started', typed]);
+    await lane.stores.slackState.markTurnRecoveryRequired!(turnId, 'workspace_turn_reconciliation_required');
+    await assert.rejects(async () => result.reviewReply!('Doors open at ten.', signal), /Workspace turn unavailable/);
+    await assert.rejects(read(), /Web read unavailable/);
+    assert.equal(events.length, 4);
+  }, { sharedStore: true });
+});
+
+test('web reads use saved Agent paths and only the human’s typed links', async t => {
+  setup(t);
+  for (const source of ['human', 'click', 'agent']) {
+    await withRunPlanLane(async lane => {
+      const request = await webJob(lane);
+      if (source === 'click') request.turn.uiResponse = { surfaceId: 'card', namespace: 'ui', kind: 'button', choice: 0 };
+      if (source === 'agent') request.turn.agentAsk = {
+        fromAgentId: 'agent_orders', fromAgentName: 'Orders', originMessageTs: request.turn.messageTs,
+      };
+      const context = await readerContext(lane, 'ledger', request);
+      const { executionId } = context.execution;
+      await lane.stores.work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: Date.now() });
+      const { policy, events } = webPolicy(context.turnId);
+      const invoke = webCall(workspaceWebReaders(context, policy));
+      const page = (url: string) => invoke('read_web_page', { url });
+      const saved = 'https://guide.example/ops/hours';
+      assert.equal(await page(saved), 'read');
+      assert.equal(await page('https://guide.example/other'), 'refused');
+      assert.equal(await page('https://identity.example/other'), 'refused');
+      assert.equal(await page(typed), source === 'human' ? 'read' : 'refused');
+      assert.deepEqual(events.filter(event => event.startsWith('https://')), source === 'human' ? [saved, typed] : [saved]);
+    }, { sharedStore: true });
+  }
+});
+
+test('search requires both the frozen search capability and a host provider', async t => {
+  setup(t);
+  for (const configured of [false, true]) {
+    await withRunPlanLane(async lane => {
+      const context = await readerContext(lane, 'ledger', await webJob(lane, configured));
+      assert.equal(context.plan.webSearch === true, configured);
+      const { executionId } = context.execution;
+      await lane.stores.work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: Date.now() });
+      const { policy, events } = webPolicy(context.turnId);
+      const { searchProvider: _, ...input } = policy.input;
+      const pages = workspaceWebReaders(context, { ...policy, input });
+      assert.deepEqual(pages.tools.map(tool => tool.name), ['read_web_page']);
+      const catalog = workspaceWebReaders(context, policy);
+      const query = 'Harbor hours';
+      assert.equal(catalog.tools.some(tool => tool.name === 'web_search'), configured);
+      assert.deepEqual(events, []);
+      if (configured) {
+        assert.equal(await webCall(catalog)('web_search', { query }), 'results');
+        assert.deepEqual(events, ['admitted', 'started', 'provider ' + context.turnId + ' web-1', 'reserve', query]);
+      } else {
+        assert.equal(catalog.prepare('web_search', { query }, { callId: 'unused', remainingAfter: 11 }), undefined);
+        assert.deepEqual(events, []);
+      }
+    }, { sharedStore: true });
+  }
+});
 
 test('a missing selection or funding and conflicting model details cannot launch a subscription turn', async t => {
   setup(t);
