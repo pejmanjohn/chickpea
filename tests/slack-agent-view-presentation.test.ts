@@ -3205,6 +3205,33 @@ test('single-message recovery never replaces a known full reply with an update a
   }
 });
 
+test('a refused in-place update cannot authorize a fresh single-message post', async () => {
+  for (const code of ['cant_update_message', 'edit_window_closed', 'streaming_state_conflict',
+    'msg_too_long', 'message_not_found']) {
+    const h = harness({
+      schemaVersion: 3, singleMessageOnly: true,
+      stopStreamError: slackPlatformError('message_not_in_streaming_state'),
+      updateError: slackPlatformError(code),
+    });
+    try {
+      const events: Array<Record<string, unknown>> = [];
+      await assert.rejects(h.presentation.finalize('Done.', 'markdown', 'complete', observer(events)));
+      assert.deepEqual(h.calls.map(call => call.method),
+        ['chat.startStream', 'chat.stopStream', 'chat.stopStream', 'chat.update']);
+      assert.equal(events.at(-1)?.outcome, 'unknown');
+      assert.equal(events.at(-1)?.safeFailureCode, 'slack_stream_recovery_unknown');
+      const stored = h.store.get(h.runId);
+      assert(stored?.schemaVersion === 3 && stored.terminalDelivery.state === 'intended');
+      assert.equal(stored.terminalDelivery.operation.certainty, 'unknown');
+      assert.equal(stored.stream.state, 'unknown');
+      assert(stored.stream.messageTs);
+      assert.equal(stored.continuations, undefined);
+    } finally {
+      h.db.close();
+    }
+  }
+});
+
 test('a sealed stream after a long gap is finalized in place on its known message', async () => {
   const h = harness({ schemaVersion: 3, stopStreamError: slackPlatformError('message_not_in_streaming_state') });
   try {
