@@ -13,7 +13,7 @@ import {
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
-import { workspaceManagedReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
+import { workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
 import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
 import { createWebTurn } from '../src/web/turn.ts';
@@ -499,3 +499,47 @@ test('remembered managed choices follow only this requester and Agent in this co
     await assert.rejects(readers.current(signal), /Workspace turn unavailable/);
   }, { sharedStore: true });
 });
+
+for (const authority of ['legacy', 'ledger'] as const) {
+  test('skill instructions must match the admitted job under ' + authority + ' authority', async t => {
+    setup(t);
+    await withRunPlanLane(async lane => {
+      const request = await job(lane, 1);
+      const skill = { name: 'crew-brief', description: 'Prepare a shift briefing.', instructions: 'Group by station.' };
+      const saved = { ...skill, enabled: true };
+      request.assignment.agent = { ...request.assignment.agent, skills: [saved, { ...saved, name: 'unused', enabled: false }] };
+      const context = await readerContext(lane, authority, request);
+      const { executionId } = context.execution;
+      const signal = new AbortController().signal;
+      const approved: string[] = [];
+      const mount = (input = context) => workspaceSkillReaders(input, {
+        authorized: async () => true,
+        execute: ({ read }) => read(),
+        async screen({ raw }) {
+          approved.push(raw);
+          return { output: raw, expectedReply: 'Ready' };
+        },
+      });
+      const read = (input = context) => {
+        const activate = mount(input).prepare('activate_skill', { name: skill.name }, { callId: 'one', remainingAfter: 1 });
+        assert(activate);
+        return activate(signal);
+      };
+      assert.deepEqual(context.plan.skills, [skill]);
+      await assert.rejects(read(), /Skill unavailable/);
+      await lane.stores.work.markRunExecutionInvoked({ executionId, fencingToken: 1, invokedAt: Date.now() });
+      const changed = structuredClone(context.plan);
+      changed.skills[0]!.instructions = 'Group by day.';
+      assert.throws(() => mount({ ...context, plan: changed }), /Inactive workspace skills/);
+      const assignment = structuredClone(context.assignment);
+      assignment.agent.skills = [{ ...saved, instructions: 'Group by day.' }];
+      await assert.rejects(read({ ...context, assignment, plan: changed }), /Skill unavailable/);
+      assert.deepEqual(approved, []);
+      const result = await read();
+      assert.equal(result.output, skill.instructions);
+      assert.deepEqual(approved, [skill.instructions]);
+      await lane.stores.slackState.markTurnRecoveryRequired!(context.turnId, 'workspace_turn_reconciliation_required');
+      await assert.rejects(async () => result.reviewReply!('Ready', signal), /Workspace turn unavailable/);
+    }, { sharedStore: true });
+  });
+}

@@ -1472,7 +1472,7 @@ function compileTeamReconnects(
     .slice(0, TEAM_RECONNECT_LIMIT);
 }
 
-function compileSkills(skills: readonly SkillConfig[] | undefined): RuntimePlanSkillV2[] {
+export function compileSkills(skills: readonly SkillConfig[] | undefined): RuntimePlanSkillV2[] {
   const byName = new Map<string, RuntimePlanSkillV2>();
   for (const skill of skills ?? []) {
     if (!skill.enabled) continue;
