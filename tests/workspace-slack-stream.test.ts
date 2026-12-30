@@ -285,3 +285,84 @@ test('unusable, older or equal timestamps cannot select a stream to close', asyn
     assert.equal(read().stream.messageTs, undefined);
   }
 });
+
+test('only a matching untouched checklist can accompany the single answer', async t => {
+  const { request, calls, argumentsSeen, read } = fixture(t, true);
+  const taskLabels = ['Read the booking', 'Check the arrival time'];
+  request.original = move(request.presentations, read(), { kind: 'adopt_plan', taskLabels });
+  const intent = { disposition: 'work', reason: 'substantive_request', checklist: taskLabels } as const;
+  assert.equal(await deliver(request), 'held');
+  request.job.turn.interactionIntent = { ...intent, checklist: [...taskLabels].reverse() };
+  assert.equal(await deliver(request), 'held');
+  assert.deepEqual(calls, []);
+  request.job.turn.interactionIntent = intent;
+  assert.equal(await deliver(request), 'delivered');
+  assert.deepEqual(read().plan, request.original.plan);
+  assert.deepEqual((argumentsSeen[1] as { chunks: unknown[] }).chunks, [{ type: 'markdown_text', text }]);
+});
+
+const title = { kind: 'record_title_intent', valueHash: sha256HexNode('Arrival time') } as const;
+
+test('a settled thread title survives the first workspace stream', async t => {
+  for (const outcome of ['set', 'failed'] as const) {
+    const { request, read } = fixture(t);
+    const pending = move(request.presentations, request.original, title);
+    request.original = move(request.presentations, pending, { kind: 'record_title_outcome', outcome });
+    assert.equal(await deliver(request), 'delivered');
+    assert.deepEqual(read().title, { valueHash: title.valueHash, outcome });
+  }
+});
+
+for (const stage of ['start', 'stop'] as const) {
+  test('a concurrent title during stream ' + stage + ' preserves the receipt or its uncertainty', async t => {
+    for (const lost of [false, true]) {
+      const { request, ports, calls, argumentsSeen, read } = fixture(t);
+      async function updateTitle() {
+        await Promise.resolve();
+        move(request.presentations, read(), title);
+        if (lost) throw new Error('Acknowledgement lost');
+      }
+      if (stage === 'start') ports.start = async () => { await updateTitle(); return ts; };
+      else ports.stop = async () => { await updateTitle(); return true; };
+      assert.equal(await deliver(request), lost ? 'held' : 'delivered');
+      const after = read();
+      assert.deepEqual(after.title, { valueHash: title.valueHash, outcome: 'pending' });
+      assert.equal(after.stream.state, lost ? 'unknown' : 'artifact_delivered');
+      assert.equal(after.stream.messageTs, lost && stage === 'start' ? undefined : ts);
+      assert.deepEqual(after.terminalDelivery, {
+        state: 'intended', result: 'answer', operation: { operationId, certainty: lost ? 'unknown' : 'acknowledged' },
+      });
+      if (after.stream.messageTs) assert.equal((argumentsSeen[2] as { ts: string }).ts, ts);
+      if (!lost) assert.deepEqual(argumentsSeen[3], [argumentsSeen[0], ts]);
+      assert.equal(await deliver(request), 'held');
+      assert.deepEqual(read(), after);
+      assert.deepEqual(calls, lost ? (stage === 'start' ? ['claim', 'start'] : ['claim', 'start', 'stop'])
+        : ['claim', 'start', 'stop', 'confirm']);
+    }
+  });
+}
+
+test('a replaced stream, fence or terminal during start cannot be closed by this attempt', async t => {
+  for (const change of ['stream', 'fence', 'terminal']) {
+    const { request, ports, calls, read } = fixture(t);
+    const { presentations } = request;
+    let replacement: SlackRunPresentationV3 | undefined;
+    ports.start = async () => {
+      await Promise.resolve();
+      const p = read();
+      if (change === 'stream') move(presentations, p, {
+        kind: 'stream_started', messageTs: '1800000002.000003', flue: { instanceId: 'other', submissionId: 'other' },
+      });
+      else if (change === 'fence') assert(presentations.putSnapshot({
+        ...p, projectionVersion: p.projectionVersion + 1, runFencingToken: p.runFencingToken + 1,
+      }));
+      else move(presentations, p, { kind: 'abandon_terminal_delivery', operationId });
+      replacement = read();
+      return ts;
+    };
+    assert.equal(await deliver(request), 'held');
+    assert(replacement);
+    assert.deepEqual(read(), replacement);
+    assert.deepEqual(calls, ['claim', 'start']);
+  }
+});

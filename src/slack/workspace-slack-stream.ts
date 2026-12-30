@@ -7,8 +7,8 @@ import { streamStartPayload, terminalFlueIdentity } from './agent-view-presentat
 import { slackSessionGenerationFromTimestamp } from './claim-store.ts';
 import type { readRunnerWorkspaceJob } from './held-workspace-turn.ts';
 import { renderSlackReplyFooterBlock } from './message-format.ts';
-import type {
-  SlackPresentationMutation, SlackRunPresentationStoreLogic, SlackRunPresentationV3,
+import {
+  allowsFirstWorkspacePost, type SlackPresentationMutation, type SlackRunPresentationStoreLogic, type SlackRunPresentationV3,
 } from './run-presentations.ts';
 import { slackConversationKind } from './thread-key.ts';
 import { slackTimestampUnits } from './timestamp.ts';
@@ -54,31 +54,29 @@ export function projectWorkspaceStream({ job, original: p, text, installationId,
   const { turn, assignment } = job;
   const { approvedOutput, footer } = projectWorkspaceAnswer(job, p, text, { installationId, publicUrl });
   const dm = slackConversationKind(turn) === 'im';
+  const operationId = 'terminal_' + sha256HexNode(p.runId + ':answer:1').slice(0, 24);
+  requireCommit(p.runFencingToken === 0 && allowsFirstWorkspacePost(p, operationId));
+  // An untouched suggested checklist produces no task chunks. It must
+  // still be exactly the one admitted for this request.
+  requireCommit(p.plan ? same(turn.interactionIntent, {
+    disposition: 'work', reason: 'substantive_request', checklist: p.plan.tasks.map(task => task.title),
+  }) : plainReply(turn.interactionIntent));
   requireCommit(assignment.model === antigravityModel && assignment.modelUnavailable === true &&
     typeof assignment.workspaceTurnKey === 'string' && /^workspace_turn_v1_[0-9a-f]{40}$/.test(assignment.workspaceTurnKey) &&
     assignment.modelRoute === undefined && assignment.modelCredential === undefined && assignment.modelProblem === undefined &&
     job.msgKey === job.id && job.evtKey === 'evt:' + turn.eventId && turn.eventId &&
-    plainReply(turn.interactionIntent) && !turn.agentAsk && !turn.frontDesk && !turn.edit && !turn.setupWake &&
+    !turn.agentAsk && !turn.frontDesk && !turn.edit && !turn.setupWake &&
     !turn.uiResponse && !turn.reactionTargetTs && !turn.coAddressed && !turn.managementApprovalProposalId &&
     !turn.managementProposalPending && !turn.approvedBrowserActionId &&
     (dm ? turn.source === 'dm_message' && /^D[A-Z0-9]+$/.test(turn.channelId) :
       ['app_mention', 'agent_mention', 'implicit_thread_reply'].includes(turn.source) && /^[CG][A-Z0-9]+$/.test(turn.channelId)) &&
     !!assignment.inAgentAppDm === (dm && turn.speaker?.kind === 'own_bot') &&
     (!turn.dmBotUserId || turn.speaker?.kind === 'own_bot' && turn.dmBotUserId === turn.speaker.botUserId));
-  requireCommit(p.runFencingToken === 0 && (p.lifecyclePhase === 'admitted' || p.lifecyclePhase === 'active') &&
-    !p.repairRequired && !p.repair && !p.plan && !p.title && p.telemetry?.firstProgressiveEffectAt === undefined &&
-    same(p.stream, { state: 'absent', acknowledgedByteLength: 0, slackAppendCursor: 0 }) &&
-    same(p.terminalDelivery, { state: 'none' }) && same(p.cleanup, { state: 'not_required' }) &&
-    same(p.progressiveEligibility, { status: 'pending' }) && same(p.progressiveIntent, { status: 'unresolved' }) &&
-    same(p.activityProjection, { surface: 'assistant_status', state: 'visible' }) &&
-    p.agentSession.desired === 'processing' && p.agentSession.acknowledged === 'processing' &&
-    p.agentSession.operation?.certainty === 'acknowledged' && !p.agentSession.disposition &&
-    p.currentActivity?.generation === p.sessionGeneration && p.currentActivity.operation.certainty === 'acknowledged');
   const method = 'slack_chat_stream' as const;
   const start = streamStartPayload(p, { markdownText: approvedOutput });
   const stop = { blocks: [renderSlackReplyFooterBlock(footer)] };
   const renderedPayload = JSON.stringify({ method, start, stop, terminalTaskStatus: 'complete' });
-  return { method, approvedOutput, renderedPayload, start, stop };
+  return { method, approvedOutput, renderedPayload, operationId, start, stop };
 }
 
 /**
@@ -91,10 +89,9 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
   try {
     const { presentations, current, claim, confirm, start, stop } = input;
     if (![current, claim, confirm, start, stop].every(port => typeof port === 'function')) return 'held';
-    const { start: open, stop: close, renderedPayload, approvedOutput } = projectWorkspaceStream(input);
+    const { start: open, stop: close, renderedPayload, approvedOutput, operationId } = projectWorkspaceStream(input);
     const original = structuredClone(input.original);
     const { runId, sessionGeneration, projectionVersion, root, workBindingGeneration, runFencingToken } = original;
-    const operationId = 'terminal_' + sha256HexNode(runId + ':answer:1').slice(0, 24);
     const intent = Object.freeze({
       runId, operationId, sessionGeneration, projectionVersion, renderDigest: sha256HexNode(renderedPayload),
     });
@@ -112,7 +109,21 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
       requireCommit(result.outcome === 'applied' && result.presentation.schemaVersion === 3);
       local = result.presentation;
     }
+    // A title or activity receipt may land while a transport call is in
+    // flight. Keep that newer row, but only for this exact stream and
+    // terminal. Before the first call the entire original must match.
+    function resume() {
+      const latest = presentations.get(runId);
+      requireCommit(latest?.schemaVersion === 3 && latest.projectionVersion >= local.projectionVersion &&
+        latest.runId === runId && latest.turnJobId === local.turnJobId && latest.bindingId === local.bindingId &&
+        latest.workBindingGeneration === workBindingGeneration && latest.runFencingToken === runFencingToken &&
+        latest.sessionGeneration === sessionGeneration && same(latest.root, root) && same(latest.owner, local.owner) &&
+        same(latest.stream, local.stream) && same(latest.terminalDelivery, local.terminalDelivery) &&
+        !latest.continuations && !latest.midRunReplies);
+      local = latest;
+    }
     function unknown() {
+      resume();
       advance({ kind: 'mark_unknown', degradationReason: 'unknown_effect' });
       advance({ kind: 'record_terminal_delivery_receipt', operationId, certainty: 'unknown' });
       return 'held' as const;
@@ -135,6 +146,7 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
     }
     // A Stop after dispatch cannot retract the already visible answer.
     // Seal only its own coordinate, even if another session now owns status.
+    resume();
     advance({ kind: 'stream_started', messageTs, flue: terminalFlueIdentity(local) });
     advance({ kind: 'close_stream', outcome: 'terminal_only', terminalSuffixBytes: Buffer.byteLength(approvedOutput) });
     advance({ kind: 'mark_finalizing' });
@@ -143,6 +155,7 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
     } catch {
       return unknown();
     }
+    resume();
     advance({ kind: 'mark_artifact_delivered', outcome: 'terminal_only' });
     advance({ kind: 'record_terminal_delivery_receipt', operationId, certainty: 'acknowledged' });
     return await confirm(intent, messageTs) === true ? 'delivered' : 'held';
