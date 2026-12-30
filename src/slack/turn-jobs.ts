@@ -2055,7 +2055,7 @@ export class TurnJobStoreLogic {
    * Count all retained rows for the run, including any delivered sibling.
    */
   heldWorkspaceTurn(runId: string) {
-    return readHeldWorkspaceJob(this.db, runId, 'ledger');
+    return readHeldWorkspaceJob(this.db, runId, 'ledger_slack');
   }
 
   /** The conversation of a ledger run's ended turn. */

@@ -12,23 +12,36 @@ const webSendFields = new Set([
   'interactionIntent',
 ]);
 
-/**
- * Shared queue read for the installation's two stores. Slack uses ledger
- * authority. Only Web Chat's own store can match a legacy job to the live
- * person's admitted send. Neither read gives a runner a pending job.
- */
-export function readHeldWorkspaceJob(db: Pick<StateDb, 'get'>, runId: string, authority: 'ledger' | 'legacy') {
+type HeldMode = 'ledger_slack' | 'legacy_slack' | 'web';
+type Reader = Pick<StateDb, 'get'>;
+
+// A mention may have no channel type. Only accept a DM when the
+// normalized source or Slack itself identifies it as one.
+function ordinarySlack({ channelId, channelType, source }: NormalizedSlackTurn) {
+  if (typeof channelId !== 'string' || !/^[CDG][A-Z0-9]+$/.test(channelId)) return false;
+  if (channelId.startsWith('D')) {
+    return (source === 'dm_message' && (channelType === 'im' || channelType === undefined)) ||
+      (source === 'app_mention' && channelType === 'im');
+  }
+  if (source !== 'app_mention' && source !== 'agent_mention' && source !== 'implicit_thread_reply') return false;
+  if (channelType === 'mpim') return channelId.startsWith('G');
+  return channelType === undefined || channelType === 'channel' || channelType === 'group';
+}
+
+// Read the single retained job before choosing a store. A failed Web
+// authorization must never turn into a second attempt as Slack.
+function heldRow(db: Reader, runId: string) {
   if (!runId) return;
   const row = db.get(
-    `SELECT id, evt_key, msg_key, message_ts, turn_json, assignment_json FROM turn_jobs
+    `SELECT id, evt_key, msg_key, message_ts, turn_json, assignment_json, execution_authority FROM turn_jobs
      WHERE id = (SELECT MIN(id) FROM turn_jobs WHERE run_id = ? HAVING COUNT(*) = 1)
-       AND execution_authority = ? AND attempts = 1 AND delivered = 0
+       AND attempts = 1 AND delivered = 0
        AND status = 'recovery_required' AND recovery_reason = ?
        AND stop_json IS NULL AND fold_json IS NULL AND early_engine_json IS NULL
        AND runtime_plan_json IS NULL AND agent_instance_id IS NULL AND dispatch_started_at IS NULL
        AND dispatch_envelope_json IS NULL AND dispatch_receipt_json IS NULL AND flue_settlement_json IS NULL
        AND turn_envelope_json IS NULL AND observation_json IS NULL AND submission_id IS NULL`,
-    runId, authority, workspaceTurnRecovery,
+    runId, workspaceTurnRecovery,
   );
   if (!row) return;
   try {
@@ -38,9 +51,17 @@ export function readHeldWorkspaceJob(db: Pick<StateDb, 'get'>, runId: string, au
         assignment.modelUnavailable !== true || assignment.modelCredential !== undefined ||
         assignment.modelRoute !== undefined || assignment.modelProblem !== undefined ||
         assignment.model !== antigravityModel || !assignment.agentId || assignment.agent?.id !== assignment.agentId ||
-        !turn.workspaceId || !turn.channelId || isWebConversationId(turn.channelId) !== (authority === 'legacy') ||
+        !turn.workspaceId || !turn.channelId ||
         turn.workspaceId !== assignment.workspaceId || turn.channelId !== assignment.channelId) return;
-    if (authority === 'legacy' && (
+    const authority = row.execution_authority;
+    if (authority !== 'legacy' && authority !== 'ledger') return;
+    const mode: HeldMode = isWebConversationId(turn.channelId) ? 'web' :
+      authority === 'legacy' ? 'legacy_slack' : 'ledger_slack';
+    if (mode === 'legacy_slack' && (!ordinarySlack(turn) || assignment.runtimeContract !== 'chickpea-v1' ||
+        typeof turn.eventId !== 'string' || !turn.eventId || typeof turn.text !== 'string' || !turn.text.trim() ||
+        row.message_ts !== turn.messageTs)) return;
+    if (mode === 'web' && (
+      authority !== 'legacy' ||
       turn.source !== 'dm_message' || turn.channelType !== 'im' || turn.speaker?.kind !== 'chickpea_as_agent' ||
       typeof turn.actorMembershipId !== 'string' || !turn.actorMembershipId || typeof turn.userId !== 'string' || !turn.userId ||
       typeof turn.text !== 'string' || !turn.text.trim() || typeof turn.eventId !== 'string' ||
@@ -50,9 +71,24 @@ export function readHeldWorkspaceJob(db: Pick<StateDb, 'get'>, runId: string, au
       !validSlackTs(turn.messageTs) || !validSlackTs(turn.threadTs) || row.message_ts !== turn.messageTs ||
       row.id !== row.msg_key || row.id !== `msg:${turn.channelId}:${turn.messageTs}` || row.evt_key !== `evt:${turn.eventId}`
     )) return;
-    return { id: String(row.id), evtKey: String(row.evt_key), msgKey: String(row.msg_key), runId, turn, assignment };
+    const job = { id: String(row.id), evtKey: String(row.evt_key), msgKey: String(row.msg_key), runId, turn, assignment };
+    return { authority, mode, job };
   } catch {
     // Keep the original hold even if this release cannot decode the job.
     return;
   }
+}
+
+/** Neither store can see a held job belonging to the other coordinator. */
+export function readHeldWorkspaceJob(db: Reader, runId: string, mode: 'ledger_slack' | 'web') {
+  const row = heldRow(db, runId);
+  return row?.mode === mode ? row.job : undefined;
+}
+
+/** Match the original Work authority. Web Chat alone can release its
+ * admitted send after checking access and the live conversation. */
+export function heldWorkspaceSource(db: Reader, runId: string, authority: 'legacy' | 'ledger') {
+  const row = heldRow(db, runId);
+  if (!row || row.authority !== authority) return;
+  return row.mode === 'web' ? { mode: row.mode } as const : { mode: row.mode, job: row.job } as const;
 }

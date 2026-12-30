@@ -23,10 +23,10 @@ import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-tu
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
-import { configureWorkspaceTurnHost, workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
+import { configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
 import type { WorkspaceTurnHost } from '../src/slack/workspace-turn-runtime.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
-import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
+import { observeHeldWorkspaceTurn, reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
@@ -47,7 +47,7 @@ type MemoryPrompt = 'current' | 'stale' | 'missing' | 'quoted' | 'duplicate' | '
 
 async function fixture(
   t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
-  channelCase?: 'private' | 'thread guest' | 'no revision',
+  channelCase?: 'private' | 'thread guest' | 'no revision', executionAuthority: 'ledger' | 'legacy' = 'ledger',
 ) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
@@ -110,7 +110,7 @@ async function fixture(
     runnerId: 'r1', policyRevision: 'p1', catalogRevision: 'c1',
   };
   const read = async () => structuredClone(selected);
-  const job = turnJob('original', 'ledger');
+  const job = turnJob('original', executionAuthority);
   const { turn, assignment } = job;
   const at = Date.now() - 90_000;
   const channelId = direct === 'mpim' ? 'G1' : direct ? 'D1' : 'C1';
@@ -146,7 +146,7 @@ async function fixture(
   job.id = job.msgKey = 'msg:' + channelId + ':' + turn.messageTs;
   const sourceVisibility = direct || channelCase === 'private' ? 'private' : 'public';
   const admission = prepareSlackShadowAdmission({
-    turn, assignment, sourceVisibility, admittedAt: at, executionAuthority: 'ledger',
+    turn, assignment, sourceVisibility, admittedAt: at, executionAuthority,
   });
   const runId = job.runId = admission.run.id;
   if (withReply) {
@@ -158,7 +158,11 @@ async function fixture(
   const claim = (claimedAt: number) => work.claimNextInteractiveRun({
     ownerId: 'driver', authorityEpoch: 1, claimedAt, leaseDurationMs: 60_000,
   });
-  assert.equal(claim(at)?.run.id, runId);
+  if (executionAuthority === 'ledger') assert.equal(claim(at)?.run.id, runId);
+  else {
+    assert(turnJobs.assignRunner(job.id));
+    turnJobs.confirmRunner(job.id);
+  }
   turnJobs.recordAttempt(job.id, 1);
   // Freeze this exact input in Work and in the original launch target, even
   // when simulating an older prompt restored beside a newer memory epoch.
@@ -431,10 +435,10 @@ function channelDirectory(own: boolean) {
 
 async function visibleSlack(
   t: TestContext, ownBot = false, direct: boolean | 'mpim' = false,
-  scenario?: 'context' | 'capture' | 'activity' | 'unmeasured', prompt?: MemoryPrompt,
+  scenario?: 'context' | 'capture' | 'activity' | 'unmeasured' | 'legacy', prompt?: MemoryPrompt,
   channelCase?: 'private' | 'thread guest' | 'no revision',
 ) {
-  const held = await fixture(t, direct, ownBot, true, prompt, channelCase);
+  const held = await fixture(t, direct, ownBot, true, prompt, channelCase, scenario === 'legacy' ? 'legacy' : 'ledger');
   const { request, db, job, grant, answer, agent } = held;
   const { binding: { target, receipt }, stores, runId } = request;
   const { turn: { workspaceId, channelId, threadTs }, assignment } = job;
@@ -537,8 +541,9 @@ async function visibleSlack(
     presentation: stores.presentations.get(runId), queue: db.get('SELECT * FROM turn_jobs WHERE id = ?', job.id),
     claims: db.all('SELECT * FROM slack_claims ORDER BY key'), content: db.all('SELECT ref FROM ledger_content ORDER BY ref'),
   });
-  held.expire();
-  if (scenario !== 'unmeasured') assert.equal(await reconcile(request), 'recorded');
+  if (scenario === 'legacy') stores.turnJobs.markRecoveryRequired(job.id, workspaceTurnRecovery);
+  else held.expire();
+  if (scenario !== 'unmeasured' && scenario !== 'legacy') assert.equal(await reconcile(request), 'recorded');
   return { ...held, directory, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
     operationId, deliveryRef, ts, committed, checkCompletion };
 }
@@ -1211,6 +1216,128 @@ async function expectNoGrant(w: VisibleSlack, env = w.request.env) {
   assert.equal(await recover({ stores, env, read, runId, openUsage: unexpected, openPublication: unexpected }), undefined);
   assert.equal(opens, 0);
   assert.deepEqual(w.snapshot(), before);
+}
+
+function settleOriginal(w: VisibleSlack) {
+  w.request.stores.work.settleRunExecution({
+    executionId: w.executionId, fencingToken: 1, modelInvocationStatus: 'settled',
+    outcome: 'succeeded', rawSettlementStatus: 'whole_turn_succeeded', finishedAt: Date.now(),
+  });
+}
+
+for (const own of [false, true]) {
+  for (const direct of [false, true]) {
+    const surface = (own ? 'Agent app' : 'main app') + (direct ? ' DM' : ' channel');
+    for (const state of ['invoked', 'settled']) {
+      test('default Slack recovery records only usage for ' + surface + ' / ' + state, async t => {
+        const w = await visibleSlack(t, own, direct, 'legacy', 'current');
+        if (state === 'settled') settleOriginal(w);
+        const { request, executionId } = w;
+        const before = w.snapshot();
+        assert.partialDeepStrictEqual(before.run, { executionAuthority: 'legacy', status: 'executing', leaseOwner: null });
+        assert.partialDeepStrictEqual({ ...before.queue }, {
+          execution_authority: 'legacy', executor: 'runner', status: 'recovery_required', attempts: 1, delivered: 0,
+        });
+        assert.equal(request.stores.turnJobs.heldWorkspaceTurn(request.runId), undefined);
+        assert.equal(before.usage.measurements.length, 0);
+        const web = t.mock.method(request.stores, 'webChat');
+        const owner = registeredRecovery(t, w);
+        if (state === 'settled') assert.equal(await reconcile(request), 'recorded');
+        assert.equal(await owner.recover(), false);
+        assert.deepEqual(owner.steps, ['factory', ...observationSteps]);
+        const usage = w.detail();
+        assert.equal(usage.operation.status, 'completed');
+        assert.equal(usage.measurements.length, 1);
+        assert.partialDeepStrictEqual(usage.measurements[0], {
+          ...counts, providerRoute: 'antigravity', runExecutionId: executionId, billingRunId: request.runId,
+          estimateCompleteness: 'not_priced', estimateAmountMicros: null,
+        });
+        assert.equal(await reconcile(request), 'existing');
+        assert.equal(await observeHeldWorkspaceTurn(request, 'slack_reply'), undefined);
+        assert.equal(await observeHeldWorkspaceTurn(request, 'web_reply'), undefined);
+        assert.equal(web.mock.callCount(), 0);
+        assert.deepEqual(w.snapshot(), { ...before, usage });
+        assert.equal(w.claims(), 0);
+        assert.deepEqual(w.posts, []);
+      });
+    }
+  }
+}
+
+test('a late original Slack writer can finish delivery without replacing the recovered measurement', async t => {
+  const w = await visibleSlack(t, true, false, 'legacy');
+  const { stores: { work, turnJobs }, runId } = w.request;
+  assert.equal(await reconcile(w.request), 'recorded');
+  const saved = w.detail();
+  assert.equal(saved.measurements.length, 1);
+  settleOriginal(w);
+  await w.recorder.recordSuccess({ text: w.answer.text, requestedModel: antigravityModel, reportedUsage: counts,
+    usageCompleteness: 'complete', returnedModel: { provider: 'google', id: antigravityModelId } });
+  const delivery = { runId, fencingToken: 1, attemptId: opaqueId('delivery', w.executionId) };
+  work.recordRunResponse({ runId, executionId: w.executionId, fencingToken: 1, approvedOutput: w.answer.text,
+    sensitivity: 'public', renderedPayload: w.renderedPayload, recordedAt: Date.now() });
+  work.startRunDelivery({ ...delivery, method: 'slack_chat_post_message', startedAt: Date.now() });
+  work.finalizeRunDelivery({ ...delivery, outcome: 'delivered', deliveryRef: w.deliveryRef, finalizedAt: Date.now() });
+  turnJobs.markDelivered(w.job.id);
+  await w.recorder.repairAfterDelivery();
+  const after = w.snapshot();
+  assert.deepEqual(after.usage, saved);
+  assert.equal(after.run?.deliveryRef, w.deliveryRef);
+  assert.partialDeepStrictEqual({ ...after.queue }, { status: 'done', delivered: 1, attempts: 1 });
+  await expectNoGrant(w);
+});
+
+for (const [reason, mutation] of [
+  ['Web surface', `UPDATE turn_jobs SET id = 'msg:Dweb_abcdefghijklmnop:' || message_ts,
+    msg_key = 'msg:Dweb_abcdefghijklmnop:' || message_ts,
+    turn_json = json_set(turn_json, '$.channelId', 'Dweb_abcdefghijklmnop'),
+    assignment_json = json_set(assignment_json, '$.channelId', 'Dweb_abcdefghijklmnop') WHERE run_id = ?`],
+  ['job authority', "UPDATE turn_jobs SET execution_authority = 'ledger' WHERE run_id = ?"],
+  ['Work authority', "UPDATE runs SET execution_authority = 'ledger' WHERE id = ?"],
+  ['Stop', "UPDATE turn_jobs SET stop_json = '{}' WHERE run_id = ?"],
+  ['fold', "UPDATE turn_jobs SET fold_json = '{}' WHERE run_id = ?"],
+  ['conflicting history', `UPDATE audit_events SET event_type = 'work.delivery_started'
+    WHERE subject_id = ? AND event_type = 'work.execution_invoked'`],
+] as const) {
+  test('withhold default Slack usage when observation encounters a change in ' + reason, async t => {
+    const w = await visibleSlack(t, false, true, 'legacy');
+    const { host, runId } = w.request;
+    const read = host.readSettlement;
+    let changes = 0;
+    host.readSettlement = async target => {
+      const result = await read(target);
+      changes += w.db.run(mutation, runId).changes;
+      return result;
+    };
+    assert.equal(await reconcile(w.request), undefined);
+    assert.equal(changes, 1);
+    assert.equal(w.detail().measurements.length, 0);
+    await expectNoGrant(w);
+  });
+}
+
+test('a default Slack hold still needs current permission, the original receipt and a unique job', async t => {
+  const w = await visibleSlack(t, false, false, 'legacy');
+  const { request, receipt } = w;
+  const before = w.snapshot();
+  assert.equal(await reconcile({ ...request, currentInTransaction: () => false }), undefined);
+  assert.equal(await reconcile({ ...request, binding: {
+    ...request.binding, receipt: { ...receipt, receiptId: 'other' },
+  } }), undefined);
+  assert.deepEqual(w.snapshot(), before);
+  assert(request.stores.turnJobs.enqueue({ ...w.job, id: 'sibling' }));
+  await expectNoGrant(w);
+});
+
+for (const channelId of ['Dweb_incomplete', 'X1', 'C1']) {
+  test('a default Slack DM refuses an inconsistent channel ID ' + channelId, async t => {
+    const w = await visibleSlack(t, false, true, 'legacy');
+    const id = 'msg:' + channelId + ':' + w.job.turn.messageTs;
+    w.db.run(`UPDATE turn_jobs SET id = ?, msg_key = ?, turn_json = json_set(turn_json, '$.channelId', ?),
+      assignment_json = json_set(assignment_json, '$.channelId', ?) WHERE run_id = ?`,
+      id, id, channelId, channelId, w.request.runId);
+    await expectNoGrant(w);
+  });
 }
 
 for (const own of [false, true]) {

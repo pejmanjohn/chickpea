@@ -339,7 +339,7 @@ export class WebChatStoreLogic {
   /** Only the coordinates the state owner needs to ask authorizeWebTurn. */
   heldWorkspaceSubject(runId: string): WebSubject | undefined {
     if (!this.supported) return;
-    const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
+    const job = readHeldWorkspaceJob(this.db, runId, 'web');
     return job && webTurnSubject(job.turn, job.assignment.agentId);
   }
 
@@ -405,7 +405,7 @@ export class WebChatStoreLogic {
 
   private heldSend(runId: string, expected: WebSubject, passed: WebChatAuthority) {
     if (!this.supported || !expected || !passed) return;
-    const job = readHeldWorkspaceJob(this.db, runId, 'legacy');
+    const job = readHeldWorkspaceJob(this.db, runId, 'web');
     if (!job) return;
     const { turn, assignment } = job;
     const { workspaceId, channelId, actorMembershipId, userId, agentId } = expected;
