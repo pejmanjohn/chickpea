@@ -11,6 +11,7 @@ import { TurnJobStoreLogic } from '../src/slack/turn-jobs.ts';
 import type { WebChatRequest } from '../src/web-chat/types.ts';
 import { antigravityRunner } from '../src/sandbox/antigravity/runner.ts';
 import { verifySlackInstallationTurnAccess } from '../src/slack/installation-execution.ts';
+import { slackPresentationStatePort } from '../src/slack/presentation-state-port.ts';
 import { runTurn } from '../src/slack/run-turn.ts';
 import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
 import { configureWorkspaceTurnHost, confirmWorkspaceRedelivery } from '../src/slack/workspace-turn-host.ts';
@@ -52,7 +53,7 @@ function readerBindings(t: TestContext, world: World, work: WorkStoreLogic) {
 }
 
 for (const scenario of [
-  'ordinary', 'thread lookup', 'no preflight', 'unavailable chat', 'suspended during failed selection',
+  'ordinary', 'thread lookup', 'long memory command', 'no preflight', 'unavailable chat', 'suspended during failed selection',
   'suspended before launch', 'new chat before reply', 'changed receipt',
 ]) {
   test('a workspace subscription stays in the authorized Web Chat, ' + scenario, async t => {
@@ -150,7 +151,12 @@ for (const scenario of [
           return { host, runner };
         },
       });
-      assert.equal((await world.send('message', 'Please acknowledge the update.', { platformEnv: env })).outcome, 'accepted');
+      const memory = scenario === 'long memory command'
+        ? Array.from({ length: 290 }, (_, i) => 'Stop ' + (i + 1) + ' has a bench and a sign by the entrance.').join('\n')
+        : undefined;
+      if (memory) await stores.memory.putAgentMemory({ agentId: agent.id, body: memory, expectedRevision: 0 });
+      const message = memory ? '!memory show memory' : 'Please acknowledge the update.';
+      assert.equal((await world.send('message', message, { platformEnv: env })).outcome, 'accepted');
       const [job] = world.enqueued;
       assert(job?.runId && job.assignment.workspaceTurnKey);
       admitted = true;
@@ -162,6 +168,7 @@ for (const scenario of [
       const running = runTurn(job.turn, job.assignment, env, {
         installationContext, appStores: stores, workStore: stores.work, runId, turnId: job.id, runAttempt: 1,
         usageRecordingEnabled: true, usageWriteBudgetMs: 1_500,
+        ...(memory && { presentationState: slackPresentationStatePort(stores.slackState, env)! }),
         agentPrompt: async () => assert.fail('a pinned subscription cannot use Flue'),
         beforeDelivery: async () => {
           if (scenario === 'changed receipt') {
@@ -176,7 +183,14 @@ for (const scenario of [
           return undefined;
         },
       });
-      if (scenario === 'ordinary' || lookup) {
+      if (memory) {
+        await running;
+        assert.equal(launch.mock.callCount(), 0);
+        assert.equal(work.latestRunExecution(runId), undefined);
+        const replies = world.messages().slice(1);
+        assert.equal(replies.length, 2);
+        assert.equal(replies.map(row => row.text).join('\n'), '### Agent memory\n\n' + memory);
+      } else if (scenario === 'ordinary' || lookup) {
         await running;
         assert.equal(launch.mock.callCount(), 1);
         assert.equal(work.getRun(runId)?.deliveryStatus, 'delivered');

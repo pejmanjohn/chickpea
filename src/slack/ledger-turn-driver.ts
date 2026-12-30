@@ -929,7 +929,10 @@ async function classifyExecutionFailure(
   // workspace exception automatically. Never requeue model execution.
   if (job.assignment.workspaceTurnKey !== undefined && run?.status !== 'settled' &&
       !(run?.status === 'response_ready' && run.deliveryStatus === 'failed')) {
-    return holdWorkspaceTurn(options, job);
+    const held = await holdWorkspaceTurn(options, job);
+    // An uncertain delivery can already have ended the Work lease. Leave
+    // the Slack job held without asking the driver to release it twice.
+    return run?.status === 'recovery_required' ? { kind: 'completed' } : held;
   }
   if (!run) {
     await abandonTerminalPresentationBestEffort(options, claim.run.id, client);

@@ -598,6 +598,9 @@ export function assembleSlackPrompt(
     currentRequestPolicyVersion?: 1 | 2;
     progressiveStreamingOffered?: boolean;
     progressiveStreamingMode?: ProgressiveStreamingMode;
+    /** The whole-turn driver supplies its own single-message guidance and
+     * delivers the checked answer without expanding mention placeholders. */
+    wholeTurn?: boolean;
     slackApp?: SlackPromptApp;
     /** The thread's previous run was stopped (KTD3), and by whom. */
     previousRunStopped?: { stopperUserId: string };
@@ -635,8 +638,10 @@ export function assembleSlackPrompt(
         ? `You are replying in Slack as ${JSON.stringify(displayName)}.`
         : 'You are replying through the Slack app identity for this turn.',
       `<@${options.slackApp.botUserId}> is your own Slack mention: a message that mentions it is addressed to you.`,
-      `When you provide a copyable Slack prompt that addresses you, use the exact placeholder ${SLACK_SELF_MENTION_PLACEHOLDER}; do not guess a username or write @me.`,
-      'Keep that placeholder in ordinary text, not inside backticks or a code block. The host replaces it with the authenticated Slack mention before delivery.',
+      ...(options.wholeTurn ? [] : [
+        `When you provide a copyable Slack prompt that addresses you, use the exact placeholder ${SLACK_SELF_MENTION_PLACEHOLDER}; do not guess a username or write @me.`,
+        'Keep that placeholder in ordinary text, not inside backticks or a code block. The host replaces it with the authenticated Slack mention before delivery.',
+      ]),
       '',
     );
   }
@@ -685,7 +690,7 @@ export function assembleSlackPrompt(
   const followUps = options.followUps ?? [];
   const currentTime = currentRequestTimeLines(newestRequestTs(turn, followUps), turn.requesterTimezone);
   if (currentTime) parts.push('', ...currentTime);
-  parts.push(
+  if (!options.wholeTurn) parts.push(
     '',
     'Slack shows replies longer than about 10,000 characters as a first message plus up to three follow-ups; long answers are fine, and for very long material offer to cover it in sections.',
   );

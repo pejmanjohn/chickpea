@@ -896,7 +896,10 @@ async function runTurnAttempt(
   const stoppedBeforeDispatch = options.stopEnding?.beforeDispatch === true;
   const abortedReplay = options.stopEnding !== undefined &&
     options.flueDispatch?.flueSettlement?.outcome === 'aborted';
-  const skipMemory = Boolean(webRepair) || Boolean(memoryCommand) || Boolean(turn.managementApprovalProposalId) ||
+  // Local commands have no harness receipt. A long memory response can
+  // still use the ordinary continuation messages on a subscription Agent.
+  const hostCommand = Boolean(memoryCommand || turn.managementApprovalProposalId);
+  const skipMemory = Boolean(webRepair) || hostCommand ||
     options.replayText !== undefined || stoppedBeforeDispatch || abortedReplay;
   let onNativeStarted = async (): Promise<void> => {};
   // A reply mentions its teammates live; each mention asks that Agent.
@@ -905,6 +908,7 @@ async function runTurnAttempt(
   const agentViewPresentation = options.presentationState && options.runId
     ? new SlackAgentViewPresentation({
         client,
+        ...(assignment.workspaceTurnKey !== undefined && !hostCommand && { singleMessageOnly: true as const }),
         ...(liveAgentHandles ? { liveAgentHandles } : {}),
         state: options.presentationState,
         readGate: createSlackReadGate({
@@ -2493,6 +2497,7 @@ async function runTurnAttempt(
     const promptFrontDesk = runtimePlanDecision?.runtimePlan.frontDesk;
     const prompt = assembleSlackPrompt(turn, promptContext, {
       followUps: requestFollowUps,
+      ...(workspace && { wholeTurn: true }),
       ...(promptFrontDesk && assignment.frontDesk
         ? { frontDeskBlock: renderFrontDeskBlock(assignment.frontDesk, Date.now()) }
         : {}),
@@ -3123,7 +3128,7 @@ async function runTurnAttempt(
     }
     await presenter.deliverFinal(
       text,
-      workspace ? 'plain_text' : 'markdown',
+      'markdown',
       terminalResult === 'failure' ? 'error' : 'complete',
       displayComponents
         ? { ...(tablePresentation ? { table: tablePresentation } : {}), components: displayComponents }

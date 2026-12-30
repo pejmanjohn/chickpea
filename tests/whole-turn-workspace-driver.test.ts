@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
+import { slackReplyParts } from '../src/slack/reply-continuations.ts';
 import {
   createWholeTurnDriver, createWorkspaceTurnDriver, readWorkspaceTurnUsage, wholeTurnTarget, workspaceTurnTarget,
   type WholeTurnHost, type WholeTurnInput, type WholeTurnRunner, type WholeTurnTarget,
@@ -353,4 +354,67 @@ test('original and reattached workspace answers require the same saved receipt, 
   f.pilot.flags.now += 15_000;
   await assert.rejects(checks[0]!(), { kind: 'authority' });
   assert.deepEqual(f.pilot.events, ['start', 'observe']);
+});
+
+test('one full Markdown answer survives protected settlement, usage lookup, delivery and replay', async t => {
+  const f = fixture(t);
+  const target = workspaceTurnTarget(f.input);
+  f.admit(f.input, target);
+  const checks: Array<() => Promise<void>> = [];
+  const execute = () => createWorkspaceTurnDriver(f.host(), f.runner, confirm => checks.push(confirm)).execute(f.input);
+  const answer = '🌱' + '庭'.repeat(11_993) + '&';
+  f.pilot.flags.answer = '  ' + answer + '\r\n';
+  const { text, ...usage } = await execute();
+  assert.equal(text, answer);
+  assert.deepEqual(slackReplyParts(text, 'markdown'), [answer]);
+  assert.deepEqual(await readWorkspaceTurnUsage(f.host(), f.input), usage);
+  assert.deepEqual(await execute(), { text, ...usage });
+  assert.equal(checks.length, 2);
+  for (const confirm of checks) await confirm();
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
+});
+
+test('workspace normalization is stable for the ordinary presenter and rechecked on observation', async t => {
+  const f = fixture(t);
+  const target = workspaceTurnTarget(f.input);
+  f.admit(f.input, target);
+  const host = f.host();
+  const url = 'https://example.com/gardens';
+  f.pilot.flags.answer = '**' + url + '**\r\n@here';
+  const expected = url + '\n@\u2060here';
+  const first = await f.driver().execute(f.input);
+  assert.equal(first.text, expected);
+  assert.deepEqual(await f.driver().execute(f.input), first);
+  const saved = await host.readSettlement(target);
+  assert(saved);
+  // Even a short record valid as literal text has to be canonical Markdown.
+  const changed = { ...saved, answer: { ...saved.answer, text: '**' + url + '**' } };
+  await assert.rejects(readWorkspaceTurnUsage({
+    current: host.current, readSettlement: async () => changed,
+  }, f.input), { kind: 'settlement_refused' });
+  await assert.rejects(createWorkspaceTurnDriver({
+    ...host, claim: async () => changed,
+  }, f.runner).execute(f.input), { kind: 'settlement_refused' });
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
+});
+
+test('a workspace answer that cannot fit one message or its checkpoint is never shortened or retried', async t => {
+  for (const text of [
+    '&'.repeat(2_400) + 'x',
+    '# Header\n' + 'x'.repeat(11_900),
+    '# Heading\n'.repeat(41),
+    'start' + '\u001f'.repeat(8_000),
+  ]) {
+    const f = fixture(t);
+    const target = workspaceTurnTarget(f.input);
+    f.admit(f.input, target);
+    f.pilot.flags.answer = text;
+    const execute = () => createWorkspaceTurnDriver(f.host(), f.runner, () => assert.fail()).execute({
+      ...f.input, onSettlementObserved: () => assert.fail(),
+    });
+    await assert.rejects(execute(), { kind: 'unsupported' });
+    assert.partialDeepStrictEqual(f.slots.get(target.key)?.checkpoint, { kind: 'rejected' });
+    await assert.rejects(execute(), { kind: 'settlement_refused' });
+    assert.deepEqual(f.pilot.events, ['start', 'observe']);
+  }
 });

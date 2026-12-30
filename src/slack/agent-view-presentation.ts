@@ -162,6 +162,8 @@ type AgentViewFinalResult =
 
 interface AgentViewPresentationOptions {
   client: WebClient;
+  /** A workspace whole-turn receipt covers just one final message, including recovery. */
+  singleMessageOnly?: true;
   /** Agent handles this run's reply may mention live (its teammates). */
   liveAgentHandles?: SlackLiveAgentHandles;
   state: SlackPresentationStatePort;
@@ -1437,6 +1439,9 @@ export class SlackAgentViewPresentation {
     split?: SlackReplySplit,
     replace = false,
   ): Promise<boolean> {
+    if (this.options.singleMessageOnly && parts.length > 1) {
+      throw new Error('Slack terminal delivery requires reconciliation.');
+    }
     const presentation = await this.requirePresentation();
     if (presentation.schemaVersion !== 3) return false;
     const existing = presentation.continuations;
@@ -2345,7 +2350,11 @@ export class SlackAgentViewPresentation {
         `[chickpea] Slack Agent View stream finalization ${slackEffectOutcome(error)}: ` +
         safeSlackErrorCode(error),
       );
-      if (streamNoLongerOpen(error)) {
+      // The initial stream may already show the entire answer. A sealed
+      // stream does not prove otherwise. If an update would need follow-ups
+      // the turn did not approve, keep the original attempt unconfirmed.
+      const cannotReplace = this.options.singleMessageOnly && slackEscapedTextLength(text) > RECOVERY_UPDATE_MAX_CHARS;
+      if (!cannotReplace && streamNoLongerOpen(error)) {
         // Slack rejected the stop outright: the stream was already sealed
         // (a long-idle stream expires) or its message is gone. Nothing was
         // written, so recover in this attempt on the same coordinate instead
@@ -2430,6 +2439,13 @@ export class SlackAgentViewPresentation {
         await this.options.client.chat.update(update);
         this.options.answerMarks?.replaced(presentation, first);
       } catch (error) {
+        // A failed edit says nothing about whether the original answer
+        // is visible. Its single-message grant cannot cover a fresh post.
+        if (this.options.singleMessageOnly) {
+          await this.markUnknown(presentation, 'unknown_effect');
+          await this.recordTerminalDeliveryReceipt('unknown');
+          throw error;
+        }
         const rejectedContent = definiteContentRejection(error);
         if (!streamNoLongerOpen(error) && !rejectedContent) throw error;
         // Slack refuses the saved coordinate outright (no message, a sealed
@@ -2567,7 +2583,7 @@ export class SlackAgentViewPresentation {
         await this.options.client.chat.update(update);
         this.options.answerMarks?.retire(presentation);
       } catch (error) {
-        if (!definiteContentRejection(error)) throw error;
+        if (this.options.singleMessageOnly || !definiteContentRejection(error)) throw error;
         // Slack refused this content at the coordinate for good
         // (`msg_too_long`, malformed blocks): the stopped stream still shows
         // the divergent prefix and a retry would fail the same way. Remove

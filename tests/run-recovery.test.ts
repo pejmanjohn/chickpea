@@ -1887,9 +1887,9 @@ test('a ledger-owned workspace job cannot create a second execution after an int
   }
 });
 
-for (const scenario of ['delivered', 'pending', 'missing host', 'withdrawn', 'replaced', 'authorized'] as const) {
+for (const scenario of ['delivered', 'pending', 'unknown', 'missing host', 'withdrawn', 'replaced', 'authorized'] as const) {
   test(`a workspace delivery interrupted before cleanup respects the Work receipt and host (${scenario})`, async t => {
-    const delivery = scenario === 'delivered' || scenario === 'pending' ? scenario : 'failed';
+    const delivery = scenario === 'delivered' || scenario === 'pending' || scenario === 'unknown' ? scenario : 'failed';
     const { platformEnv } = hostedCanary(t);
     configureInstallationAdmission(async () => 'admitted');
     t.after(() => {
@@ -1947,6 +1947,8 @@ for (const scenario of ['delivered', 'pending', 'missing host', 'withdrawn', 're
       });
       if (delivery === 'delivered') {
         await lifecycle.afterDelivery({ attemptId, outcome: delivery, deliveryRef: 'slack:C_canary:100.002' });
+      } else if (delivery === 'unknown') {
+        await lifecycle.afterDelivery({ attemptId, outcome: delivery, safeFailureCode: 'slack_delivery_unknown' });
       } else if (delivery === 'failed') {
         await lifecycle.afterDelivery({ attemptId, outcome: delivery, safeFailureCode: 'slack_rate_limited' });
       }
@@ -1967,6 +1969,14 @@ for (const scenario of ['delivered', 'pending', 'missing host', 'withdrawn', 're
       assert.deepEqual(outcome, { kind: 'completed' });
       assert.equal(persisted.status, 'settled');
       assert.equal(turns.runnerView(job.id).status, 'done');
+    } else if (delivery === 'unknown') {
+      // Work already ended the lease. The driver must not release it again.
+      assert.deepEqual(outcome, { kind: 'completed' });
+      assert.equal(persisted.status, 'recovery_required');
+      assert.equal(persisted.leaseOwner, null);
+      assert.equal(turns.runnerView(job.id).status, 'recovery_required');
+      assert.equal(claim(), undefined);
+      assert.deepEqual(checked, []);
     } else if (delivery === 'pending') {
       assert.deepEqual(outcome, hold);
       assert.equal(turns.runnerView(job.id).status, 'recovery_required');
