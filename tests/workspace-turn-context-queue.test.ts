@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { WebClient } from '@slack/web-api';
+import { ErrorCode, type WebClient } from '@slack/web-api';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
@@ -21,7 +21,7 @@ import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-l
 const installationId = 'installation_context';
 const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId });
 
-for (const scenario of ['complete', 'prior image', 'unreadable file', 'file label', 'degraded', 'truncated'] as const) {
+for (const scenario of ['complete', 'post fallback', 'prior image', 'unreadable file', 'file label', 'degraded', 'truncated'] as const) {
   test('runTurn checks the original Slack context before a tool-free connection, ' + scenario, async t => {
     const unexpected = t.mock.fn(async (): Promise<never> => assert.fail('Unexpected model charge or admission'));
     configureInstallationAdmission(async () => 'admitted');
@@ -119,16 +119,25 @@ for (const scenario of ['complete', 'prior image', 'unreadable file', 'file labe
           { ts: turn.messageTs, thread_ts: turn.threadTs, user: turn.userId, text: turn.text },
         ], ...(scenario === 'truncated' && { response_metadata: { next_cursor: 'more' } }) };
       });
+      const complete = scenario === 'complete' || scenario === 'post fallback';
       const sent: string[] = [];
+      const posts: unknown[][] = [];
       const ok = async () => ({ ok: true });
       const client = {
         apiCall: ok, assistant: { threads: { setStatus: ok } }, conversations: { replies },
         chat: {
           async startStream({ markdown_text }: { markdown_text: string }) {
+            if (scenario === 'post fallback') {
+              throw Object.assign(new Error('Streaming unavailable'), { code: ErrorCode.PlatformError });
+            }
             sent.push(markdown_text);
             return { ok: true, ts: now + '.000400' };
           },
           stopStream: ok,
+          async postMessage({ blocks }: { blocks: unknown[] }) {
+            posts.push(blocks);
+            return { ok: true, ts: now + '.000400' };
+          },
         },
       } as unknown as WebClient;
       await runTurn(turn, assignment, env, {
@@ -143,18 +152,27 @@ for (const scenario of ['complete', 'prior image', 'unreadable file', 'file labe
       assert(first?.result?.preparedNow);
       const prompt = first.arguments[0].body;
       assert(prompt.includes(turn.text));
+      assert.doesNotMatch(prompt, /up to three follow-ups|CHICKPEA_SELF_MENTION/);
       assert.doesNotMatch(prompt, /handle=file:|garden[.](png|bin)/);
       assert.equal(prompt.includes('garden.txt'), scenario === 'file label');
       assert.equal(prompt.includes('Thread context is incomplete'), scenario === 'degraded' || scenario === 'truncated');
-      assert.deepEqual(availability, [scenario === 'complete']);
+      assert.deepEqual(availability, [complete]);
       assert.equal(prepare.mock.callCount(), 0);
       assert.equal(unexpected.mock.callCount(), 0);
-      if (scenario === 'complete') {
+      assert.equal(posts.length, scenario === 'post fallback' ? 1 : 0);
+      if (complete) {
         assert.equal(connections.length, 1);
         assert.match(connections[0]!, /Plant the herbs on Friday[.]/);
         assert.match(connections[0]!, /no tools are available/);
+        assert.match(connections[0]!, /one complete Markdown reply/);
         assert.equal(reviewWithoutRead.mock.callCount(), 1);
-        assert.deepEqual(sent, ['ok 🌱']);
+        if (scenario === 'post fallback') {
+          assert.deepEqual(sent, []);
+          assert.deepEqual(posts[0]?.[0], { type: 'markdown', text: 'ok 🌱' });
+          assert.partialDeepStrictEqual(posts[0]?.[1], { type: 'context' });
+        } else {
+          assert.deepEqual(sent, ['ok 🌱']);
+        }
       } else {
         const execution = state.work.latestRunExecution(run.id);
         assert.equal(execution?.outcome, 'not_submitted');

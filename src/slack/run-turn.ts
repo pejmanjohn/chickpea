@@ -2493,6 +2493,7 @@ async function runTurnAttempt(
     const promptFrontDesk = runtimePlanDecision?.runtimePlan.frontDesk;
     const prompt = assembleSlackPrompt(turn, promptContext, {
       followUps: requestFollowUps,
+      ...(workspace && { wholeTurn: true }),
       ...(promptFrontDesk && assignment.frontDesk
         ? { frontDeskBlock: renderFrontDeskBlock(assignment.frontDesk, Date.now()) }
         : {}),
@@ -3123,7 +3124,7 @@ async function runTurnAttempt(
     }
     await presenter.deliverFinal(
       text,
-      workspace ? 'plain_text' : 'markdown',
+      'markdown',
       terminalResult === 'failure' ? 'error' : 'complete',
       displayComponents
         ? { ...(tablePresentation ? { table: tablePresentation } : {}), components: displayComponents }

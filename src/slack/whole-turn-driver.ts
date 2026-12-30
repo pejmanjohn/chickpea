@@ -3,7 +3,7 @@ import { workspaceTurnRoute, type WorkspaceTurnRoute } from '../config/whole-tur
 import { PILOT_PROMPT_UNITS, validTurnPrompt } from '../sandbox/antigravity/turn-limits.ts';
 import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
-import { canonicalSlackReplyText, escapeSlackControlCharacters } from './message-format.ts';
+import { canonicalSlackReplyText, escapeSlackControlCharacters, slackMarkdownPartFits } from './message-format.ts';
 import type { AgentDispatchResult, TurnDriver, TurnDriverInput } from './turn-driver.ts';
 
 // This pilot has no product selector. The host must admit a private, linked
@@ -146,11 +146,24 @@ export function parseWholeTurnAnswer(value: unknown): WholeTurnAnswer {
   return checked(answer, value);
 }
 
-function terminalAnswer(value: unknown, source: 'runner' | 'checkpoint'): WholeTurnAnswer {
+/** Workspace turns use the ordinary final presenter with no live handles.
+ * A second message would require another delivery decision. Keep room for
+ * metadata and framing in the protected reply even after JSON escaping. */
+function workspaceReplyText(value: string) {
+  const text = canonicalSlackReplyText(value, 'markdown');
+  if (!slackMarkdownPartFits(text) || Buffer.byteLength(JSON.stringify(text)) > 48_000 ||
+      canonicalSlackReplyText(text, 'markdown') !== text) throw new WholeTurnFailure('unsupported');
+  return text;
+}
+
+function terminalAnswer(value: unknown, source: 'runner' | 'checkpoint', version: Plan['version'] | 'journal'): WholeTurnAnswer {
   const parsed = parseWholeTurnAnswer(value);
-  const { approvedOutput } = wholeTurnReplyText(parsed.text);
-  if (source === 'checkpoint' && approvedOutput !== parsed.text) throw new WholeTurnFailure('settlement_refused');
-  return { ...parsed, text: approvedOutput };
+  // The journal has an address but no route. Accept either canonical shape
+  // there. The driver checks the specific version on every use.
+  const plain = version === 1 || version === 'journal' && escapeSlackControlCharacters(parsed.text).length <= 4_000;
+  const text = plain ? wholeTurnReplyText(parsed.text).approvedOutput : workspaceReplyText(parsed.text);
+  if (source === 'checkpoint' && text !== parsed.text) throw new WholeTurnFailure('settlement_refused');
+  return { ...parsed, text };
 }
 
 function digest(parts: unknown[]) {
@@ -174,7 +187,9 @@ function bind(input: WholeTurnInput<Plan>, schema: typeof route | typeof workspa
   // route in the digest makes a change of adapter a conflict.
   const key = digest(['whole-turn', 1, plan.installationId, runId, executionId]);
   const target = Object.freeze(checked(targetSchema, {
-    key, digest: digest([key, plan, turnId, conversationKey, message]), fence,
+    // An existing plain-text workspace job keeps its key and conflicts
+    // with a new Markdown request, even if the prompt bytes are identical.
+    key, digest: digest([key, plan, turnId, conversationKey, message, ...(plan.version === 2 ? ['markdown'] : [])]), fence,
     runnerId: plan.runnerId, profileGeneration: plan.profileGeneration,
   }));
   return { target, plan, conversationKey, turnId, message };
@@ -278,7 +293,7 @@ export async function readWorkspaceTurnUsage(
     if (saved !== undefined) {
       if (saved?.kind !== 'settled') throw new WholeTurnFailure('settlement_refused');
       matchingReceipt(bound.target, saved.receipt);
-      usage = turnUsage(bound.plan, terminalAnswer(saved.answer, 'checkpoint'));
+      usage = turnUsage(bound.plan, terminalAnswer(saved.answer, 'checkpoint', 2));
     }
     await authorize();
     return usage;
@@ -301,7 +316,7 @@ function workspaceReplyCheck(
     await authorize();
     const saved = await host.readSettlement(target);
     if (saved?.kind !== 'settled' ||
-        digest([matchingReceipt(target, saved.receipt), terminalAnswer(saved.answer, 'checkpoint')]) !== expected) {
+        digest([matchingReceipt(target, saved.receipt), terminalAnswer(saved.answer, 'checkpoint', 2)]) !== expected) {
       throw new WholeTurnFailure('settlement_refused');
     }
     await authorize();
@@ -328,7 +343,7 @@ function driver(
       });
       if (claim.kind === 'settled') {
         const receipt = matchingReceipt(target, claim.receipt);
-        const saved = terminalAnswer(claim.answer, 'checkpoint');
+        const saved = terminalAnswer(claim.answer, 'checkpoint', plan.version);
         await authorize();
         observationSignal?.throwIfAborted();
         bindReply?.(workspaceReplyCheck(host, target, authorize, receipt, saved));
@@ -371,7 +386,7 @@ function driver(
       }
       let terminal: WholeTurnAnswer;
       try {
-        terminal = terminalAnswer(observed, 'runner');
+        terminal = terminalAnswer(observed, 'runner', plan.version);
       } catch (error) {
         await authorizeCommit();
         try { await host.reject(target, accepted); }
@@ -476,7 +491,7 @@ export function wholeTurnHost(
     },
     async readSettlement(target) {
       const state = await read(target);
-      if (state?.kind === 'settled') return { ...state, answer: terminalAnswer(state.answer, 'checkpoint') };
+      if (state?.kind === 'settled') return { ...state, answer: terminalAnswer(state.answer, 'checkpoint', 'journal') };
     },
     async claim(target, beforeReserve) {
       // Run the asynchronous dispatch guard only for new work. A refusal
@@ -511,7 +526,7 @@ export function wholeTurnHost(
     settle: (target, value, terminal) => edit(target, state => {
       if (state?.kind === 'stopped') throw new WholeTurnFailure('stopped');
       const receipt = matchingReceipt(target, value);
-      const saved = terminalAnswer(terminal, 'checkpoint');
+      const saved = terminalAnswer(terminal, 'checkpoint', 'journal');
       if (state?.kind === 'settled' && state.receipt.receiptId === receipt.receiptId &&
           JSON.stringify(state.answer) === JSON.stringify(saved)) return { result: undefined };
       if (state?.kind !== 'running' || state.receipt.receiptId !== receipt.receiptId) {

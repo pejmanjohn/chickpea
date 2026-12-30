@@ -40,7 +40,7 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   const full = wholeTurnPrompt({ plan, message, tools: [unrelated, ...tools.toReversed()] });
   assert.equal(full.split(SLACK_ONLY_READING_INSTRUCTION).length, 2);
   assert.match(full, /only the supplied read tools/);
-  assert.match(full, /4,000 characters/);
+  assert.match(full, /12,000 characters/);
   assert.doesNotMatch(full, /your other tools/);
   for (const skipped of tools) {
     const partial = tools.filter(tool => tool !== skipped);
@@ -51,6 +51,7 @@ test('only a complete Slack read catalog gets the family guidance', () => {
   const empty = wholeTurnPrompt({ plan, message, tools: [] });
   assert.match(empty, /no tools are available/);
   for (const prompt of [empty, full]) {
+    assert.match(prompt, /one complete Markdown reply/);
     assert(!prompt.includes(RUNTIME_PLAN_INSTRUCTIONS.freshSandbox));
     assert(!prompt.includes(RUNTIME_PLAN_INSTRUCTIONS.sandboxMemory));
     assert.doesNotMatch(prompt, /complete_file_delivery|present_table|activate_skill|apply_workspace_changes/);
