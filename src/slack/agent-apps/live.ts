@@ -120,7 +120,7 @@ export function withAgentAppExecution(
         if (lookup.kind !== 'live' || (speaker && speaker.botUserId !== lookup.bot.botUserId)) {
           throw new SlackInstallationUnavailableError(workspaceId, 'agent_app_unavailable', { retryable: false });
         }
-        await base(workspaceId);
+        const installation = await base(workspaceId);
         const { bot } = lookup;
         return {
           workspaceId,
@@ -128,6 +128,7 @@ export function withAgentAppExecution(
           sharedAppReads: false,
           botToken: bot.botToken,
           botUserId: bot.botUserId,
+          installationBotUserId: installation.botUserId,
           displayName: bot.displayName,
           client: createSlackWebClient(bot.botToken, options),
         };

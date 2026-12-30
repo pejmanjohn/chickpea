@@ -17,9 +17,8 @@ import {
   shouldResolveSlackManagementApproval,
   slackSteeringCommand,
 } from '../slack/interaction-intent.ts';
-import { parseMemoryCommand } from '../memory/commands.ts';
-import { parseRoutineCommand } from '../routines/command-routing.ts';
-import { isRoutineSlackTurn } from '../routines/slack-context.ts';
+import { isSlackMemoryCommand } from '../slack/turn-commands.ts';
+import { shouldHandleRoutineCommandTurn } from '../routines/command-routing.ts';
 import {
   type SlackAdmissionTruth,
   resolveSlackAdmissionTruth,
@@ -249,8 +248,10 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   // a message can run a command, approve, stop, check in, or answer a
   // browser step; an Agent's words never do, whatever they say.
   const typedByPerson = !ui && !ask;
-  let deterministicCommand = typedByPerson && (Boolean(parseMemoryCommand(turn.text)) ||
-    (isRoutineSlackTurn(turn) && Boolean(parseRoutineCommand(turn.text, commandAddress))));
+  let deterministicCommand = typedByPerson && (
+    isSlackMemoryCommand(turn.text, commandAddress, assignment.workspaceTurnKey, installation.botUserId) ||
+    shouldHandleRoutineCommandTurn(turn, commandAddress)
+  );
   let admissionTruth: SlackAdmissionTruth = {
     eligible: false,
     reason: 'slack_truth_unavailable',

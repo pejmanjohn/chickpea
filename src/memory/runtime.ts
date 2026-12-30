@@ -29,7 +29,7 @@ import {
 } from '../slack/thread-key.ts';
 import type { NormalizedSlackTurn } from '../slack/types.ts';
 import type { WebClientPresenter } from '../slack/web-client-presenter.ts';
-import { parseMemoryCommand, type MemoryCommand } from './commands.ts';
+import { parseAddressedMemoryCommand, type MemoryCommand } from './commands.ts';
 import {
   createMemoryScopeSlack,
   createMemoryScopeSlackFromWebClient,
@@ -79,6 +79,7 @@ export async function handleMemoryCommand(input: {
   platformEnv: PlatformEnv | undefined;
   client: WebClient;
   presenter: WebClientPresenter;
+  installationBotUserId?: string;
   botToken?: string;
   botUserId?: string;
   assignment: ResolvedAssignment;
@@ -88,15 +89,15 @@ export async function handleMemoryCommand(input: {
   const leadingUserAddress = hasLeadingSlackUserAddress(input.turn.text);
   const resolvedBotUserId = leadingUserAddress
     ? await resolveCommandBotUserId(input.platformEnv, input.client, input.botToken, input.botUserId)
-    : undefined;
+    // A group may precede the installation bot in the same address.
+    // Use the identity already known to the workspace turn's router.
+    : leadingAddress && input.assignment.workspaceTurnKey !== undefined ? input.botUserId : undefined;
   if (leadingUserAddress && !resolvedBotUserId) return false;
   const { agentUserGroupId, agentBotUserId } = agentSlackAddress(input.assignment.agent);
   if (leadingAddress && !resolvedBotUserId && !agentUserGroupId) return false;
-  const command = parseMemoryCommand(
-    input.turn.text,
-    resolvedBotUserId ?? '',
-    agentUserGroupId ?? '',
-    agentBotUserId,
+  const command = parseAddressedMemoryCommand(
+    input.turn.text, { botUserId: resolvedBotUserId, agentUserGroupId, agentBotUserId },
+    input.assignment.workspaceTurnKey !== undefined ? input.installationBotUserId : undefined,
   );
   if (!command || command.kind === 'candidate') return false;
 

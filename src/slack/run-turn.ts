@@ -131,7 +131,7 @@ import {
   isHandedBackTurn,
   personRequestText,
 } from './agent-asks.ts';
-import { isDeterministicSlackCommand, slackTurnTypedByPerson } from './turn-commands.ts';
+import { isDeterministicSlackCommand, isSlackMemoryCommand, slackTurnTypedByPerson } from './turn-commands.ts';
 import {
   effectiveTurnSlackInstallationId,
   resolveSlackInstallationExecutionContext,
@@ -886,8 +886,10 @@ async function runTurnAttempt(
       return;
     }
   }
-  const memoryCommand = typedByPerson ? parseMemoryCommand(turn.text) : undefined;
-  const deterministicCommand = isDeterministicSlackCommand(turn, commandAddress);
+  const memoryCommand = typedByPerson && isSlackMemoryCommand(
+    turn.text, commandAddress, assignment.workspaceTurnKey, installationContext?.installationBotUserId,
+  );
+  const deterministicCommand = isDeterministicSlackCommand(turn, commandAddress, memoryCommand);
   // Delivery-only recovery replays the exact persisted answer. It must not
   // re-resolve current Agent memory (which could both block recovery
   // on a changed lease and unnecessarily touch live state).
@@ -2286,6 +2288,7 @@ async function runTurnAttempt(
         platformEnv,
         client,
         presenter,
+        ...(installationContext?.installationBotUserId ? { installationBotUserId: installationContext.installationBotUserId } : {}),
         ...(installationContext
           ? { botToken: installationContext.botToken, botUserId: installationContext.botUserId }
           : {}),
@@ -2336,6 +2339,11 @@ async function runTurnAttempt(
       await finishStatus('answer');
       await finishDelivery();
       return;
+    }
+    // A local handler may have declined an unresolved address. A pinned
+    // job without a prepared workspace driver must never enter Flue.
+    if (assignment.workspaceTurnKey !== undefined && !workspace && options.replayText === undefined) {
+      throw new AgentPromptFailure('agent');
     }
     if (usageRecordingEnabled && options.replayText === undefined) await openUsageRecorder();
     timeline?.mark('usageAdmission');

@@ -233,3 +233,54 @@ test("a memory command addressed to a released user group that still answers is 
   assert.deepEqual(await handled(true), { result: true, replies: 1 });
   assert.deepEqual(await handled(false), { result: false, replies: 0 }, 'a group Slack turned off addresses nothing');
 });
+
+test('workspace turns handle memory locally when the Agent group and main bot are addressed in either order', async (t) => {
+  const state = new SqliteMemoryStateStore(':memory:');
+  t.after(() => state.close());
+  const agent = {
+    id: 'agent_support', enabled: true, lifecycle: 'active',
+    slackPresence: {
+      requestedHandle: 'support', normalizedHandle: 'support', desiredState: 'active', health: 'healthy',
+      userGroupId: 'SSUPPORT', avatar: { kind: 'generated', revision: 1, seed: 'support' },
+    },
+  };
+  const initial = await state.getAgentMemory(agent.id);
+  const getAgent = t.mock.fn(async () => agent);
+  let event = 0;
+  const handled = async (text: string, pinned = true) => {
+    const replies: string[] = [];
+    const result = await handleMemoryCommand({
+      turn: {
+        workspaceId: 'T1', channelId: 'D1', channelType: 'im', eventId: `Ev_${++event}`, userId: 'U1', text,
+        messageTs: '1.0001', threadTs: '1.0001', source: 'app_mention', contextMode: 'dm_history',
+      },
+      platformEnv: undefined,
+      client: {} as never,
+      botUserId: 'UCHICKPEA',
+      presenter: { deliverFinal: async (text: string) => { replies.push(text); } } as never,
+      assignment: {
+        workspaceId: 'T1', channelId: 'D1', agentId: agent.id, agent, runtimeContract: 'chickpea-v1',
+        ...(pinned ? { workspaceTurnKey: 'turn_support', modelUnavailable: true, model: 'google/gemini-4-neon' } : {}),
+      } as never,
+      dependencies: { state, config: { getAgent } as never, identity: {} as never },
+    });
+    return { result, replies };
+  };
+  const bot = '<@UCHICKPEA>';
+  const group = '<!subteam^SSUPPORT|@support>';
+  const listed = { result: true, replies: ['This Agent has no saved memory yet.'] };
+  assert.deepEqual(await handled(`${group} ${bot}: !memory list`), listed);
+  assert.deepEqual(await handled(`${bot} ${group}: !memory list`), listed);
+  assert.deepEqual(await handled(`${group} !memory list`, false), listed, 'ordinary unpinned group command');
+
+  const lookups = getAgent.mock.callCount();
+  for (const address of [
+    `${group} <@UOTHER>`, `<@UOTHER> ${group}`,
+    `${bot} <!subteam^SOTHER|@other>`, `<!subteam^SOTHER|@other> ${bot}`,
+  ]) {
+    const outcome = await handled(`${address}: !remember Garden — Plant lilies.`);
+    assert.deepEqual(outcome, { result: false, replies: [] }, address);
+  }
+  assert.equal(getAgent.mock.callCount(), lookups, 'an unrelated address never enters the memory runtime');
+  assert.deepEqual(await state.getAgentMemory(agent.id), initial);
+});
