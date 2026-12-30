@@ -64,6 +64,10 @@ function readerAssignment(assignment: ResolvedAssignment) {
 type Reader = Parameters<typeof wholeTurnReaders>[0];
 
 export interface WorkspaceReadPolicy extends Pick<Reader, 'reviewWithoutRead' | 'execute'> {
+  /** Require a read of this Web Chat thread. The host still verifies the
+   * actual result and its sources before attesting to a recoverable read.
+   * Do not combine with a canvas or reviewWithoutRead. */
+  webChatThreadOnly?: true;
   /** Opt in for channel turns when the pinned catalog and host policy
    * cover canvas reads. For a page with nextOffset, return more: true
    * and include the continuation in the screened output. If a page
@@ -139,7 +143,12 @@ function workspaceReaderAccess(
 export function workspaceSlackReaders(context: WorkspaceReadContext, policy: WorkspaceReadPolicy) {
   const { plan, env } = context;
   const { principal, speaker, check } = workspaceReaderAccess(context, () => policy.authorized());
+  const { channelId, threadTs, surface } = context.route;
+  if (policy.webChatThreadOnly && (surface !== 'direct_message' || policy.includeCanvas)) {
+    throw new Error('Unavailable Web Chat thread.');
+  }
   return wholeTurnReaders({
+    ...(policy.webChatThreadOnly && { webChatThread: { channelId, rootTs: threadTs } }),
     ...(policy.reviewWithoutRead && { reviewWithoutRead: policy.reviewWithoutRead }),
     service: () => slackReadingService(plan, principal, env, speaker),
     ...(policy.includeCanvas === true && principal.conversationKind === 'channel' && {
