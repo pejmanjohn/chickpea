@@ -1,6 +1,8 @@
 // The host and the runner share a turn limit without loading the runner's
 // loopback server into the host.
 export const MAX_READS = 12;
+export const DISCOVER_MANAGED_READS = 'discover_managed_reads';
+export const INVOKE_MANAGED_READ = 'invoke_managed_read';
 
 // Allow another call, list refresh, ping and probe per additional read.
 export function bridgeRequestLimit(maxReads: number) {

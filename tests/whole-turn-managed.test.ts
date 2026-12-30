@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import type { AppStores } from '../src/config/state-backend.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
 import { wholeTurnManagedReaders } from '../src/connections/whole-turn-readers.ts';
 import { MAX_READS } from '../src/sandbox/antigravity/read-catalog.ts';
@@ -80,7 +81,7 @@ for (const scenario of [
       }], scenario.includes('stamp') ? { composio: { generation: 3, lineage: 'a'.repeat(24) } } : {});
       const allowed = scenario === 'approved answer' || scenario === 'initial provider stamp';
       // The runner and host grants stay current. Only the connection or member changes.
-      const { catalog } = await wholeTurnManagedReaders({
+      const { catalog, discovery } = await wholeTurnManagedReaders({
         input: {
           workspaceId, agentId, actorMembershipId, providers, stores: { config, identity, usage }, usageCorrelation,
           requestText: 'Where is the crew briefing?',
@@ -137,6 +138,7 @@ for (const scenario of [
         assert.equal(adopted.revision, account.revision + 1);
         assert.equal(adopted.policy.providerGeneration, 3);
         assert.equal(adopted.policy.providerLineage, 'a'.repeat(24));
+        assert(await discovery.declarationsCurrent(['google_calendar_list_events'], signal));
       }
       const selected = JSON.parse(first.output);
       assert.deepEqual(selected, { calendarId });
@@ -158,6 +160,8 @@ for (const scenario of [
         assert.deepEqual(facts, { room: 'Room 24' });
         if (scenario === 'account revoked before review') {
           await config.putConnectionAccount({ ...account, lifecycle: 'revoked' }, account.revision);
+          // Even a page with no matches still depends on the account already used.
+          assert.equal(await discovery.declarationsCurrent([], signal), false);
         }
         const proposed = scenario === 'answer declined' ? 'It was cancelled.' : 'Crew briefing is in ' + facts.room + '.';
         const review = second.reviewReply(proposed, signal);
@@ -183,29 +187,107 @@ for (const scenario of [
   });
 }
 
+async function addChannels(config: AppStores['config'], actorMembershipId: string) {
+  const id = 'connection_channel';
+  const allowedCapabilities = ['youtube.channels.get', 'youtube.videos.upload'];
+  return config.createAgentOwnedConnection({
+    account: {
+      id, workspaceId, ownerKind: 'team', createdByMembershipId: actorMembershipId,
+      label: 'Channels', providerId: 'google', secretRefId: 'unused_slot', lifecycle: 'ready',
+      policy: {
+        kind: 'managed', adapterId: 'composio', toolkit: 'youtube', principalRef: 'fixture_principal',
+        accountRef: 'fixture_account', allowedCapabilities, resourceConstraints: { channelIds: [
+          { handle: 'garden', providerRef: 'UCgarden', label: 'Community' },
+          { handle: 'studio', providerRef: 'UCstudio', label: 'Studio' },
+        ] },
+      },
+    },
+    binding: {
+      agentId, connectionAccountId: id, providerId: 'google', enabled: true, allowedCapabilities,
+      resourceConstraints: { channelIds: ['garden'] },
+    },
+  });
+}
+
+test('managed discovery rechecks listed accounts without starting a read or adding a dependency', async t => {
+  await withAdmissionFixture(async ({ stores }) => {
+    const { config, identity } = stores;
+    const actorMembershipId = (await config.getAgent(agentId)).creatorMembershipId!;
+    const { binding } = await addChannels(config, actorMembershipId);
+    for (const [toolkit, allowedCapabilities] of [
+      ['googlecalendar', [list, lookup]], ['gmail', ['gmail.messages.send']],
+    ] as const) {
+      const id = 'connection_' + toolkit;
+      await config.createAgentOwnedConnection({
+        account: {
+          id, workspaceId, ownerKind: 'team', createdByMembershipId: actorMembershipId,
+          label: 'Team ' + toolkit, providerId: 'google', secretRefId: 'fixture_slot_' + id, lifecycle: 'ready',
+          policy: {
+            kind: 'managed', adapterId: 'composio', toolkit, principalRef: 'fixture_person_' + id,
+            accountRef: 'fixture_account_' + id, allowedCapabilities: [...allowedCapabilities],
+          },
+        },
+        binding: {
+          agentId, connectionAccountId: id, providerId: 'google', enabled: true, allowedCapabilities: [...allowedCapabilities],
+        },
+      });
+    }
+    const unexpected = t.mock.fn(async (): Promise<never> => assert.fail('Discovery started a managed operation'));
+    const providers = createManagedConnectionProviderRegistry([{
+      id: 'composio', validate: unexpected, execute: unexpected, revoke: unexpected,
+    }]);
+    const usage = new Proxy(stores.usage, { get() { assert.fail('Discovery accessed usage or quota'); } });
+    let live = true, switchHandle = false;
+    const { catalog, discovery, current } = await wholeTurnManagedReaders({
+      input: {
+        workspaceId, agentId, actorMembershipId, providers, stores: { config, identity, usage },
+        requestText: 'What can I read?', usageCorrelation,
+      },
+      async authorized() {
+        if (switchHandle) {
+          switchHandle = false;
+          await config.putAgentConnectionBinding({ ...binding, resourceConstraints: { channelIds: ['studio'] } });
+        }
+        return live;
+      },
+      execute: unexpected, screen: unexpected,
+    });
+    const { toolkits, declarationsCurrent } = discovery;
+    assert.equal(discovery.catalog, catalog);
+    assert.deepEqual(toolkits, ['googlecalendar', 'youtube']);
+    const calendar = 'google_calendar_list_events', channel = 'youtube_get_channel';
+    const signal = new AbortController().signal;
+    assert(await declarationsCurrent([], signal));
+    assert(await declarationsCurrent([calendar, channel], signal));
+    for (const name of ['missing', 'gmail_send_message', 'youtube_upload_video', binding.connectionAccountId]) {
+      assert.equal(await declarationsCurrent([calendar, name], signal), false);
+    }
+
+    // Same tool and account. The binding changes while the host checks the turn.
+    switchHandle = true;
+    assert.equal(await declarationsCurrent([calendar, channel], signal), false);
+    assert.equal(await declarationsCurrent([channel], signal), false);
+    assert(await current(signal));
+    assert(await declarationsCurrent([calendar], signal));
+    assert.equal(await declarationsCurrent([calendar], AbortSignal.abort()), false);
+    live = false;
+    assert.equal(await declarationsCurrent([calendar], signal), false);
+    live = true;
+    const member = await identity.getMembership(actorMembershipId);
+    assert(member);
+    await identity.setMembershipAccessOverlay({
+      membershipId: actorMembershipId, organizationId: member.organizationId, accessStatus: 'suspended',
+    });
+    assert.equal(await declarationsCurrent([calendar], signal), false);
+    assert.equal(unexpected.mock.callCount(), 0);
+  });
+});
+
 test('only the bound handle is offered, and losing the turn during reservation releases unused quota', async () => {
   await withAdmissionFixture(async ({ stores }) => {
     const { config, identity, usage: ledger } = stores;
     const actorMembershipId = (await config.getAgent(agentId)).creatorMembershipId!;
-    const id = 'connection_channel';
-    const allowedCapabilities = ['youtube.channels.get', 'youtube.videos.upload'];
-    await config.createAgentOwnedConnection({
-      account: {
-        id, workspaceId, ownerKind: 'team', createdByMembershipId: actorMembershipId,
-        label: 'Channels', providerId: 'google', secretRefId: 'unused_slot', lifecycle: 'ready',
-        policy: {
-          kind: 'managed', adapterId: 'composio', toolkit: 'youtube', principalRef: 'fixture_principal',
-          accountRef: 'fixture_account', allowedCapabilities, resourceConstraints: { channelIds: [
-            { handle: 'garden', providerRef: 'UCgarden', label: 'Community' },
-            { handle: 'studio', providerRef: 'UCstudio', label: 'Studio' },
-          ] },
-        },
-      },
-      binding: {
-        agentId, connectionAccountId: id, providerId: 'google', enabled: true, allowedCapabilities,
-        resourceConstraints: { channelIds: ['garden'] },
-      },
-    });
+    await addChannels(config, actorMembershipId);
     let live = true;
     const events: string[] = [];
     const providers = createManagedConnectionProviderRegistry([{
