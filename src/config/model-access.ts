@@ -38,16 +38,11 @@ import { CHICKPEA_ROUTINE_EXECUTION_AGENT_NAME } from '../agents/names.ts';
 import { requireInstallationAdmitted } from './installation-admission.ts';
 import { deploymentServesManyInstallations, installationScopeOf } from './installation-scope.ts';
 import {
-  admitRunTask,
   chargePlatformRequest,
-  platformFundingConfigured,
-  platformFundingRefusalError,
-  postRunFee,
   requirePlatformFundingAdmitted,
-  type FeePost,
   type PlatformFundedModel,
-  type PlatformFundingRefusal,
 } from './platform-funding.ts';
+import { createRunFees } from './run-fee-state.ts';
 import { PROVIDER_KEY_IDS } from './provider-key-ids.ts';
 import type { PlatformEnv } from './state-backend.ts';
 import {
@@ -81,7 +76,7 @@ import {
   type ProviderReportReader,
 } from '../usage/model-requests.ts';
 import { canonicalPriceProviderId, priceCatalogFor } from '../usage/pricing/catalog.ts';
-import type { FeeRun, RunKind } from '../usage/run-fees.ts';
+import type { RunKind } from '../usage/run-fees.ts';
 import type { ImageCallResult } from '../images/openai-images-client.ts';
 import { imagePrice, sentImageRequestRecord } from '../images/request-record.ts';
 
@@ -166,7 +161,7 @@ interface ModelAccessCell {
   readonly attribution: ModelRequestAttribution;
   readonly purpose: ModelRequestPurpose;
   readonly compactionTurns: Set<string>;
-  readonly fees: RunFees | undefined;
+  readonly fees: ReturnType<typeof createRunFees>;
   /** Each finished request's usage record write while it is in flight (see runInCell). */
   readonly records: Set<Promise<void>>;
   /**
@@ -175,68 +170,6 @@ interface ModelAccessCell {
    * next one asks the host.
    */
   readonly runAdmission: { by: 'none' | 'cache' | 'host' };
-}
-
-class RunFees {
-  readonly #kind: RunKind;
-  readonly #run: Omit<FeePost, 'tier'>;
-  #taskFee: 'unposted' | Promise<void> | 'posted' | { readonly refused: PlatformFundingRefusal } = 'unposted';
-  #admission: Promise<void> | undefined;
-  /** Set by the attempt's sandbox, the one place that knows which repository credentials minted. */
-  repositoryShell = false;
-
-  constructor(kind: RunKind, run: Omit<FeePost, 'tier'>) {
-    this.#kind = kind;
-    this.#run = run;
-  }
-
-  get feeRun(): FeeRun {
-    return this.#kind === 'scheduled'
-      ? { kind: 'scheduled' }
-      : { kind: 'interactive', repositoryShell: this.repositoryShell };
-  }
-
-  /** Throws the refusal once the task is refused, by the attempt's one admission or by its post. */
-  throwIfRefused(): void {
-    const fee = this.#taskFee;
-    if (typeof fee === 'object' && 'refused' in fee) throw platformFundingRefusalError(fee.refused);
-  }
-
-  /** A routine is a task from its start, so it is admitted as one before its first request. */
-  async beforeRequest(): Promise<void> {
-    if (this.#kind === 'scheduled') await this.requireTaskAdmitted();
-    else this.throwIfRefused();
-  }
-
-  /** Parallel calls await the same admission in flight, so the host is asked once. */
-  async requireTaskAdmitted(): Promise<void> {
-    this.#admission ??= this.#admitTask();
-    await this.#admission;
-    this.throwIfRefused();
-  }
-
-  async #admitTask(): Promise<void> {
-    const admission = await admitRunTask(this.#run);
-    if (admission !== 'admitted') this.#taskFee = { refused: admission };
-  }
-
-  chatFee?: ReturnType<typeof postRunFee>;
-  postChatFee() {
-    this.chatFee ??= postRunFee({ ...this.#run, tier: 'chat' });
-  }
-
-  /** One post per run; a refusal is only recorded, and the proxy throws it before the next request. */
-  postTaskFee(): Promise<void> {
-    if (this.#taskFee === 'unposted') this.#taskFee = this.#postTaskFee();
-    return this.#taskFee instanceof Promise ? this.#taskFee : Promise.resolve();
-  }
-
-  async #postTaskFee(): Promise<void> {
-    const outcome = await postRunFee({ ...this.#run, tier: 'task' });
-    this.#taskFee = outcome.kind === 'refused'
-      ? { refused: outcome.cause ? { kind: 'credits_exhausted', cause: outcome.cause } : { kind: 'credits_exhausted' } }
-      : outcome.kind === 'unanswered' ? 'unposted' : 'posted';
-  }
 }
 
 export type ModelRequestRecorder = (record: ModelRequestRecord, env: PlatformEnv | undefined) => Promise<unknown>;
@@ -503,7 +436,7 @@ async function runInCell<T>(cell: ModelAccessCell, fn: () => Promise<T>): Promis
   }
 }
 
-export function currentRunFees(): RunFees | undefined {
+export function currentRunFees(): ReturnType<typeof createRunFees> {
   const cell = cells.getStore();
   return cell?.purpose === 'reply' ? cell.fees : undefined;
 }
@@ -673,9 +606,7 @@ async function resolveCell(
     attemptId: crypto.randomUUID(),
     agentId,
   });
-  const fees = installationId && runKind && purpose === 'reply' && platformFundingConfigured()
-    ? new RunFees(runKind, { installationId, runId, agentId })
-    : undefined;
+  const fees = createRunFees({ installationId, runKind, purpose, runId, agentId });
   return Object.freeze({
     ...(earlyRequestId ? { earlyRequest: { id: earlyRequestId } } : {}),
     frozenSelection: frozen !== undefined,
