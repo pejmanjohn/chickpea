@@ -100,7 +100,7 @@ export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promi
       const scope = requireInstallationScope(env);
       if (!scope || !publicationHost || typeof publicationHost.currentInTransaction !== 'function' ||
           typeof post !== 'function' || typeof consumeInTransaction !== 'function' || !leaseOwner ||
-          binding.uploads.length || binding.memoryEpoch !== 1 || !Number.isSafeInteger(completedAt)) return;
+          binding.uploads.length || !Number.isSafeInteger(completedAt)) return;
       const { work, usage, presentations, config, turnJobs } = stores;
       const { db } = config;
       const presentation = presentations.get(runId);

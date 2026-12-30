@@ -6,6 +6,8 @@ import { outsideTurnReads } from '../config/turn-reads.ts';
 import { antigravityModel, selectWorkspaceTurn, type WorkspaceTurnReader } from '../config/whole-turn-selection.ts';
 import { membershipAccessIsActive } from '../identity/access.ts';
 import { InstallationBindingLogic } from '../identity/installation-binding.ts';
+import { agentMemoryPromptBlock, installationAnswersAs } from '../memory/runtime.ts';
+import { parseCurrentRequestEnvelope } from '../memory/tool-policy.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-catalog.ts';
 import { localGatewayAppStores, type TagStateStores } from '../state/tag-state-stores.ts';
 import { notPriced } from '../usage/pricing/estimate.ts';
@@ -16,8 +18,10 @@ import type { WebChatAuthority } from '../web-chat/types.ts';
 import { shadowRunExecutionId } from '../work/lifecycle.ts';
 import type { RunId } from '../work/types.ts';
 import type { FileHandle } from './thread-files.ts';
+import { slackConversationKind } from './thread-key.ts';
 import type { SlackTransport } from './transport/types.ts';
-import { validSlackTs } from './types.ts';
+import { validSlackTs, type NormalizedSlackTurn } from './types.ts';
+import { promptMemoryText } from './web-client-context.ts';
 import {
   readWorkspaceTurnUsage, workspaceTurnTarget, type WholeTurnHost, type WholeTurnReceipt, type WholeTurnTarget,
 } from './whole-turn-driver.ts';
@@ -99,6 +103,19 @@ export function undeliveredWorkspaceExecution(work: TagStateStores['work'], runI
   return { run, attempt, web };
 }
 
+// A resumed run can carry an older prepared prompt alongside a fresh
+// launch epoch. Require the host's terminal selection for this message
+// and exactly one unambiguous copy of the current memory frame.
+function preparedWithMemory(message: string, turn: NormalizedSlackTurn, body: string) {
+  const block = agentMemoryPromptBlock(body);
+  const request = parseCurrentRequestEnvelope(message);
+  if (!block || !request?.memoryInfluenced ||
+      request.slackActorId !== turn.userId || request.slackMessageTs !== turn.messageTs) return false;
+  const start = message.indexOf('<agent_memory>');
+  return start >= 0 && start === message.lastIndexOf('<agent_memory>') &&
+    message.startsWith(promptMemoryText(block), start);
+}
+
 // All stores belong to the same installation. Called synchronously under
 // its transaction, including at the final comparison before an insert.
 function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: number, purpose: Purpose) {
@@ -154,6 +171,16 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
   if (!trigger || trigger.body !== turn.text || trigger.sensitivity !== binding.sourceVisibility ||
       !prepared?.body?.trim() || prepared.sensitivity !== binding.sourceVisibility) return;
 
+  if (purpose !== 'usage' && input.binding.memoryEpoch > 1) {
+    if (slackConversationKind(turn) !== 'im' || binding.sourceVisibility !== 'private' ||
+        !preparedWithMemory(prepared.body, turn, memory.body)) return;
+    const app = config.getWorkspaceInstallation(workspaceId);
+    if (!app?.botUserId || app.health === 'revoked') return;
+    const { speaker } = turn;
+    if (speaker.kind === 'own_bot' && (!speaker.botUserId || speaker.botUserId === app.botUserId ||
+        !installationAnswersAs(app, agent, speaker.botUserId))) return;
+  }
+
   return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
 }
 
@@ -169,7 +196,8 @@ export async function observeHeldWorkspaceTurn(request: WorkspaceTurnRecovery, p
   Object.freeze(target);
   Object.freeze(receipt);
   const start = now();
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(memoryEpoch) || memoryEpoch < 1) return;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(memoryEpoch) ||
+      memoryEpoch < 1 || memoryEpoch === Number.MAX_SAFE_INTEGER) return;
   const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
   if (web && purpose === 'slack_reply') return;
   const access = web ? await webAccess(input, await stores.webChat()) : undefined;
@@ -196,8 +224,8 @@ export async function observeHeldWorkspaceTurn(request: WorkspaceTurnRecovery, p
   const current = () => {
     const at = now();
     return Number.isSafeInteger(at) && at >= start && at - start < INSTALLATION_ADMISSION_TTL_MS &&
-      isDeepStrictEqual(request.binding, binding) && isDeepStrictEqual(held(input, access, at, purpose), original) &&
-      input.currentInTransaction(target, receipt) === true;
+      input.currentInTransaction(target, receipt) === true &&
+      isDeepStrictEqual(request.binding, binding) && isDeepStrictEqual(held(input, access, at, purpose), original);
   };
   const report = await readWorkspaceTurnUsage({
     async current(subject) {

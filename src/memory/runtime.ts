@@ -506,7 +506,7 @@ async function deferredLeaseMetric(check: () => Promise<boolean>): Promise<boole
  * or, for an Agent with its own Slack app, that Agent's live app's bot. Both
  * records are read at delivery, so a reinstall or a removed app ends the lease.
  */
-function installationAnswersAs(
+export function installationAnswersAs(
   installation: Pick<WorkspaceInstallation, 'botUserId'>,
   agent: CustomAgentConfig,
   botUserId: string,

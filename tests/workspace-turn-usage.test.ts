@@ -7,14 +7,16 @@ import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import { antigravityModel, antigravityModelId } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
+import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { selectSlackPresentationOwner, slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
 import { assembleRetainedSlackContext, recordAcceptedSlackHumanMessage } from '../src/slack/public-context.ts';
 import type { SlackPresentationMutation } from '../src/slack/run-presentations.ts';
 import { slackContextSinceWatermark } from '../src/slack/thread-continuity.ts';
-import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
+import { slackAgentThreadKey, slackConversationKind } from '../src/slack/thread-key.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
+import { assembleSlackPrompt, promptMemoryText } from '../src/slack/web-client-context.ts';
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
@@ -38,8 +40,12 @@ const counts = { inputTokens: 8, outputTokens: 3, totalTokens: 11, cacheReadToke
 type Observation = Parameters<typeof reconcile>[0];
 
 const origin = 'https://chickpea.example.invalid';
+const savedNote = 'Write weekday names in full.';
+type MemoryPrompt = 'current' | 'stale' | 'missing' | 'quoted' | 'duplicate' | 'other actor' | 'other message' | 'cleared';
 
-async function fixture(t: TestContext, direct = false, ownBot = false, withReply = false) {
+async function fixture(
+  t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
+) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
@@ -104,7 +110,7 @@ async function fixture(t: TestContext, direct = false, ownBot = false, withReply
   const job = turnJob('original', 'ledger');
   const { turn, assignment } = job;
   const at = Date.now() - 90_000;
-  const channelId = direct ? 'D1' : 'C1';
+  const channelId = direct === 'mpim' ? 'G1' : direct ? 'D1' : 'C1';
   Object.assign(turn, {
     workspaceId, channelId, userId, actorMembershipId: membership.id,
     speaker: ownBot ? { kind: 'own_bot', botUserId: 'UAGENT' } : { kind: 'chickpea_as_agent' },
@@ -112,14 +118,22 @@ async function fixture(t: TestContext, direct = false, ownBot = false, withReply
     ...(withReply && ownBot && { interactionIntent: {
       disposition: 'work', reason: 'substantive_request', checklist: ['Check details', 'Summarize'],
     } }),
-    ...(direct ? { channelType: 'im', source: 'dm_message', contextMode: 'dm_history', sessionThreadTs: 'dm' }
-      : { channelType: 'channel' }),
+    ...(direct ? {
+      channelType: direct === 'mpim' ? 'mpim' : 'im', source: 'dm_message', contextMode: 'dm_history', sessionThreadTs: 'dm',
+    } : { channelType: 'channel' }),
   });
   Object.assign(assignment, {
     workspaceId, channelId, agentId: agent.id, agent, runtimeContract: 'chickpea-v1', model: antigravityModel,
     modelAttribution: { providerId: 'google', source: 'pinned' },
   });
-  const memoryEpoch = stores.memory.getAgentMemory(agent.id).revision + 1;
+  if (prompt) {
+    stores.memory.putAgentMemory({ agentId: agent.id, body: prompt === 'cleared' ? '' : savedNote, expectedRevision: 0 });
+    turn.text = 'What day follows Monday?';
+    if (prompt === 'quoted' || prompt === 'duplicate') turn.text += '\n' + promptMemoryText(agentMemoryPromptBlock(savedNote)!);
+    if (direct === true && ownBot) assignment.inAgentAppDm = true;
+  }
+  const memory = stores.memory.getAgentMemory(agent.id);
+  const memoryEpoch = memory.revision + 1;
   const prepared = await prepareWorkspaceTurn({ env, read, selected, turn, assignment, memoryEpoch });
   assignment.workspaceTurnKey = workspaceTurnKeyFor(selected);
   assignment.modelUnavailable = true;
@@ -141,7 +155,16 @@ async function fixture(t: TestContext, direct = false, ownBot = false, withReply
   });
   assert.equal(claim(at)?.run.id, runId);
   turnJobs.recordAttempt(job.id, 1);
-  const message = 'What day follows Monday?';
+  // Freeze this exact input in Work and in the original launch target, even
+  // when simulating an older prompt restored beside a newer memory epoch.
+  const memoryBlock = agentMemoryPromptBlock(prompt === 'stale' ? 'Use short weekday names.' : memory.body);
+  const message = prompt ? assembleSlackPrompt({
+    ...turn, ...(prompt === 'other actor' && { userId: 'U3' }), ...(prompt === 'other message' && { messageTs: turn.threadTs }),
+  }, { mode: turn.contextMode, messages: [], truncated: false, degradations: [] }, {
+    ...(memoryBlock && prompt !== 'missing' && prompt !== 'quoted' && { memoryBlock }),
+    memorySelected: prompt !== 'quoted' && prompt !== 'cleared', wholeTurn: true, currentRequestPolicyVersion: 2,
+    slackApp: { botUserId: ownBot ? 'UAGENT' : 'UBOT' },
+  }) : 'What day follows Monday?';
   work.prepareRunInput({ runId, body: message, sensitivity: sourceVisibility, preparedAt: at });
   const executionId = shadowRunExecutionId(runId, 1);
   work.createRunExecution({ runId, id: executionId, attemptNumber: 1, fencingToken: 1, executorKind: 'agent',
@@ -328,7 +351,7 @@ function admitVisible(
   assert(installation && speaker && agent.slackPresence);
   const owner = selectSlackPresentationOwner({
     agentId: agent.id, agentName: agent.name, speaker, slackPresence: agent.slackPresence,
-    installationHealth: installation.health, conversationKind: turn.channelType === 'im' ? 'im' : 'channel',
+    installationHealth: installation.health, conversationKind: slackConversationKind(turn),
     avatarUrl: agentAvatarUrl(origin, agent.id, agent.slackPresence.avatar.revision, installationId),
   });
   const sessionGeneration = slackSessionGenerationFromTimestamp(messageTs);
@@ -370,9 +393,10 @@ function admitVisible(
 type Publication = Parameters<typeof publish>[0];
 
 async function visibleSlack(
-  t: TestContext, ownBot = false, direct = false, scenario?: 'context' | 'capture' | 'activity' | 'unmeasured',
+  t: TestContext, ownBot = false, direct: boolean | 'mpim' = false,
+  scenario?: 'context' | 'capture' | 'activity' | 'unmeasured', prompt?: MemoryPrompt,
 ) {
-  const held = await fixture(t, direct, ownBot, true);
+  const held = await fixture(t, direct, ownBot, true, prompt);
   const { request, db, job, grant, answer, agent } = held;
   const { binding: { target, receipt }, stores, runId } = request;
   const { turn: { workspaceId, channelId, threadTs }, assignment } = job;
@@ -619,6 +643,152 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
 const observationSteps = ['usage', 'usage closed'];
 const publicationSteps = [...observationSteps, 'publication', 'publication closed'];
 const postSteps = [...observationSteps, 'publication', 'post', 'publication closed'];
+
+for (const own of [false, true]) {
+  const app = own ? 'the Agent app' : 'the main app';
+  test('recover a DM with unchanged saved memory through ' + app, async t => {
+    const w = await visibleSlack(t, own, true, own ? undefined : 'unmeasured', 'current');
+    const before = w.snapshot();
+    const { stores, binding } = w.request;
+    const memory = stores.memory.getAgentMemory(w.agent.id);
+    assert.deepEqual(memory, { agentId: w.agent.id, body: savedNote, revision: 1 });
+    assert.equal(binding.memoryEpoch, 2);
+    assert(before.run?.preparedInputRef);
+    const message = stores.work.getContent(before.run.preparedInputRef)?.body;
+    assert(message);
+    assert.equal(message.split(promptMemoryText(agentMemoryPromptBlock(memory.body)!)).length, 2);
+    assert.equal(before.usage.measurements.length, own ? 1 : 0);
+
+    const owner = coordinator(w, 'publisher');
+    assert.equal(await recover(owner.request), 'delivered');
+    assert.deepEqual(owner.steps, postSteps);
+    w.checkCompletion('done');
+    const done = w.snapshot();
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+    assert.equal(done.publication, w.digest);
+    assert.equal(done.queue?.status, 'done');
+    assert.equal(done.run?.deliveryRef, w.deliveryRef);
+    assert.equal(done.usage.measurements.length, 1);
+    assert.equal(done.usage.measurements[0]?.runExecutionId, w.executionId);
+    assert.equal(done.usage.measurements[0]?.estimateCompleteness, 'not_priced');
+    if (own) assert.deepEqual(done.usage, before.usage);
+    assert.deepEqual(stores.memory.getAgentMemory(w.agent.id), memory);
+    await checkFollowUp(w);
+  });
+
+  test('a revoked installation holds a DM with saved memory through ' + app, async t => {
+    const w = await visibleSlack(t, own, true, undefined, 'current');
+    const { config } = w.request.stores;
+    const { workspaceId } = w.job.turn;
+    const installation = config.getWorkspaceInstallation(workspaceId);
+    assert(installation);
+    config.updateWorkspaceInstallation(workspaceId, { health: 'revoked' }, installation.revision);
+    await expectMemoryWithheld(w);
+  });
+}
+
+async function expectMemoryWithheld(w: VisibleSlack) {
+  const before = w.snapshot();
+  const owner = coordinator(w, 'publisher');
+  const open = owner.request.openPublication;
+  owner.request.openPublication = async subject => {
+    const grant = await open(subject);
+    assert(grant);
+    grant.publicationHost.readSettlement = async () => {
+      owner.steps.push('unexpected read');
+      return undefined;
+    };
+    return grant;
+  };
+  assert.equal(await recover(owner.request), undefined);
+  assert.deepEqual(owner.steps, publicationSteps);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
+  assert.equal(before.usage.measurements.length, 1);
+  assert.deepEqual(w.snapshot(), before);
+}
+
+for (const prompt of ['stale', 'missing', 'quoted', 'duplicate', 'other actor', 'other message', 'cleared'] as const) {
+  test('withhold a DM before reading its saved answer when the memory prompt is ' + prompt, async t => {
+    await expectMemoryWithheld(await visibleSlack(t, false, true, undefined, prompt));
+  });
+}
+
+for (const change of ['unavailable', 'replaced'] as const) {
+  test('withhold a DM with saved memory when its Agent bot is ' + change + ' at the same revision', async t => {
+    const w = await visibleSlack(t, true, true, undefined, 'current');
+    const presence = w.agent.slackPresence;
+    assert(presence?.kind === 'agent_app' && presence.app.state === 'active');
+    const app = change === 'replaced' ? { ...presence.app, botUserId: 'UREPLACED' } : {
+      state: 'uninstalling', at: Date.now(), startedBy: 'U1', app: presence.app.app,
+      botUserId: presence.app.botUserId, next: 'uninstall',
+    };
+    // Isolate the app check from the independent Agent revision check.
+    assert.equal(w.db.run('UPDATE config_agents SET slack_presence_json = ? WHERE id = ?',
+      JSON.stringify({ ...presence, app }), w.agent.id).changes, 1);
+    const live = w.request.stores.config.getAgent(w.agent.id);
+    assert.equal(live.revision, w.agent.revision);
+    assert.deepEqual(live.slackPresence?.app, app);
+    await expectMemoryWithheld(w);
+  });
+}
+
+for (const body of ['Use short weekday names.', '']) {
+  test('hold a DM if saved memory is ' + (body ? 'edited' : 'cleared') + ' just before the reply claim', async t => {
+    const w = await visibleSlack(t, !!body, true, undefined, 'current');
+    const before = w.snapshot();
+    const { memory } = w.request.stores;
+    const agentId = w.agent.id;
+    const owner = coordinator(w, 'publisher');
+    const open = owner.request.openPublication;
+    let checks = 0;
+    let change: Promise<unknown> | undefined;
+    owner.request.openPublication = async subject => {
+      const grant = await open(subject);
+      assert(grant);
+      const host = grant.publicationHost;
+      const current = host.currentInTransaction.bind(host);
+      host.currentInTransaction = (...args) => {
+        const allowed = current(...args);
+        // Commit outside the second observation transaction, after the
+        // settlement read and before the first-post transaction starts.
+        if (++checks === 2) change = Promise.resolve().then(() =>
+          memory.putAgentMemory({ agentId, body, expectedRevision: 1 }));
+        return allowed;
+      };
+      return grant;
+    };
+    assert.equal(await recover(owner.request), undefined);
+    assert(change);
+    await change;
+    assert.deepEqual(memory.getAgentMemory(agentId), { agentId, body, revision: 2 });
+    assert.equal(checks, 3);
+    assert.deepEqual(owner.steps, publicationSteps);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.posts, []);
+    assert.deepEqual(w.snapshot(), before);
+  });
+}
+
+for (const direct of [false, 'mpim'] as const) {
+  test('saved memory in a ' + (direct ? 'group DM' : 'channel') + ' records usage without opening publication', async t => {
+    const w = await visibleSlack(t, false, direct, 'unmeasured', 'current');
+    assert.equal(w.request.binding.memoryEpoch, 2);
+    const before = w.snapshot();
+    assert.equal(before.usage.measurements.length, 0);
+    const owner = coordinator(w, 'publisher');
+    assert.equal(await recover(owner.request), undefined);
+    assert.deepEqual(owner.steps, observationSteps);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.posts, []);
+    const after = w.snapshot();
+    assert.equal(after.usage.measurements.length, 1);
+    assert.equal(after.usage.measurements[0]?.runExecutionId, w.executionId);
+    assert.equal(after.usage.measurements[0]?.estimateCompleteness, 'not_priced');
+    assert.deepEqual({ ...after, usage: before.usage }, before);
+  });
+}
 
 function registeredRecovery(t: TestContext, w: VisibleSlack) {
   const { request, steps } = coordinator(w, 'owner');

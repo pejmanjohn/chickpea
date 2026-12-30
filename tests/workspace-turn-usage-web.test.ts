@@ -8,6 +8,7 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import type { ResolvedAssignment } from '../src/config/types.ts';
 import { antigravityModel } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
+import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
@@ -16,6 +17,7 @@ import type { SlackPresentationMutation, SlackPresentationOwner } from '../src/s
 import { slackContextSinceWatermark } from '../src/slack/thread-continuity.ts';
 import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
+import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
@@ -36,7 +38,9 @@ import { dmTurn } from './helpers/admission-fixture.ts';
 import { EVERY_PROVIDER_FUNDED } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platformUrl = '') {
+type SavedMemory = 'current' | 'resumed' | 'cleared' | 'quarantined';
+
+async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
@@ -155,7 +159,21 @@ async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platform
     runId, attemptNumber: 1, executorKind: 'agent', agentName: agent.id, canonicalModel: antigravityModel, routeEvidence: {},
   }, { mode: 'observe' });
   const { executionId, fencingToken: fence } = lifecycle;
-  const message = await lifecycle.prepareExecution(send.text);
+  const note = 'Use a weekday and no date. Keep <agent_memory> tags literal.';
+  const save = (body: string) => stores.memory.putAgentMemory({
+    agentId: agent.id, expectedRevision: stores.memory.getAgentMemory(agent.id).revision, body,
+  });
+  if (memory) save(note);
+  if (memory === 'cleared') save('');
+  const block = agentMemoryPromptBlock(stores.memory.getAgentMemory(agent.id).body);
+  const prompt = memory ? assembleSlackPrompt(turn, {
+    mode: 'dm_history', messages: [], truncated: false, degradations: [],
+  }, { wholeTurn: true, memorySelected: !!block, ...(block && { memoryBlock: block }) }) : send.text;
+  const message = await lifecycle.prepareExecution(prompt);
+  // Resume with a new launch epoch but the original Work input.
+  if (memory === 'resumed') save('Include the full date.');
+  if (memory === 'quarantined') db.run('UPDATE agent_memories SET revision = ? WHERE agent_id = ?',
+    Number.MAX_SAFE_INTEGER - 1, agent.id);
   assert(message);
   await new InteractiveUsageRecorder({
     turn, assignment, platformEnv: env, engine: 'antigravity', requestedModel: antigravityModel,
@@ -200,7 +218,7 @@ async function heldChat(t: TestContext, owner?: SlackPresentationOwner, platform
   const changes = () => Number(db.get('SELECT total_changes() AS n')!.n);
   return {
     request, detail, snapshot, changes, executionId, restart: () => chat.restart(workspaceId, channelId, slackUserId),
-    db, chat, person, turn, turnId, transition, answer, original,
+    db, chat, person, turn, turnId, transition, answer, original, save,
   };
 }
 
@@ -257,8 +275,9 @@ type Publication = Parameters<typeof publish>[0];
 
 async function visibleChat(
   t: TestContext, expectedUrl?: string, platformUrl?: string, owner: SlackPresentationOwner = { kind: 'chickpea' },
+  memory?: SavedMemory,
 ) {
-  const held = await heldChat(t, owner, platformUrl);
+  const held = await heldChat(t, owner, platformUrl, memory);
   const persona = owner.kind === 'selected_agent' ? owner.persona : undefined;
   const completedAt = Date.now();
   const { request, db, turn, turnId, answer, original } = held;
@@ -519,6 +538,68 @@ const agentOrigin = 'https://chat.example.invalid';
 const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
+
+test('quarantined Web Chat memory cannot be observed even at a matching revision', async t => {
+  const w = await visibleChat(t, '', '', undefined, 'quarantined');
+  assert.equal(w.request.binding.memoryEpoch, Number.MAX_SAFE_INTEGER);
+  const before = w.snapshot();
+  const read = t.mock.method(w.request.host, 'readSettlement');
+  assert.equal(await reconcile(w.request), undefined);
+  assert.equal(read.mock.callCount(), 0);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+for (const scenario of ['current', 'resumed', 'cleared', 'edited after usage', 'cleared during commit'] as const) {
+  test('recover a Web Chat reply with saved Agent memory / ' + scenario, async t => {
+    const w = await visibleChat(t, agentOrigin, agentOrigin, { kind: 'selected_agent', persona: reader },
+      scenario === 'resumed' || scenario === 'cleared' ? scenario : 'current');
+    const { stores, env, runId, read, slack, binding, host, currentInTransaction } = w.request;
+    const before = w.snapshot();
+    const { publicationHost, consumeInTransaction, completedAt } = w.permission();
+    const settlement = t.mock.method(publicationHost, 'readSettlement');
+    const current = publicationHost.currentInTransaction;
+    let checks = 0;
+    publicationHost.currentInTransaction = (...args) => {
+      const allowed = current(...args);
+      // Two checks surround the settlement read. The next runs in the claim transaction.
+      if (++checks === 3 && scenario === 'cleared during commit') {
+        w.db.run("UPDATE agent_memories SET revision = revision + 1, body = '' WHERE agent_id = ?", w.person.agentId);
+      }
+      return allowed;
+    };
+    const recovered = await recover({
+      stores, env, runId, read, slack: slack!,
+      async openUsage() {
+        return { binding, host, currentInTransaction, close() {
+          if (scenario === 'edited after usage') w.save('Add the date.');
+        } };
+      },
+      async openPublication() {
+        return { binding, surface: 'web', publicationHost, consumeInTransaction, completedAt, close() {} };
+      },
+    });
+    const after = w.snapshot();
+    assert.equal(after.usage.measurements.length, 1);
+    assert.equal(after.usage.measurements[0]!.estimateCompleteness, 'not_priced');
+    assert.equal(settlement.mock.callCount(), Number(scenario === 'current' || scenario === 'cleared during commit'));
+    if (scenario === 'cleared during commit') assert.equal(checks, 3);
+    if (scenario !== 'current') {
+      assert.equal(recovered, undefined);
+      assert.equal(w.claims(), 0);
+      assert.deepEqual(after, { ...before, usage: after.usage });
+      return;
+    }
+    assert.equal(recovered, 'delivered');
+    assert.equal(w.claims(), 1);
+    assert(after.messages.ok && after.messages.messages?.length === 2);
+    const reply = after.messages.messages[1]!;
+    assert.equal(reply.text, w.answer.text);
+    assert.equal(reply.senderName, reader.name);
+    assert.equal(after.run?.deliveryRef, 'slack:' + w.turn.channelId + ':' + reply.ts);
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), after);
+  });
+}
 
 for (const scenario of ['delivered', 'host reinstalled during grant', 'store replaced before consumption']) {
   test('the installation owner recovers a Web Chat reply after reopening the store / ' + scenario, async t => {
