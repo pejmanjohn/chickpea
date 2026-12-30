@@ -456,6 +456,9 @@ export async function invokeManagedConnectionCapability(input: {
   signal?: AbortSignal;
   now?: () => number;
   createAttemptId?: () => string;
+  /** Additional turn authority, checked against the actual account before
+   * reserving quota and on every provider revalidation. */
+  confirmSelection?(current: Awaited<ReturnType<typeof resolveManagedConnectionForInvocation>>): Promise<boolean>;
 }): Promise<ManagedConnectionInvocationResult> {
   input = { ...input, arguments: structuredClone(input.arguments) };
   const now = input.now ?? Date.now;
@@ -495,6 +498,9 @@ export async function invokeManagedConnectionCapability(input: {
         'A practice run can\'t make this change, and this service can\'t check it without making it',
         { remoteCallCount: 0, providerToolCallCount: 0, capabilityToolDispatched: false, definiteFailure: true },
       );
+    }
+    if (input.confirmSelection && await input.confirmSelection(selected) !== true) {
+      throw new ManagedAuthorityDeniedError('Managed connection selection is unavailable');
     }
     const provider = input.providers.get(selected.policy.adapterId);
     if (!provider) {
@@ -539,7 +545,8 @@ export async function invokeManagedConnectionCapability(input: {
           connectionAccountId: input.connectionAccountId,
         });
         const policy = current.policy;
-        if (current.account.providerId !== admittedAccount.providerId ||
+        if ((input.confirmSelection && await input.confirmSelection(current) !== true) ||
+            current.account.providerId !== admittedAccount.providerId ||
             current.account.ownerKind !== admittedAccount.ownerKind ||
             current.account.ownerMembershipId !== admittedAccount.ownerMembershipId ||
             ['adapterId', 'toolkit', 'principalRef', 'accountRef', 'oauthAttemptId']

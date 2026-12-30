@@ -8,7 +8,8 @@ import { webTurnSubject, type SlackInstallationExecutionContext } from './instal
 import { isWebConversationId } from './web-conversation-id.ts';
 import { prepareWorkspaceTurn } from './workspace-turn.ts';
 import {
-  workspaceSlackReaders, workspaceWebReaders, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
+  workspaceManagedReaders, workspaceSlackReaders, workspaceWebReaders,
+  type WorkspaceManagedPolicy, type WorkspaceReadPolicy, type WorkspaceWebPolicy,
 } from './workspace-turn-readers.ts';
 
 type Prepared = Awaited<ReturnType<typeof prepareWorkspaceTurn>>;
@@ -20,6 +21,7 @@ export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> 
 type Context = WorkspaceReadContext & {
   slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
   webReaders(policy: WorkspaceWebPolicy): ApprovedReadCatalog;
+  managedReaders(policy: WorkspaceManagedPolicy): ReturnType<typeof workspaceManagedReaders>;
 };
 
 /** Installed once by a host with an isolated runner. Neither opening the
@@ -114,6 +116,7 @@ export async function resumeWorkspaceTurn(
         ...request,
         slackReaders: policy => workspaceSlackReaders(request, policy),
         webReaders: policy => workspaceWebReaders(request, policy),
+        managedReaders: policy => workspaceManagedReaders(request, policy),
       };
       observer.observationSignal?.throwIfAborted();
       if (!await current()) throw new WholeTurnFailure('authority');
