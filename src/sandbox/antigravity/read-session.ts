@@ -70,7 +70,7 @@ export function checkReadCatalog(catalog: ApprovedReadCatalog) {
 }
 
 /** Identity of the checked guest declarations in order. Each connection
- * creates its own session ID. It is not part of the retained launch. */
+ * creates its own session ID, independent of this catalog digest. */
 export function readDescriptorDigest(descriptor: ReturnType<typeof checkReadCatalog>['descriptor']) {
   const { version, tools, context, contextOnly } = descriptor;
   return sha256HexNode(JSON.stringify(['workspace-read-catalog', version, tools, context, contextOnly === true]));
@@ -81,11 +81,12 @@ export function readDescriptorDigest(descriptor: ReturnType<typeof checkReadCata
 export function prepareReadSession(catalog: ApprovedReadCatalog) {
   const checked = checkReadCatalog(catalog);
   let opened = false;
-  return (access: Access) => {
+  const open = (access: Access) => {
     if (opened || access.signal.aborted) return unavailable();
     opened = true;
     return openReadSession(checked, access);
   };
+  return Object.freeze(Object.assign(open, { sessionId: checked.descriptor.id }));
 }
 
 export function createReadSession(catalog: ApprovedReadCatalog, access: Access) {
