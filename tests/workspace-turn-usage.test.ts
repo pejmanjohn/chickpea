@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { isDeepStrictEqual as same } from 'node:util';
+import type { WebClient } from '@slack/web-api';
 import { configureHostedActivity, resetHostedActivityForTests } from '../src/config/hosted-activity.ts';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
@@ -8,6 +9,7 @@ import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/c
 import { antigravityModel, antigravityModelId } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
+import { createMemoryScopeSlack, createMemoryScopeSlackFromWebClient } from '../src/memory/scope.ts';
 import { sha256HexNode } from '../src/security/digest.ts';
 import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
 import { selectSlackPresentationOwner, slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
@@ -45,6 +47,7 @@ type MemoryPrompt = 'current' | 'stale' | 'missing' | 'quoted' | 'duplicate' | '
 
 async function fixture(
   t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
+  channelCase?: 'private' | 'thread guest' | 'no revision',
 ) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
@@ -97,7 +100,7 @@ async function fixture(
       config.putChannel({ workspaceId, channelId: 'C1', label: 'team', lifecycle: 'active' }, 0);
       config.putAgentChannelGrant({
         workspaceId, channelId: 'C1', agentId: agent.id, status: 'active',
-        createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
+        createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: channelCase === 'private',
       }, 0);
     }
   }
@@ -125,6 +128,8 @@ async function fixture(
   Object.assign(assignment, {
     workspaceId, channelId, agentId: agent.id, agent, runtimeContract: 'chickpea-v1', model: antigravityModel,
     modelAttribution: { providerId: 'google', source: 'pinned' },
+    ...(withReply && !direct && channelCase !== 'no revision' && { channelRevision: config.getChannel(workspaceId, channelId)!.revision }),
+    ...(channelCase === 'thread guest' && { threadGuest: true }),
   });
   if (prompt) {
     stores.memory.putAgentMemory({ agentId: agent.id, body: prompt === 'cleared' ? '' : savedNote, expectedRevision: 0 });
@@ -139,7 +144,7 @@ async function fixture(
   assignment.modelUnavailable = true;
   job.evtKey = 'evt:' + turn.eventId;
   job.id = job.msgKey = 'msg:' + channelId + ':' + turn.messageTs;
-  const sourceVisibility = direct ? 'private' : 'public';
+  const sourceVisibility = direct || channelCase === 'private' ? 'private' : 'public';
   const admission = prepareSlackShadowAdmission({
     turn, assignment, sourceVisibility, admittedAt: at, executionAuthority: 'ledger',
   });
@@ -392,11 +397,44 @@ function admitVisible(
 
 type Publication = Parameters<typeof publish>[0];
 
+// Only the selected speaker is a member. Use the ordinary adapter so
+// channel and user checks get the same facts as a fresh Slack lookup.
+function channelDirectory(own: boolean) {
+  const reads: string[] = [];
+  const facts = {
+    conversation: { id: 'C1', name: 'team', team_id: 'T1', is_channel: true, is_member: true },
+    actor: { id: 'U2', team_id: 'T1', deleted: false, is_bot: false, is_app_user: false },
+    ids: ['U2', own ? 'UAGENT' : 'UBOT'], more: false,
+  };
+  const client = {
+    conversations: {
+      async info({ channel }: { channel: string }) {
+        reads.push('conversation:' + channel);
+        return { ok: true, channel: facts.conversation };
+      },
+      async members({ channel, cursor }: { channel: string; cursor?: string }) {
+        reads.push('members:' + channel);
+        return { ok: true, members: cursor ? [] : facts.ids,
+          response_metadata: { next_cursor: facts.more ? 'page' + reads.length : '' } };
+      },
+    },
+    users: {
+      async info({ user }: { user: string }) {
+        reads.push('user:' + user);
+        return { ok: true, user: facts.actor };
+      },
+    },
+  };
+  const scope = createMemoryScopeSlackFromWebClient(client as unknown as WebClient, 'T1');
+  return { facts, reads, scope };
+}
+
 async function visibleSlack(
   t: TestContext, ownBot = false, direct: boolean | 'mpim' = false,
   scenario?: 'context' | 'capture' | 'activity' | 'unmeasured', prompt?: MemoryPrompt,
+  channelCase?: 'private' | 'thread guest' | 'no revision',
 ) {
-  const held = await fixture(t, direct, ownBot, true, prompt);
+  const held = await fixture(t, direct, ownBot, true, prompt, channelCase);
   const { request, db, job, grant, answer, agent } = held;
   const { binding: { target, receipt }, stores, runId } = request;
   const { turn: { workspaceId, channelId, threadTs }, assignment } = job;
@@ -467,11 +505,14 @@ async function visibleSlack(
       role: 'agent', agentId: agent.id, wholeTurn: true, text: approvedOutput });
   }
 
+  const directory = channelDirectory(ownBot);
+  if (channelCase === 'private') Object.assign(directory.facts.conversation, { is_private: true });
   function permission(caller = 'publisher'): Publication {
     const current: Publication['publicationHost']['currentInTransaction'] = (subject, recorded) =>
       same(subject, target) && same(recorded, receipt) && !committed();
     return {
       ...request, completedAt, leaseOwner: 'publisher',
+      channel: { reader: directory.scope, botUserId: ownBot ? 'UAGENT' : 'UBOT', grantRevision: 1 },
       productTelemetry: { capture(event) { observe('capture', caller, event); } },
       publicationHost: {
         currentInTransaction: current,
@@ -498,7 +539,7 @@ async function visibleSlack(
   });
   held.expire();
   if (scenario !== 'unmeasured') assert.equal(await reconcile(request), 'recorded');
-  return { ...held, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
+  return { ...held, directory, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
     operationId, deliveryRef, ts, committed, checkCompletion };
 }
 
@@ -523,6 +564,8 @@ for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent
     assert.equal(done.queue?.delivered, 1);
     assert.equal(done.queue?.attempts, 1);
     assert(!done.active);
+    if (w.job.turn.channelType === 'im') assert.deepEqual(w.directory.reads, []);
+    else assert.deepEqual([...new Set(w.directory.reads)].sort(), ['conversation:C1', 'members:C1', 'user:U2']);
     assert.deepEqual(done.claims, before.claims);
     assert.deepEqual(done.usage, before.usage);
     assert.equal(done.usage.measurements[0]?.billingRunId, runId);
@@ -579,7 +622,7 @@ type Interruption = 'usage read' | 'usage close' | 'different receipt' | 'public
 
 function coordinator(w: VisibleSlack, caller: string, interruption?: Interruption) {
   const { stores, env, read, runId, host, currentInTransaction, binding } = w.request;
-  const { productTelemetry, completedAt, publicationHost, consumeInTransaction, leaseOwner, post } = w.permission(caller);
+  const { productTelemetry, completedAt, publicationHost, consumeInTransaction, leaseOwner, post, channel } = w.permission(caller);
   assert(productTelemetry);
   const expected = { installationId: 'installation_1', runId, executionId: w.executionId, surface: 'slack' };
   const steps: string[] = [];
@@ -614,6 +657,7 @@ function coordinator(w: VisibleSlack, caller: string, interruption?: Interruptio
       }
       const permission = {
         surface: 'slack' as const, binding: launch, completedAt, publicationHost, leaseOwner,
+        ...(channel && { channel }),
         consumeInTransaction(...args: Parameters<typeof consumeInTransaction>) {
           assert.equal(this, permission);
           return consumeInTransaction(...args);
@@ -646,36 +690,39 @@ const postSteps = [...observationSteps, 'publication', 'post', 'publication clos
 
 for (const own of [false, true]) {
   const app = own ? 'the Agent app' : 'the main app';
-  test('recover a DM with unchanged saved memory through ' + app, async t => {
-    const w = await visibleSlack(t, own, true, own ? undefined : 'unmeasured', 'current');
-    const before = w.snapshot();
-    const { stores, binding } = w.request;
-    const memory = stores.memory.getAgentMemory(w.agent.id);
-    assert.deepEqual(memory, { agentId: w.agent.id, body: savedNote, revision: 1 });
-    assert.equal(binding.memoryEpoch, 2);
-    assert(before.run?.preparedInputRef);
-    const message = stores.work.getContent(before.run.preparedInputRef)?.body;
-    assert(message);
-    assert.equal(message.split(promptMemoryText(agentMemoryPromptBlock(memory.body)!)).length, 2);
-    assert.equal(before.usage.measurements.length, own ? 1 : 0);
+  for (const direct of [true, false]) {
+    test('recover a ' + (direct ? 'DM' : 'channel reply') + ' with unchanged saved memory through ' + app, async t => {
+      const w = await visibleSlack(t, own, direct, own ? undefined : 'unmeasured', 'current');
+      const before = w.snapshot();
+      const { stores, binding } = w.request;
+      const memory = stores.memory.getAgentMemory(w.agent.id);
+      assert.deepEqual(memory, { agentId: w.agent.id, body: savedNote, revision: 1 });
+      assert.equal(binding.memoryEpoch, 2);
+      assert(before.run?.preparedInputRef);
+      const message = stores.work.getContent(before.run.preparedInputRef)?.body;
+      assert(message);
+      assert.equal(message.split(promptMemoryText(agentMemoryPromptBlock(memory.body)!)).length, 2);
+      assert.equal(before.usage.measurements.length, own ? 1 : 0);
 
-    const owner = coordinator(w, 'publisher');
-    assert.equal(await recover(owner.request), 'delivered');
-    assert.deepEqual(owner.steps, postSteps);
-    w.checkCompletion('done');
-    const done = w.snapshot();
-    assert.equal(w.claims(), 1);
-    assert.deepEqual(w.posts, [w.renderedPayload]);
-    assert.equal(done.publication, w.digest);
-    assert.equal(done.queue?.status, 'done');
-    assert.equal(done.run?.deliveryRef, w.deliveryRef);
-    assert.equal(done.usage.measurements.length, 1);
-    assert.equal(done.usage.measurements[0]?.runExecutionId, w.executionId);
-    assert.equal(done.usage.measurements[0]?.estimateCompleteness, 'not_priced');
-    if (own) assert.deepEqual(done.usage, before.usage);
-    assert.deepEqual(stores.memory.getAgentMemory(w.agent.id), memory);
-    await checkFollowUp(w);
-  });
+      const owner = coordinator(w, 'publisher');
+      assert.equal(await recover(owner.request), 'delivered');
+      assert.deepEqual(owner.steps, postSteps);
+      assert.deepEqual(w.directory.reads.sort(), direct ? [] : ['conversation:C1', 'members:C1', 'user:U2']);
+      w.checkCompletion('done');
+      const done = w.snapshot();
+      assert.equal(w.claims(), 1);
+      assert.deepEqual(w.posts, [w.renderedPayload]);
+      assert.equal(done.publication, w.digest);
+      assert.equal(done.queue?.status, 'done');
+      assert.equal(done.run?.deliveryRef, w.deliveryRef);
+      assert.equal(done.usage.measurements.length, 1);
+      assert.equal(done.usage.measurements[0]?.runExecutionId, w.executionId);
+      assert.equal(done.usage.measurements[0]?.estimateCompleteness, 'not_priced');
+      if (own) assert.deepEqual(done.usage, before.usage);
+      assert.deepEqual(stores.memory.getAgentMemory(w.agent.id), memory);
+      await checkFollowUp(w);
+    });
+  }
 
   test('a revoked installation holds a DM with saved memory through ' + app, async t => {
     const w = await visibleSlack(t, own, true, undefined, 'current');
@@ -771,15 +818,16 @@ for (const body of ['Use short weekday names.', '']) {
   });
 }
 
-for (const direct of [false, 'mpim'] as const) {
-  test('saved memory in a ' + (direct ? 'group DM' : 'channel') + ' records usage without opening publication', async t => {
-    const w = await visibleSlack(t, false, direct, 'unmeasured', 'current');
-    assert.equal(w.request.binding.memoryEpoch, 2);
+for (const prompt of [undefined, 'current'] as const) {
+  test('a group DM ' + (prompt ? 'with' : 'without') + ' saved memory records usage without publication', async t => {
+    const w = await visibleSlack(t, false, 'mpim', 'unmeasured', prompt);
+    assert.equal(w.request.binding.memoryEpoch, prompt ? 2 : 1);
     const before = w.snapshot();
     assert.equal(before.usage.measurements.length, 0);
     const owner = coordinator(w, 'publisher');
     assert.equal(await recover(owner.request), undefined);
     assert.deepEqual(owner.steps, observationSteps);
+    assert.deepEqual(w.directory.reads, []);
     assert.equal(w.claims(), 0);
     assert.deepEqual(w.posts, []);
     const after = w.snapshot();
@@ -788,6 +836,174 @@ for (const direct of [false, 'mpim'] as const) {
     assert.equal(after.usage.measurements[0]?.estimateCompleteness, 'not_priced');
     assert.deepEqual({ ...after, usage: before.usage }, before);
   });
+}
+
+async function expectChannelHeld(w: VisibleSlack, permission = w.permission()) {
+  const before = w.snapshot();
+  assert.equal(await publish(permission), undefined);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
+  assert.equal(before.usage.measurements.length, 1);
+  assert.deepEqual(w.snapshot(), before);
+}
+
+for (const own of [false, true]) {
+  const app = own ? 'Agent app' : 'main app';
+  test(app + ' can recover an unchanged private channel and saved memory', async t => {
+    const w = await visibleSlack(t, own, false, undefined, 'current', 'private');
+    assert.equal(await recover(coordinator(w, 'publisher').request), 'delivered');
+    assert.deepEqual(w.directory.reads.sort(), ['conversation:C1', 'members:C1', 'user:U2']);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+  test(app + ' with a different original posting bot holds before the membership lookup', async t => {
+    const w = await visibleSlack(t, own);
+    const permission = w.permission();
+    permission.channel = { ...permission.channel!, botUserId: 'UOTHER' };
+    await expectChannelHeld(w, permission);
+    assert.deepEqual(w.directory.reads, []);
+  });
+  test(app + ' channel requires the actual posting bot even when Slack reports is_member', async t => {
+    const w = await visibleSlack(t, own);
+    assert.equal(w.request.binding.memoryEpoch, 1);
+    w.directory.facts.ids = ['U2', own ? 'UBOT' : 'UAGENT'];
+    await expectChannelHeld(w);
+    assert(w.directory.reads.includes('members:C1'));
+  });
+  test(app + ' channel requires a reader on the Slack publication grant', async t => {
+    const w = await visibleSlack(t, own, false, undefined, own ? 'current' : undefined);
+    const permission = w.permission();
+    delete permission.channel;
+    await expectChannelHeld(w, permission);
+    assert.deepEqual(w.directory.reads, []);
+  });
+}
+
+for (const channelCase of ['thread guest', 'no revision'] as const) {
+  test('a channel assignment with ' + channelCase + ' cannot establish the original destination', async t => {
+    const w = await visibleSlack(t, false, false, undefined, undefined, channelCase);
+    await expectChannelHeld(w);
+    assert.deepEqual(w.directory.reads, []);
+  });
+}
+
+for (const unavailable of ['archived Channel', 'reactivated Channel', 'missing grant', 'inactive grant', 'revised grant']) {
+  test('hold a channel reply with a local ' + unavailable, async t => {
+    const w = await visibleSlack(t);
+    const { config } = w.request.stores;
+    if (unavailable === 'missing grant') assert(config.deleteAgentChannelGrant('T1', 'C1', w.agent.id));
+    else if (unavailable.endsWith('grant')) {
+      const [grant] = config.listAgentChannelGrants('T1', 'C1');
+      assert(grant);
+      config.putAgentChannelGrant({ ...grant, status: unavailable === 'inactive grant' ? 'pending' : 'active' }, grant.revision);
+    } else {
+      config.putChannel({ workspaceId: 'T1', channelId: 'C1', lifecycle: 'archived' }, 1);
+      if (unavailable === 'reactivated Channel') {
+        config.putChannel({ workspaceId: 'T1', channelId: 'C1', lifecycle: 'active' }, 2);
+      }
+    }
+    await expectChannelHeld(w);
+    assert.deepEqual(w.directory.reads, []);
+  });
+}
+
+for (const change of ['actor left', 'incomplete without actor', 'unavailable', 'grant', 'memory', 'deadline'] as const) {
+  test('hold a saved channel reply on a membership check with ' + change, async t => {
+    const w = await visibleSlack(t, true, false, undefined, 'current');
+    const { scope, facts, reads } = w.directory;
+    const { config, memory } = w.request.stores;
+    const permission = w.permission();
+    let now = Date.now();
+    permission.now = () => now;
+    if (change === 'actor left' || change === 'incomplete without actor') facts.ids = ['UAGENT'];
+    facts.more = change === 'incomplete without actor';
+    const members = scope.members;
+    let checked = false;
+    scope.members = async channel => {
+      const result = await members(channel);
+      if (change === 'grant') {
+        const [grant] = config.listAgentChannelGrants('T1', channel);
+        assert(grant);
+        // Even a still-active grant at a new revision needs fresh authority.
+        config.putAgentChannelGrant(grant, grant.revision);
+      }
+      if (change === 'memory') memory.putAgentMemory({ agentId: w.agent.id, body: '', expectedRevision: 1 });
+      if (change === 'deadline') now += 10_001;
+      checked = true;
+      return change === 'unavailable' ? { ...result, ok: false, retryable: true } : result;
+    };
+    await expectChannelHeld(w, permission);
+    assert(checked);
+    assert.equal(reads.filter(read => read === 'members:C1').length, facts.more ? 5 : 1);
+  });
+}
+
+test('a membership read that never answers holds the channel reply without another lookup', async t => {
+  const w = await visibleSlack(t, true, false, undefined, 'current');
+  const waiting = Promise.withResolvers<void>();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const members = t.mock.method(w.directory.scope, 'members', () => {
+    waiting.resolve();
+    return new Promise<never>(() => {});
+  });
+  const held = expectChannelHeld(w);
+  await waiting.promise;
+  t.mock.timers.tick(10_000);
+  await held;
+  assert.equal(members.mock.callCount(), 1);
+});
+
+for (const limited of [false, true]) {
+  test('the direct Slack membership reader ' + (limited ? 'holds a rate limit' : 'confirms the reply destination'), async t => {
+    const w = await visibleSlack(t, false, false, undefined, 'current');
+    const { conversation, actor, ids } = w.directory.facts;
+    const reads: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const method = url.split('/').at(-1)!;
+      reads.push(method);
+      if (method === 'conversations.info') return Response.json({ ok: true, channel: conversation });
+      if (method === 'users.info') return Response.json({ ok: true, user: actor });
+      assert.equal(method, 'conversations.members');
+      return limited ? Response.json({ ok: false, error: 'ratelimited' }, { status: 429 })
+        : Response.json({ ok: true, members: ids });
+    });
+    const permission = w.permission();
+    permission.channel = { ...permission.channel!, reader: createMemoryScopeSlack('test-only') };
+    if (limited) await expectChannelHeld(w, permission);
+    else {
+      assert.equal(await publish(permission), 'delivered');
+      assert.deepEqual(w.posts, [w.renderedPayload]);
+    }
+    assert.deepEqual(reads.sort(), ['conversations.info', 'conversations.members', 'users.info']);
+  });
+}
+
+test('a partial channel membership listing suffices when both actor and posting bot are found', async t => {
+  const w = await visibleSlack(t, false, false, undefined, 'current');
+  w.directory.facts.more = true;
+  const owner = coordinator(w, 'publisher');
+  assert.equal(await recover(owner.request), 'delivered');
+  assert.deepEqual(owner.steps, postSteps);
+  assert.equal(w.directory.reads.filter(read => read === 'members:C1').length, 5);
+  assert.deepEqual(w.posts, [w.renderedPayload]);
+  assert.equal(w.claims(), 1);
+  assert.equal(w.snapshot().usage.measurements.length, 1);
+});
+
+for (const [kind, edits] of [
+  ['conversation', [{ id: 'C2' }, { team_id: 'T2' }, { team_id: undefined }, { is_member: false },
+    { is_private: true }, { is_im: true }, { is_mpim: true }, { is_archived: true }, { is_frozen: true }, { is_shared: true },
+    { is_ext_shared: true }, { is_org_shared: true }, { is_pending_ext_shared: true }]],
+  ['actor', [{ id: 'U3' }, { team_id: 'T2' }, { team_id: undefined }, { deleted: true }, { is_bot: true },
+    { is_app_user: true }, { is_stranger: true }, { is_restricted: true }, { is_ultra_restricted: true }]],
+] as const) {
+  for (const edit of edits) {
+    const field = Object.keys(edit)[0] + '=' + Object.values(edit)[0];
+    test('hold a channel reply on a changed ' + kind + ' field ' + field, async t => {
+      const w = await visibleSlack(t);
+      Object.assign(w.directory.facts[kind], edit);
+      await expectChannelHeld(w);
+    });
+  }
 }
 
 function registeredRecovery(t: TestContext, w: VisibleSlack) {
@@ -925,6 +1141,21 @@ test('erasing the installation store during observation prevents recording usage
   assert.equal(await owner.recover(), false);
   assert.deepEqual(owner.steps, ['factory', 'usage', 'erased', 'usage closed']);
   assert.deepEqual(w.snapshot(), before);
+});
+
+test('a replacement during a channel lookup prevents the remaining owner reads', async t => {
+  const w = await visibleSlack(t);
+  const owner = registeredRecovery(t, w);
+  const conversation = w.directory.scope.conversation;
+  w.directory.scope.conversation = id => {
+    const result = conversation(id);
+    configureWorkspaceTurnHost({ ...owner.host });
+    return result;
+  };
+  assert.equal(await owner.recover(), false);
+  assert.deepEqual(w.directory.reads, ['conversation:C1']);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
 });
 
 test('a host replaced at the final publication check cannot consume the grant', async t => {

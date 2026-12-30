@@ -550,8 +550,13 @@ export async function resolveAdmissionAssignment(input: {
             { model: snapshot.model, credential: attribution(snapshot.model) }),
         reader, platformEnv, turn,
       );
+      // The thread snapshot freezes model policy. Each new workspace job
+      // needs the current channel revision, after any label refresh above.
+      const channel = workspace?.workspaceTurnKey && surface === 'channel'
+        ? await store.getChannel(turn.workspaceId, turn.channelId) : undefined;
       assignment = {
         ...frozenAssignment,
+        ...(channel?.revision && { channelRevision: channel.revision }),
         ...(routedAssignment.runtimeContract
           ? { runtimeContract: routedAssignment.runtimeContract }
           : {}),

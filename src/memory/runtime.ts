@@ -33,6 +33,7 @@ import { parseAddressedMemoryCommand, type MemoryCommand } from './commands.ts';
 import {
   createMemoryScopeSlack,
   createMemoryScopeSlackFromWebClient,
+  memoryConversationMatches,
   throwIfMemoryScopeRetryable,
   verifyMemoryMutationMembership,
   type MemoryScopeSlack,
@@ -561,13 +562,7 @@ async function validateAgentMemoryLease(
     if (!slackFacts || !runtime.botUserId) return false;
     const [conversation, actor, members] = await slackFacts;
     throwIfMemoryScopeRetryable([conversation, actor, members]);
-    const facts = conversation.facts;
-    return Boolean(
-      conversation.ok && facts && facts.id === turn.channelId &&
-      (!facts.teamId || facts.teamId === turn.workspaceId) && !facts.archived && !facts.frozen &&
-      !facts.im && facts.mpim === (kind === 'mpim') && facts.member && actor.ok && actor.user &&
-      members.ok && members.ids.includes(turn.userId) && members.ids.includes(runtime.botUserId),
-    );
+    return memoryConversationMatches(turn, runtime.botUserId, kind === 'mpim', conversation, actor, members);
   } catch (error) {
     // A rate-limited Slack or an unreachable state store cannot prove the
     // lease invalid. Throwing retries the attempt; returning false would

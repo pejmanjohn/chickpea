@@ -23,7 +23,7 @@ export type WorkspaceRecoverySubject = Readonly<{
 
 type Grant = { close(): void | Promise<void> };
 type Observation = Grant & Pick<WorkspaceTurnRecovery, 'binding' | 'host' | 'currentInTransaction'>;
-type SlackPost = Pick<Parameters<typeof publishHeldWorkspaceSlackReply>[0], 'leaseOwner' | 'post'>;
+type SlackPost = Pick<Parameters<typeof publishHeldWorkspaceSlackReply>[0], 'leaseOwner' | 'post' | 'channel'>;
 type Permission = Grant & Pick<Publication, 'binding' | 'publicationHost' | 'consumeInTransaction' | 'completedAt'> &
   ({ surface: 'web' } | ({ surface: 'slack' } & SlackPost));
 
@@ -72,6 +72,18 @@ function guarded(host: Observation['host'], current: () => boolean): Observation
     },
     async readSettlement(subject) {
       if (current()) return host.readSettlement(subject);
+    },
+  };
+}
+
+function guardedChannel(channel: NonNullable<SlackPost['channel']>, current: () => boolean) {
+  const { reader, botUserId, grantRevision } = channel;
+  return {
+    botUserId, grantRevision,
+    reader: {
+      conversation: (id: string) => current() ? reader.conversation(id) : Promise.resolve({ ok: false }),
+      user: (id: string) => current() ? reader.user(id) : Promise.resolve({ ok: false }),
+      members: (id: string) => current() ? reader.members(id) : Promise.resolve({ ok: false, ids: [] }),
     },
   };
 }
@@ -132,10 +144,8 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         // Do not open a second grant if closing the observation failed.
         await closeUsage.call(observation);
       }
-      // A channel or group DM needs a fresh, speaker-specific membership
-      // check before a reply using saved memory can be authorized.
       if (launch.uploads.length ||
-          (!web && launch.memoryEpoch > 1 && (!('turn' in initial.held) || slackConversationKind(initial.held.turn) !== 'im')) ||
+          (!web && (!('turn' in initial.held) || slackConversationKind(initial.held.turn) === 'mpim')) ||
           (web && (launch.tools.length || initial.original.attempt.modelInvocationStatus !== 'invoked')) ||
           !same(inspect(), initial)) return;
 
@@ -157,8 +167,11 @@ export function recoverHeldWorkspaceTurn(request: Recovery): Promise<'delivered'
         };
         if (web) return await publishHeldWorkspaceWebReply(publication);
         if (surface === 'slack') {
-          const { leaseOwner, post } = grant;
-          return await publishHeldWorkspaceSlackReply({ ...publication, leaseOwner, post: post.bind(grant) });
+          const { leaseOwner, post, channel } = grant;
+          return await publishHeldWorkspaceSlackReply({
+            ...publication, leaseOwner, post: post.bind(grant),
+            ...(channel && { channel: guardedChannel(channel, current) }),
+          });
         }
       } finally {
         try { await closePublication.call(grant); } catch { /* Closing cannot undo a confirmed delivery. */ }

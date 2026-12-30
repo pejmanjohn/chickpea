@@ -171,17 +171,29 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
   if (!trigger || trigger.body !== turn.text || trigger.sensitivity !== binding.sourceVisibility ||
       !prepared?.body?.trim() || prepared.sensitivity !== binding.sourceVisibility) return;
 
-  if (purpose !== 'usage' && input.binding.memoryEpoch > 1) {
-    if (slackConversationKind(turn) !== 'im' || binding.sourceVisibility !== 'private' ||
-        !preparedWithMemory(prepared.body, turn, memory.body)) return;
+  let channel;
+  const kind = slackConversationKind(turn);
+  if (purpose !== 'usage' && (kind !== 'im' || input.binding.memoryEpoch > 1)) {
+    if (kind === 'mpim' || (kind === 'im' && binding.sourceVisibility !== 'private') ||
+        (input.binding.memoryEpoch > 1 && !preparedWithMemory(prepared.body, turn, memory.body))) return;
     const app = config.getWorkspaceInstallation(workspaceId);
     if (!app?.botUserId || app.health === 'revoked') return;
     const { speaker } = turn;
     if (speaker.kind === 'own_bot' && (!speaker.botUserId || speaker.botUserId === app.botUserId ||
         !installationAnswersAs(app, agent, speaker.botUserId))) return;
+    if (kind === 'channel') {
+      const destination = config.getChannel(workspaceId, channelId);
+      const grant = config.listAgentChannelGrants(workspaceId, channelId).find(row => row.agentId === agent.id);
+      if (destination?.lifecycle !== 'active' || !destination.revision || destination.revision !== assignment.channelRevision ||
+          grant?.status !== 'active' || !grant.revision || assignment.threadGuest) return;
+      channel = {
+        botUserId: speaker.kind === 'own_bot' ? speaker.botUserId : app.botUserId,
+        revision: destination.revision, grantRevision: grant.revision,
+      };
+    }
   }
 
-  return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
+  return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body, channel };
 }
 
 type Purpose = 'usage' | 'web_reply' | 'slack_reply';
