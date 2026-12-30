@@ -346,13 +346,20 @@ export function createIsolatedFileReader({ fileIds, client }: Pick<ReadSlackFile
   const openingOrArchived = new Set<string>();
   const listed = new WeakMap<OpenedFile, readonly string[]>();
 
+  // Older gateways cannot restrict downloads to document representations, so never retry without accept.
   const load: typeof readForAnalysis = (gateway, id, limit, signal) => {
     signal?.throwIfAborted();
     return gateway.readAttachment(id, limit, signal, ['text_original', 'pdf_original', 'slack_pdf_conversion', 'zip_original']);
   };
   function unavailable(): never { throw new Error('File read unavailable.'); }
 
-  return async function read(
+  function canRead(file: string): boolean {
+    const ordinal = fileHandleOrdinal(file);
+    const id = ordinal && ids[ordinal - 1];
+    return !!id && (!openingOrArchived.has(id) || turn.opened.some(entry => entry.fileId === id));
+  }
+
+  async function read(
     { file, path, offset = 0 }: { file: string; path?: string; offset?: number }, signal: AbortSignal,
   ): Promise<{ raw: string; listedPaths?: readonly string[] }> {
     signal.throwIfAborted();
@@ -399,7 +406,8 @@ export function createIsolatedFileReader({ fileIds, client }: Pick<ReadSlackFile
       return { raw, listedPaths };
     }
     return { raw };
-  };
+  }
+  return Object.assign(read, { canRead });
 }
 
 export function reserveFileRead(calls: Set<string>, toolCallId: string) {

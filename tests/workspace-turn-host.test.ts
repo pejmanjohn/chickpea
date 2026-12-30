@@ -12,6 +12,7 @@ import {
   antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnSelection,
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
+import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
 import { workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
@@ -90,6 +91,79 @@ test('queued turns share a workspace subscription and retain each requester afte
       assert.equal(resumed.plan.actorMembershipId, turn.actorMembershipId);
       assert.equal(resumed.plan.runtimeModel, 'antigravity/gemini-4-neon');
       assert.equal(await resumed.current(), true);
+    }
+  });
+});
+
+test('a workspace session binds the original file order to its prompt and delivery', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    const prior = 'F0ARCHIVE01', current = 'F0ARCHIVE02';
+    request.turn.attachments = [{ fileId: current }];
+    request.turn.attachmentIntake = { status: 'ok', count: 1 };
+    for (const mode of ['prepared', 'restored', 'unbound']) {
+      const calls: string[][] = [];
+      let active = true;
+      configureWorkspaceTurnHost({
+        read: async () => selection,
+        async catalog(context) {
+          const mount = () => context.fileReaders({
+            authorized: async () => assert.fail(), execute: async () => assert.fail(),
+            screen: async () => assert.fail(), review: async () => assert.fail(),
+            async confirmInventory(ids) { calls.push([...ids]); return active; },
+          });
+          const catalog = mount();
+          if (mode === 'prepared') {
+            assert.throws(mount, { kind: 'refused' });
+            assert.equal(catalog.tools[0]?.name, 'read_slack_file');
+          } else assert.deepEqual(catalog.tools, []);
+          if (mode === 'unbound') return {
+            ...catalog, tools: [{ name: 'read_slack_file', description: 'Unbound', inputSchema: {} }],
+          };
+          return catalog;
+        },
+        async connect(_, input, target) {
+          assert.notEqual(mode, 'unbound');
+          assert.equal(input.message.includes('Current uploads: file:2'), mode === 'prepared');
+          assert(!JSON.stringify(input).includes('F0ARCHIVE'));
+          let row: unknown;
+          const host = wholeTurnHost({
+            async edit(_, change) {
+              const changed = change(row);
+              if (changed.entry) row = changed.entry;
+              return changed.result;
+            },
+          }, async () => ({
+            target, actorId: input.route.memberId, route: input.route,
+            conversationKey: input.conversationKey, turnId: input.turnId,
+          }));
+          return { host, runner: {
+            async start({ fence: _, ...address }) { return { ...address, receiptId: 'receipt' }; },
+            async observe() { return { text: 'Welcome', returnedModel: null, usage: null }; },
+            lookup: async () => assert.fail(), stop: async () => assert.fail(),
+          } };
+        },
+      });
+      const workspace = await resumeWorkspaceTurn({ ...request, assignment });
+      const turn = workspace.execute({
+        message: 'What is in these files?', turnId: request.turn.eventId,
+        execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+        ...(mode === 'prepared' && { threadFileIds: [prior] }),
+      });
+      if (mode === 'unbound') {
+        await assert.rejects(turn, { kind: 'refused' });
+        continue;
+      }
+      assert.equal((await turn).text, 'Welcome');
+      await workspace.confirmDelivery();
+      active = false;
+      if (mode === 'prepared') {
+        await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
+        assert.deepEqual(calls, [[prior, current], [prior, current]]);
+      } else assert.deepEqual(calls, []);
     }
   });
 });

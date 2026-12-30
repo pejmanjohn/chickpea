@@ -11,6 +11,7 @@ import type { NormalizedSlackTurn } from './types.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
 
 export const FILE_INCOMPLETE_REPLY = 'I couldn’t finish reading the file.';
+const incompleteResult = JSON.stringify({ ok: false, error: FILE_INCOMPLETE_REPLY });
 
 function unavailable(): never {
   throw new Error('File read unavailable.');
@@ -119,9 +120,9 @@ export function wholeTurnFileReaders(
     async screen(call) {
       const { args, raw, fileId, remainingAfter } = call;
       const request = args as Request;
-      const page = project(raw, request);
+      const page = raw === incompleteResult ? undefined : project(raw, request);
       const incomplete = !page || page.next !== undefined && !remainingAfter;
-      const output = incomplete ? JSON.stringify({ ok: false, error: FILE_INCOMPLETE_REPLY }) : page.output;
+      const output = incomplete ? incompleteResult : page.output;
       if (await policy.screen({ ...call, output }) !== true) return unavailable();
       reads.push(Object.freeze({ args, fileId, output }));
       continuation = undefined;
@@ -149,6 +150,9 @@ export function wholeTurnFileReaders(
     return {
       args: input, extra: { fileId },
       async run({ signal }) {
+        // An evicted archive is still in the guest's list. Return a
+        // reviewable refusal without downloading replacement bytes.
+        if (!read.canRead(file)) return incompleteResult;
         const result = await read(input, signal);
         listed = result.listedPaths;
         return result.raw;

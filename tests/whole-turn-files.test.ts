@@ -208,6 +208,30 @@ test('only an exact path from this screened archive listing can start or continu
   assert.deepEqual(f.downloads, [a]);
 });
 
+test('an evicted zip produces a reviewed incomplete answer through the real session', async t => {
+  for (const args of [{ file }, { file, path: 'hall.txt' }]) {
+    const f = fixture([archive([{ path: 'hall.txt', content: answer }]), text(b, 'B'), text(c, 'C')]);
+    const session = createReadSession(f.catalog, { signal, authorize: allow });
+    t.after(session.close);
+    const guest = sessionCatalog(session.descriptor, session.exchange);
+    let sequence = 0;
+    async function invoke(input: Record<string, unknown>) {
+      const execute = guest.prepare(tool, input, { callId: 'read-' + (++sequence), remainingAfter: MAX_READS - sequence });
+      assert(execute);
+      return execute(signal);
+    }
+    await invoke({ file });
+    await invoke({ file: 'file:2' });
+    await invoke({ file: 'file:3' });
+    const result = await invoke(args);
+    assert.equal(JSON.parse(result.output).error, FILE_INCOMPLETE_REPLY);
+    assert(result.replyOnly && result.reviewReply && await result.reviewReply(FILE_INCOMPLETE_REPLY, signal));
+    assert(session.approved(FILE_INCOMPLETE_REPLY));
+    assert.deepEqual(f.downloads, [a, b, c]);
+    assert.equal(f.reviews[0]?.reads.length, 4);
+  }
+});
+
 test('a reader cannot release a rewritten or declined archive listing or prepare its members', async () => {
   const path = 'show.txt';
   for (const rewrite of [false, true]) {

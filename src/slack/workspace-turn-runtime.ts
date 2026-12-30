@@ -22,6 +22,7 @@ export type Request = Pick<Parameters<typeof prepareWorkspaceTurn>[0], 'env' | '
 export type WorkspaceReadContext = Pick<Request, 'env' | 'turn' | 'assignment'> & Pick<Prepared, 'plan' | 'route' | 'current'> &
   Pick<Input, 'execution' | 'turnId'> & { signal?: AbortSignal };
 type Context = WorkspaceReadContext & {
+  /** Empty on a restored prompt, where the original order is unknown. */
   fileReaders(policy: WorkspaceFilePolicy): ApprovedReadCatalog;
   skillReaders(policy: ScreenPolicy): ApprovedReadCatalog;
   slackReaders(policy: WorkspaceReadPolicy): ApprovedReadCatalog;
@@ -123,6 +124,7 @@ export async function resumeWorkspaceTurn(
       const context: Context = {
         ...request,
         fileReaders(policy) {
+          if (!original) return { tools: [], prepare: () => undefined };
           if (files) throw new WholeTurnFailure('refused');
           files = workspaceFileReaders(request, original, policy);
           return files.catalog;
