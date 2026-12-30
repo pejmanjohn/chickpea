@@ -21,6 +21,7 @@ import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import { assembleSlackPrompt, promptMemoryText } from '../src/slack/web-client-context.ts';
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { claimWorkspaceInvocation } from '../src/slack/workspace-invocation.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
 import { configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
@@ -48,6 +49,7 @@ type MemoryPrompt = 'current' | 'stale' | 'missing' | 'quoted' | 'duplicate' | '
 async function fixture(
   t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
   channelCase?: 'private' | 'thread guest' | 'no revision', executionAuthority: 'ledger' | 'legacy' = 'ledger',
+  invocation: 'ready' | 'invoked' = 'invoked',
 ) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
@@ -131,11 +133,14 @@ async function fixture(
     ...(withReply && !direct && channelCase !== 'no revision' && { channelRevision: config.getChannel(workspaceId, channelId)!.revision }),
     ...(channelCase === 'thread guest' && { threadGuest: true }),
   });
+  if (invocation === 'ready' || prompt) {
+    turn.text = 'What day follows Monday?';
+    if (direct === true && ownBot) assignment.inAgentAppDm = true;
+  }
+  if (invocation === 'ready' && direct === true) turn.threadTs = turn.messageTs;
   if (prompt) {
     stores.memory.putAgentMemory({ agentId: agent.id, body: prompt === 'cleared' ? '' : savedNote, expectedRevision: 0 });
-    turn.text = 'What day follows Monday?';
     if (prompt === 'quoted' || prompt === 'duplicate') turn.text += '\n' + promptMemoryText(agentMemoryPromptBlock(savedNote)!);
-    if (direct === true && ownBot) assignment.inAgentAppDm = true;
   }
   const memory = stores.memory.getAgentMemory(agent.id);
   const memoryEpoch = memory.revision + 1;
@@ -185,7 +190,9 @@ async function fixture(
     billingRunId: () => runId, now: () => at, store: localGatewayAppStores(stores).usage,
   });
   await recorder.admit();
-  assert(work.claimRunExecutionInvocation({ executionId, fencingToken: 1, invokedAt: at }, () => true));
+  if (invocation === 'invoked') {
+    assert(work.claimRunExecutionInvocation({ executionId, fencingToken: 1, invokedAt: at }, () => true));
+  }
   const execution = { executionId, runId, fence: 1 };
   const input = prepared.input({ message, turnId: job.id, execution }, { tools: [] });
   const target = workspaceTurnTarget(input);
@@ -209,6 +216,191 @@ async function fixture(
     assert.equal(work.getRun(runId)?.status, 'recovery_required');
   };
   return { request, expire, grant, receipt, answer, selected, detail, snapshot, recorder, executionId, agent, db, job };
+}
+
+type InvocationOwner = Parameters<typeof claimWorkspaceInvocation>[0];
+
+async function readySlack(t: TestContext, direct = false, ownBot = false, commit = () => true) {
+  const w = await fixture(t, direct, ownBot, true, undefined, undefined, 'legacy', 'ready');
+  const { db, executionId, job, request: { env, stores, read, runId, binding } } = w;
+  const { work, turnJobs } = stores;
+  await recordAcceptedSlackHumanMessage(stores.config, job.turn, job.assignment);
+  const pending = turnJobs.runnerView(job.id);
+  assert(pending.status === 'pending' && pending.executor === 'runner' && pending.job?.attempts === 1);
+  assert.equal(work.getRunExecution(executionId)?.modelInvocationStatus, 'ready');
+  const invocations = () => work.listAuditEvents(runId).filter(row => row.eventType === 'work.execution_invoked');
+  assert.equal(invocations().length, 0);
+  const mark = t.mock.method(work, 'markRunExecutionInvoked', () => assert.fail('Unexpected generic invocation'));
+  t.after(() => assert.equal(mark.mock.callCount(), 0));
+
+  // A receipt row stands in for the owner's prepared launch write on this
+  // installation. It must commit or roll back with the Work transition.
+  db.exec('CREATE TEMP TABLE launch (receipt TEXT NOT NULL)');
+  const receipts = () => db.all('SELECT receipt FROM launch').map(row => row.receipt);
+  const command = {
+    installationId: w.selected.installationId, runId, executionId, fence: 1 as const,
+    targetDigest: binding.target.digest, receiptId: crypto.randomUUID(),
+  };
+  const opened: unknown[] = [];
+  const commits: unknown[] = [];
+  const owner: InvocationOwner = {
+    env, stores, read, ownerCurrent: () => true,
+    async open(subject) {
+      opened.push(subject);
+      return {
+        target: binding.target, memoryEpoch: binding.memoryEpoch, tools: [], uploads: [], deadline: Date.now() + 10_000,
+        currentInTransaction: () => true,
+        commitInTransaction() {
+          const status = work.getRunExecution(executionId)?.modelInvocationStatus;
+          const audits = invocations().length;
+          const { changes } = db.run('INSERT INTO launch VALUES (?)', subject.receiptId);
+          commits.push({ status, audits, changes });
+          return commit();
+        },
+      };
+    },
+  };
+  return { ...w, owner, command, opened, commits, receipts, invocations };
+}
+
+for (const own of [false, true]) for (const direct of [false, true]) {
+  const place = (own ? 'Agent app' : 'main app') + (direct ? ' DM' : ' channel');
+  test('two runners can claim only one workspace invocation in the ' + place, async t => {
+    const w = await readySlack(t, direct, own);
+    const before = w.snapshot();
+    const usage = w.detail();
+    const contenders = [w.command, { ...w.command, receiptId: crypto.randomUUID() }];
+    const results = await Promise.all(contenders.map(command => claimWorkspaceInvocation(w.owner, command)));
+    assert.deepEqual([...results].sort(), [false, true]);
+    const winner = contenders[results.indexOf(true)]!;
+    assert(w.opened.some(subject => same(subject, winner)));
+    for (const subject of w.opened) {
+      assert(Object.isFrozen(subject) && contenders.some(command => same(subject, command)));
+    }
+    assert.deepEqual(w.commits, [{ status: 'invoked', audits: 1, changes: 1 }]);
+    assert.deepEqual(w.receipts(), [winner.receiptId]);
+    assert.equal(w.invocations().length, 1);
+    const after = w.snapshot();
+    assert.deepEqual(after.job, before.job);
+    assert.deepEqual(after.executions, [{ ...before.executions[0], modelInvocationStatus: 'invoked' }]);
+    assert.equal(after.run?.deliveryStatus, 'not_ready');
+    assert.deepEqual(w.detail(), usage);
+  });
+}
+
+for (const folded of [false, true]) {
+  test('only a follow-up folded into the prepared request invalidates its launch / folded ' + folded, async t => {
+    const w = await readySlack(t);
+    const { turnJobs } = w.request.stores;
+    const later = turnJob('later');
+    later.assignment = w.job.assignment;
+    later.turn = { ...w.job.turn, eventId: 'later', messageTs: w.job.turn.messageTs.slice(0, -1) + '1' };
+    assert(w.db.transaction(() => turnJobs.enqueueInTransaction(later)));
+    assert(turnJobs.queuedBehind(later.id));
+    if (folded) {
+      w.db.run('UPDATE turn_jobs SET fold_json = ? WHERE id = ?', JSON.stringify({ headId: w.job.id }), later.id);
+    }
+    assert.equal(await claimWorkspaceInvocation(w.owner, w.command), !folded);
+    assert.equal(w.receipts().length, Number(!folded));
+    assert.equal(w.invocations().length, Number(!folded));
+    assert.equal(w.detail().measurements.length, 0);
+  });
+}
+
+for (const failure of ['refusal', 'exception'] as const) {
+  test('a launch write ' + failure + ' rolls back its receipt, invocation and audit', async t => {
+    const w = await readySlack(t, false, true, () => {
+      if (failure === 'exception') throw new Error('Launch write failed');
+      return false;
+    });
+    const before = w.snapshot();
+    const usage = w.detail();
+    assert.equal(await claimWorkspaceInvocation(w.owner, w.command), false);
+    assert.deepEqual(w.commits, [{ status: 'invoked', audits: 1, changes: 1 }]);
+    assert.deepEqual(w.receipts(), []);
+    assert.deepEqual(w.snapshot(), before);
+    assert.deepEqual(w.detail(), usage);
+  });
+}
+
+test('losing the workspace invocation commit response gives no launch confirmation', async t => {
+  const w = await readySlack(t);
+  const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
+  let lost = false;
+  w.db.transaction = <T>(fn: () => T): T => {
+    const result = transaction(fn);
+    if (!lost && w.receipts().length) {
+      lost = true;
+      throw new Error('Commit response lost');
+    }
+    return result;
+  };
+  assert.equal(await claimWorkspaceInvocation(w.owner, w.command), false);
+  assert(lost);
+  assert.deepEqual(w.receipts(), [w.command.receiptId]);
+  assert.equal(w.invocations().length, 1);
+  assert.equal(w.detail().measurements.length, 0);
+});
+
+for (const change of ['registration', 'membership', 'Work authority', 'runner handoff', 'Stop', 'memory', 'app health'] as const) {
+  test('a change in ' + change + ' while opening the launch grant prevents invocation', async t => {
+    const w = await readySlack(t);
+    const { stores, runId } = w.request;
+    const before = w.detail();
+    let changed = false;
+    const result = await claimWorkspaceInvocation({
+      ...w.owner,
+      ownerCurrent: () => change !== 'registration' || !changed,
+      async open(subject) {
+        const grant = await w.owner.open(subject);
+        switch (change) {
+          case 'registration': break;
+          case 'membership': stores.identity.setMembershipAccessOverlay({
+            membershipId: w.job.turn.actorMembershipId!, organizationId: 'org_1', accessStatus: 'suspended',
+          }); break;
+          case 'Work authority': w.db.run("UPDATE runs SET execution_authority = 'ledger' WHERE id = ?", runId); break;
+          case 'runner handoff': w.db.run("UPDATE turn_jobs SET executor = 'handoff' WHERE run_id = ?", runId); break;
+          case 'Stop': w.db.run("UPDATE turn_jobs SET stop_json = '{}' WHERE run_id = ?", runId); break;
+          case 'memory': stores.memory.putAgentMemory({ agentId: w.agent.id, body: 'New', expectedRevision: 0 }); break;
+          case 'app health': {
+            const { workspaceId } = w.job.turn;
+            const app = stores.config.getWorkspaceInstallation(workspaceId)!;
+            stores.config.updateWorkspaceInstallation(workspaceId, { health: 'needs_attention' }, app.revision);
+            break;
+          }
+        }
+        changed = true;
+        return grant;
+      },
+    }, w.command);
+    assert(changed);
+    assert.equal(result, false);
+    assert.deepEqual(w.commits, []);
+    assert.equal(stores.work.getRunExecution(w.executionId)?.modelInvocationStatus, 'ready');
+    assert.equal(w.invocations().length, 0);
+    assert.deepEqual(w.detail(), before);
+  });
+}
+
+for (const failure of ['expired', 'different target', 'withdrawn'] as const) {
+  test('a workspace invocation requires the original live grant / ' + failure, async t => {
+    const w = await readySlack(t, true, true);
+    const before = w.snapshot();
+    const result = await claimWorkspaceInvocation({
+      ...w.owner,
+      async open(subject) {
+        const grant = await w.owner.open(subject);
+        if (!grant) return;
+        if (failure === 'expired') return { ...grant, deadline: Date.now() - 1 };
+        if (failure === 'different target') return { ...grant, target: { ...grant.target, key: 'another' } };
+        return { ...grant, currentInTransaction: () => false };
+      },
+    }, w.command);
+    assert.equal(w.opened.length, 1);
+    assert.equal(result, false);
+    assert.deepEqual(w.commits, []);
+    assert.deepEqual(w.snapshot(), before);
+  });
 }
 
 test('a held turn can reconcile usage after more than a page of lease renewals', async t => {

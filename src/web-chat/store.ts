@@ -1,5 +1,5 @@
 import { answerBrowserActionInTransaction } from '../browser/actions.ts';
-import { readHeldWorkspaceJob } from '../slack/held-workspace-turn.ts';
+import { readHeldWorkspaceJob, readRunnerWorkspaceJob } from '../slack/held-workspace-turn.ts';
 import { preserveSlackRichTextLinks } from '../slack/rich-text-links.ts';
 import { TURN_JOB_TTL_MS } from '../slack/state-limits.ts';
 import { webTurnSubject } from '../slack/web-conversation-binding.ts';
@@ -336,11 +336,28 @@ export class WebChatStoreLogic {
     });
   }
 
+  private workspaceJob(state: 'held' | 'runner', runId: string) {
+    if (!this.supported) return;
+    if (state === 'held') return readHeldWorkspaceJob(this.db, runId, 'web');
+    const row = readRunnerWorkspaceJob(this.db, runId);
+    return row?.mode === 'web' ? row.job : undefined;
+  }
+
   /** Only the coordinates the state owner needs to ask authorizeWebTurn. */
   heldWorkspaceSubject(runId: string): WebSubject | undefined {
-    if (!this.supported) return;
-    const job = readHeldWorkspaceJob(this.db, runId, 'web');
+    const job = this.workspaceJob('held', runId);
     return job && webTurnSubject(job.turn, job.assignment.agentId);
+  }
+
+  /** Authorize the pending runner's own send before a first invocation. */
+  runnerWorkspaceSubject(runId: string): WebSubject | undefined {
+    const job = this.workspaceJob('runner', runId);
+    return job && webTurnSubject(job.turn, job.assignment.agentId);
+  }
+
+  /** Recheck that send inside the installation's invocation transaction. */
+  runnerWorkspaceTurnInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    return this.workspaceSend('runner', runId, expected, passed)?.job;
   }
 
   /**
@@ -356,7 +373,7 @@ export class WebChatStoreLogic {
 
   /** The installation already holds its transaction when recording usage. */
   heldWorkspaceTurnInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
-    return this.heldSend(runId, expected, passed)?.job;
+    return this.workspaceSend('held', runId, expected, passed)?.job;
   }
 
   /**
@@ -367,7 +384,7 @@ export class WebChatStoreLogic {
    * exclusive grant, revocation check or proof that the old writer is gone.
    */
   heldWorkspaceReplyInTransaction(runId: string, expected: WebSubject, passed: WebChatAuthority) {
-    const send = this.heldSend(runId, expected, passed);
+    const send = this.workspaceSend('held', runId, expected, passed);
     if (!send) return;
     const { job, admittedAt, createdAt } = send;
     const at = this.now();
@@ -403,9 +420,9 @@ export class WebChatStoreLogic {
     return job;
   }
 
-  private heldSend(runId: string, expected: WebSubject, passed: WebChatAuthority) {
-    if (!this.supported || !expected || !passed) return;
-    const job = readHeldWorkspaceJob(this.db, runId, 'web');
+  private workspaceSend(state: 'held' | 'runner', runId: string, expected: WebSubject, passed: WebChatAuthority) {
+    if (!expected || !passed) return;
+    const job = this.workspaceJob(state, runId);
     if (!job) return;
     const { turn, assignment } = job;
     const { workspaceId, channelId, actorMembershipId, userId, agentId } = expected;
@@ -431,7 +448,7 @@ export class WebChatStoreLogic {
           record.admitted.proposal !== undefined) return;
       return { job, admittedAt: record.admitted.at, createdAt: message.createdAt };
     } catch {
-      // An unreadable send cannot identify a held request.
+      // An unreadable send cannot identify the request.
       return;
     }
   }

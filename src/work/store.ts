@@ -1868,6 +1868,17 @@ export class WorkStoreLogic {
     });
   }
 
+  /** Check prior invocation and reply history across the whole run before
+   * electing a first launcher. The installation already holds the transaction. */
+  hasUninvokedWorkspaceHistory(runId: RunId): boolean {
+    return !!this.getRun(runId) && !this.db.get(
+      `SELECT 1 FROM audit_events WHERE domain = 'work' AND subject_id = ?
+         AND (event_type IN ('work.execution_invoked', 'work.execution_settled', 'work.response_recorded')
+           OR event_type GLOB 'work.delivery_*') LIMIT 1`,
+      runId,
+    );
+  }
+
   // A long turn can renew its lease many times. Check the full history
   // for this run without paging past a prior reply or losing its invocation.
   hasUndeliveredWorkspaceHistory(runId: RunId, settled: boolean): boolean {

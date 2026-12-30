@@ -21,6 +21,7 @@ import { assembleSlackPrompt } from '../src/slack/web-client-context.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { claimWorkspaceInvocation } from '../src/slack/workspace-invocation.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
 import {
   configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery,
@@ -33,6 +34,8 @@ import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recover
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
+import { authorizeWebTurn } from '../src/web-chat/turn-fence.ts';
+import type { WebChatAuthority } from '../src/web-chat/types.ts';
 import { createWorkExecutionLifecycle } from '../src/work/executor.ts';
 import { opaqueId } from '../src/work/opaque-id.ts';
 import { dmTurn } from './helpers/admission-fixture.ts';
@@ -42,8 +45,8 @@ import { createSlackOwner } from './helpers/slack-owner.ts';
 type SavedMemory = 'current' | 'resumed' | 'cleared' | 'quarantined';
 type Launch = Pick<Parameters<typeof reconcile>[0]['binding'], 'tools' | 'uploads'>;
 
-async function heldChat(
-  t: TestContext, owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory,
+async function chatFixture(
+  t: TestContext, state: 'held' | 'runner', owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory,
   { tools, uploads }: Launch = { tools: [], uploads: [] },
 ) {
   const db = openStateDb(':memory:');
@@ -159,6 +162,12 @@ async function heldChat(
     }).ok);
     transition({ kind: 'record_activity_receipt', operationId: activity, certainty: 'acknowledged' });
   }
+  if (state === 'runner') {
+    await recordAcceptedSlackHumanMessage(stores.config, turn, assignment);
+    stores.slack.setActiveWork(slackAgentThreadKey(turn, assignment), turnId, true);
+    assert(turnJobs.assignRunner(turnId));
+    turnJobs.confirmRunner(turnId);
+  }
   turnJobs.recordAttempt(turnId, 1);
   const lifecycle = await createWorkExecutionLifecycle(ports.work, {
     runId, attemptNumber: 1, executorKind: 'agent', agentName: agent.id, canonicalModel: antigravityModel, routeEvidence: {},
@@ -191,11 +200,14 @@ async function heldChat(
   const target = workspaceTurnTarget(input);
   const { fence: _, ...address } = target;
   const receipt = { ...address, receiptId: 'original' };
-  assert(work.claimRunExecutionInvocation({ executionId, fencingToken: fence, invokedAt: Date.now() }, () => true));
-  turnJobs.markRecoveryRequired(turnId, workspaceTurnRecovery);
+  function hold() {
+    assert(work.claimRunExecutionInvocation({ executionId, fencingToken: fence, invokedAt: Date.now() }, () => true));
+    turnJobs.markRecoveryRequired(turnId, workspaceTurnRecovery);
+    assert.equal(turnJobs.runnerView(turnId).status, 'recovery_required');
+  }
+  if (state === 'held') hold();
   assert.equal(work.getRun(runId)?.executionAuthority, 'legacy');
   assert.equal(work.getRun(runId)?.status, 'executing');
-  assert.equal(turnJobs.runnerView(turnId).status, 'recovery_required');
 
   const answer = { text: 'Tuesday.', returnedModel: null, usage: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } };
   const original = { target, route: input.route, actorId: membership.id, turnId, conversationKey: input.conversationKey };
@@ -223,12 +235,83 @@ async function heldChat(
   const changes = () => Number(db.get('SELECT total_changes() AS n')!.n);
   return {
     request, detail, snapshot, changes, executionId, restart: () => chat.restart(workspaceId, channelId, slackUserId),
-    db, chat, person, turn, turnId, transition, answer, original, save,
+    db, chat, person, turn, turnId, transition, answer, original, save, hold,
   };
 }
 
+async function pendingChat(t: TestContext) {
+  const fixture = await chatFixture(t, 'runner');
+  const { request: { runId, stores, slack }, db, chat, turn, person, turnId, executionId } = fixture;
+  const pending = stores.turnJobs.runnerView(turnId);
+  assert(pending.status === 'pending' && pending.executor === 'runner');
+  assert.equal(stores.work.getRunExecution(executionId)?.modelInvocationStatus, 'ready');
+  const subject = chat.runnerWorkspaceSubject(runId);
+  assert(subject && slack);
+  assert.deepEqual(subject, {
+    workspaceId: person.workspaceId, channelId: turn.channelId, userId: person.slackUserId,
+    agentId: person.agentId, actorMembershipId: person.membershipId,
+  });
+  const { identity, config, webChat } = localGatewayAppStores(stores);
+  let authority: WebChatAuthority | undefined;
+  const access = await authorizeWebTurn({
+    turn: subject, store: webChat!, identity, config,
+    slackMember: id => slack.lookupMember(id), placementFacts: slack, passed: value => { authority = value; },
+  });
+  assert(access === 'allowed' && authority);
+  const passed = authority;
+  const read = () => db.transaction(() => chat.runnerWorkspaceTurnInTransaction(runId, subject, passed));
+  return { ...fixture, runId, stores, subject, passed, read };
+}
+
+test('a prepared Web Chat send moves from the runner reader to the recovery reader only when held', async t => {
+  const { db, chat, turn, turnId, runId, subject, passed, read, changes, hold } = await pendingChat(t);
+  const initial = changes();
+  const job = read();
+  assert(job);
+  assert.equal(job.id, turnId);
+  assert.deepEqual(job.turn, turn);
+  assert.equal(chat.heldWorkspaceSubject(runId), undefined);
+  assert.equal(chat.heldWorkspaceTurn(runId, subject, passed), undefined);
+  const other = { ...subject, actorMembershipId: 'other' };
+  assert.equal(db.transaction(() => chat.runnerWorkspaceTurnInTransaction(runId, other, passed)), undefined);
+  assert.equal(changes(), initial);
+
+  hold();
+  const held = changes();
+  assert.equal(chat.runnerWorkspaceSubject(runId), undefined);
+  assert.equal(read(), undefined);
+  assert.deepEqual(chat.heldWorkspaceSubject(runId), subject);
+  assert.deepEqual(chat.heldWorkspaceTurn(runId, subject, passed), job);
+  assert.equal(changes(), held);
+});
+
+for (const change of ['edited message', 'suspended membership', 'changed grants', 'replaced conversation']) {
+  test('a pending Web Chat send is rechecked inside the invocation transaction / ' + change, async t => {
+    const { stores, db, person, turn, read, changes, restart } = await pendingChat(t);
+    assert(read());
+    if (change === 'edited message') {
+      assert.equal(db.run('UPDATE web_chat_messages SET text = ? WHERE channel_id = ? AND ts = ?',
+        'Which day follows Tuesday?', turn.channelId, turn.messageTs).changes, 1);
+    } else if (change === 'suspended membership') {
+      const { membershipId } = person;
+      const member = stores.identity.getMembership(membershipId)!;
+      stores.identity.setMembershipAccessOverlay({ membershipId, organizationId: member.organizationId, accessStatus: 'suspended' });
+    } else if (change === 'changed grants') {
+      stores.config.putAgentChannelGrant({
+        workspaceId: person.workspaceId, channelId: 'C1', agentId: person.agentId,
+        status: 'pending', createdByMembershipId: person.membershipId,
+      });
+    } else {
+      assert.equal(restart()?.generation, 2);
+    }
+    const before = changes();
+    assert.equal(read(), undefined);
+    assert.equal(changes(), before);
+  });
+}
+
 test('a held Web Chat send records its original usage once and leaves legacy Work executing', async t => {
-  const { request, detail, snapshot, changes, executionId } = await heldChat(t);
+  const { request, detail, snapshot, changes, executionId } = await chatFixture(t, 'held');
   const before = snapshot(), initial = changes();
   assert.equal(await reconcile(request), 'recorded');
   assert.equal(changes() - initial, 2);
@@ -247,7 +330,7 @@ test('a held Web Chat send records its original usage once and leaves legacy Wor
 });
 
 test('unavailable Slack membership or host authority prevents reading a held Web Chat result', async t => {
-  const { request, detail, snapshot, changes } = await heldChat(t);
+  const { request, detail, snapshot, changes } = await chatFixture(t, 'held');
   const before = snapshot(), initial = changes();
   const read = t.mock.method(request.host, 'readSettlement');
   const slack = { ...request.slack!, lookupMember: async () => { throw new Error('Unavailable'); } };
@@ -260,7 +343,7 @@ test('unavailable Slack membership or host authority prevents reading a held Web
 });
 
 test('starting a new chat during observation withholds usage for the previous generation', async t => {
-  const { request, detail, changes, restart } = await heldChat(t);
+  const { request, detail, changes, restart } = await chatFixture(t, 'held');
   const read = request.host.readSettlement;
   const before = detail();
   let afterRestart: number | undefined;
@@ -282,7 +365,7 @@ async function visibleChat(
   t: TestContext, expectedUrl?: string, platformUrl?: string, owner: SlackPresentationOwner = { kind: 'chickpea' },
   memory?: SavedMemory, launch?: Launch,
 ) {
-  const held = await heldChat(t, owner, platformUrl, memory, launch);
+  const held = await chatFixture(t, 'held', owner, platformUrl, memory, launch);
   const persona = owner.kind === 'selected_agent' ? owner.persona : undefined;
   const completedAt = Date.now();
   const { request, db, turn, turnId, answer, original } = held;
@@ -543,6 +626,71 @@ const agentOrigin = 'https://chat.example.invalid';
 const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
+
+for (const suspended of [false, true]) {
+  const name = suspended ? 'a membership suspension while opening a Web Chat invocation prevents its claim'
+    : 'a claimed Web Chat invocation reconciles its held answer only with the committed receipt';
+  test(name, async t => {
+    const w = await chatFixture(t, 'runner', { kind: 'selected_agent', persona: reader }, agentOrigin, undefined, threadLaunch);
+    const { request, turnId, executionId, original, answer } = w;
+    const { env, stores, read, slack, binding, runId } = request;
+    const { target, memoryEpoch, tools, uploads } = binding;
+    const command = {
+      installationId: original.route.installationId, runId, executionId, fence: 1 as const,
+      targetDigest: target.digest, receiptId: crypto.randomUUID(),
+    };
+    const before = w.snapshot();
+    assert(before.job.status === 'pending' && before.job.executor === 'runner');
+    assert.equal(before.execution?.modelInvocationStatus, 'ready');
+    const admitted = w.detail();
+    const opened: unknown[] = [];
+    const committed: string[] = [];
+    const claimed = await claimWorkspaceInvocation({
+      env, stores, read, slack: slack!, ownerCurrent: () => true,
+      async open(subject) {
+        opened.push(subject);
+        if (suspended) {
+          const { membershipId } = w.person;
+          const member = stores.identity.getMembership(membershipId)!;
+          stores.identity.setMembershipAccessOverlay({ membershipId, organizationId: member.organizationId, accessStatus: 'suspended' });
+        }
+        return {
+          target, memoryEpoch, tools, uploads, deadline: Date.now() + 10_000, currentInTransaction: () => true,
+          commitInTransaction() { committed.push(subject.receiptId); return true; },
+        };
+      },
+    }, command);
+    assert.deepEqual(opened, [command]);
+    assert.equal(claimed, !suspended);
+    assert.deepEqual(w.detail(), admitted);
+    const invocations = stores.work.listAuditEvents(runId).filter(row => row.eventType === 'work.execution_invoked');
+    assert.equal(invocations.length, Number(claimed));
+    if (suspended) {
+      assert.deepEqual(committed, []);
+      assert.deepEqual(w.snapshot(), before);
+      return;
+    }
+
+    assert.deepEqual(committed, [command.receiptId]);
+    assert.equal(stores.work.getRunExecution(executionId)?.modelInvocationStatus, 'invoked');
+    stores.turnJobs.markRecoveryRequired(turnId, workspaceTurnRecovery);
+    const held = w.snapshot();
+    assert.equal(held.job.status, 'recovery_required');
+    const receipt = { ...binding.receipt, receiptId: committed[0]! };
+    const recovery = { ...request, binding: { ...binding, receipt } };
+    // The old fixture receipt cannot settle this claim even with the same target.
+    assert.equal(await reconcile(recovery), undefined);
+    assert.deepEqual(w.detail(), admitted);
+    recovery.host.readSettlement = async () => ({ kind: 'settled', receipt, answer });
+    assert.equal(await reconcile(recovery), 'recorded');
+    assert.equal(await reconcile(recovery), 'existing');
+    const { measurements } = w.detail();
+    assert.equal(measurements.length, 1);
+    assert.equal(measurements[0]?.runExecutionId, executionId);
+    assert.equal(measurements[0]?.totalTokens, answer.usage.totalTokens);
+    assert.deepEqual(w.snapshot(), held);
+  });
+}
 
 test('quarantined Web Chat memory cannot be observed even at a matching revision', async t => {
   const w = await visibleChat(t, '', '', undefined, 'quarantined');

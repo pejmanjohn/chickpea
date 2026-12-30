@@ -309,6 +309,7 @@ import {
   webTurnSupport,
 } from './slack/web-conversation-support.ts';
 import type { TurnFoldRequest, TurnSteeringDecision } from './slack/turn-job-types.ts';
+import type { WorkspaceInvocationCommand } from './slack/workspace-invocation-command.ts';
 import { DoSqlStateDb } from './state/do-state-db.ts';
 import {
   buildTagStateStores,
@@ -1294,6 +1295,10 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     () => this.stores,
     task => (this.ctx as DurableObjectState & { waitUntil(work: Promise<unknown>): void }).waitUntil(task),
   );
+
+  async chickpeaHostClaimWorkspaceInvocation(request: WorkspaceInvocationCommand): Promise<boolean> {
+    return this.host().chickpeaHostClaimWorkspaceInvocation(request);
+  }
 
   async chickpeaHostRecoverWorkspaceTurn(request: ObjectHostRequest & { runId: string }) {
     return this.host().chickpeaHostRecoverWorkspaceTurn(request);

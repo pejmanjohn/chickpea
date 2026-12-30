@@ -59,6 +59,12 @@ export function workspaceRecoveryHost() {
   if (host?.recovery) return { host, current: () => registration === version && configured === host };
 }
 
+export function workspaceInvocationHost() {
+  const host = configured;
+  const version = registration;
+  if (host?.invocation) return { host, current: () => registration === version && configured === host };
+}
+
 export async function confirmWorkspaceRedelivery(request: Redelivery) {
   const installed = binding();
   const runtime = await import('./workspace-turn-runtime.ts');

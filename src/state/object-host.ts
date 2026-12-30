@@ -672,7 +672,7 @@ export const OBJECT_DIGEST_BUDGET: ObjectDigestBudget = Object.freeze({
  * Sandbox's `quiesce` hook. tests/hosted-object-restore.test.ts pins each:
  * the digest of a fixed storage, the budget, and a fingerprint of that source.
  */
-export const OBJECT_DIGEST_CONTRACT = 'object-digest.v2';
+export const OBJECT_DIGEST_CONTRACT = 'object-digest.v3';
 
 /** Key-value entries a digest lists at once: up to 2 MB each, so at most 32 MB held. */
 const DIGEST_KV_BATCH = 16;

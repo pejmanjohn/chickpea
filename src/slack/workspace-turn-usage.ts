@@ -17,7 +17,7 @@ import { authorizeWebTurn } from '../web-chat/turn-fence.ts';
 import type { WebChatAuthority } from '../web-chat/types.ts';
 import { shadowRunExecutionId } from '../work/lifecycle.ts';
 import type { RunId } from '../work/types.ts';
-import { heldWorkspaceSource } from './held-workspace-turn.ts';
+import { heldWorkspaceSource, type readHeldWorkspaceJob } from './held-workspace-turn.ts';
 import type { FileHandle } from './thread-files.ts';
 import { slackConversationKind } from './thread-key.ts';
 import type { SlackTransport } from './transport/types.ts';
@@ -61,8 +61,13 @@ export interface WorkspaceTurnRecovery {
   now?: () => number;
 }
 
-async function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: WebChatStoreLogic) {
-  const subject = chat.heldWorkspaceSubject(runId);
+function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: WebChatStoreLogic) {
+  return workspaceWebAccess(stores, chat, chat.heldWorkspaceSubject(runId), slack);
+}
+
+export async function workspaceWebAccess(
+  stores: TagStateStores, chat: WebChatStoreLogic, subject: WebAccess['subject'] | undefined, slack?: SlackTransport,
+) {
   if (!subject || !slack) return;
   const { identity, config } = localGatewayAppStores(stores);
   let authority: WebChatAuthority | undefined;
@@ -74,9 +79,9 @@ async function webAccess({ stores, runId, slack }: WorkspaceTurnRecovery, chat: 
   return access === 'allowed' && authority ? { chat, subject, authority } : undefined;
 }
 
-// Check Work history before opening either grant. The caller must also
-// verify the held job and current access before observing a settlement.
-export function undeliveredWorkspaceExecution({ work, config }: TagStateStores, runId: RunId) {
+// A unique interactive execution without a reply. Each caller must still
+// check the invocation state and audit history for its own transition.
+export function workspaceExecution({ work }: TagStateStores, runId: RunId) {
   const run = work.getRun(runId);
   if (!run || run.kind !== 'interactive' || run.coordinatorKind !== 'interactive' ||
       (run.executionAuthority !== 'legacy' && run.executionAuthority !== 'ledger') ||
@@ -95,6 +100,16 @@ export function undeliveredWorkspaceExecution({ work, config }: TagStateStores, 
       attempt.flueInstanceRef !== null || attempt.flueSubmissionRef !== null || attempt.providerAuthRoute !== null ||
       attempt.modelCredentialRef !== null || attempt.modelCredentialVersion !== null ||
       attempt.safeFailureCode !== null || attempt.safeDisagreementCode !== null) return;
+  return { run, attempt };
+}
+
+// Check Work history before opening either grant. The caller must also
+// verify the held job and current access before observing a settlement.
+export function undeliveredWorkspaceExecution(stores: TagStateStores, runId: RunId) {
+  const execution = workspaceExecution(stores, runId);
+  if (!execution) return;
+  const { work, config } = stores;
+  const { run, attempt } = execution;
   const invoked = attempt.modelInvocationStatus === 'invoked' && attempt.outcome === 'pending' &&
     attempt.rawSettlementStatus === null && attempt.finishedAt === null;
   const settled = attempt.modelInvocationStatus === 'settled' && attempt.outcome === 'succeeded' &&
@@ -121,10 +136,6 @@ function preparedWithMemory(message: string, turn: NormalizedSlackTurn, body: st
 // its transaction, including at the final comparison before an insert.
 function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: number, purpose: Purpose) {
   const { stores, runId, env } = input;
-  const { config, identity, work } = stores;
-  const scope = requireInstallationScope(env);
-  const installation = InstallationBindingLogic.read(config.db);
-  if (!scope || installation?.installationId !== scope.installationId || !usageRuntimeRecordingEnabled(env)) return;
   const execution = undeliveredWorkspaceExecution(stores, runId);
   if (!execution || (execution.mode === 'web') !== !!web) return;
   const job = web
@@ -132,7 +143,21 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
       ? web.chat.heldWorkspaceReplyInTransaction(runId, web.subject, web.authority)
       : web.chat.heldWorkspaceTurnInTransaction(runId, web.subject, web.authority)
     : execution.job;
-  if (!job) return;
+  if (job) return workspaceJobFacts(stores, env, execution, job, input.binding.memoryEpoch, at, purpose);
+}
+
+// Shared by the single first invocation and later observation. Call only
+// after the matching queue state and Web Chat send have been verified.
+export function workspaceJobFacts(
+  stores: TagStateStores, env: PlatformEnv,
+  execution: NonNullable<ReturnType<typeof workspaceExecution>> & { mode: 'web' | 'legacy_slack' | 'ledger_slack' },
+  job: NonNullable<ReturnType<typeof readHeldWorkspaceJob>>, memoryEpoch: number, at: number,
+  purpose: Purpose | 'invoke',
+) {
+  const { config, identity, work } = stores;
+  const scope = requireInstallationScope(env);
+  const installation = InstallationBindingLogic.read(config.db);
+  if (!scope || installation?.installationId !== scope.installationId || !usageRuntimeRecordingEnabled(env)) return;
   const { turn, assignment } = job;
   const { workspaceId, channelId, actorMembershipId, userId, messageTs, threadTs } = turn;
   if (!actorMembershipId || !userId || !turn.speaker || turn.speaker.kind === 'unavailable' ||
@@ -149,7 +174,7 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
       !membershipAccessIsActive(actor.membership, identity.getMembershipAccessOverlay(actorMembershipId)) ||
       !agent.enabled || agent.lifecycle !== 'active' || agent.revision !== assignment.agent.revision ||
       agent.credentialIncarnation !== assignment.agent.credentialIncarnation ||
-      memory.agentId !== agent.id || memory.revision + 1 !== input.binding.memoryEpoch) return;
+      memory.agentId !== agent.id || memory.revision + 1 !== memoryEpoch) return;
 
   if (execution.attempt.agentName !== agent.id) return;
   const { run, attempt } = execution;
@@ -157,7 +182,7 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
   const binding = work.getBinding(run.bindingId);
   if (!binding || binding.lifecycle !== 'active' || binding.adapterKind !== 'slack' ||
       binding.workId !== run.workId || binding.sourceVisibility === 'unknown' ||
-      ((web || (execution.mode === 'legacy_slack' && slackConversationKind(turn) !== 'channel')) &&
+      ((execution.mode === 'web' || (execution.mode === 'legacy_slack' && slackConversationKind(turn) !== 'channel')) &&
         binding.sourceVisibility !== 'private') || work.getWork(run.workId)?.lifecycle !== 'open') return;
   const original = prepareSlackShadowAdmission({
     turn, assignment, sourceVisibility: binding.sourceVisibility, admittedAt: run.createdAt, executionAuthority: run.executionAuthority,
@@ -176,11 +201,11 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
 
   let channel;
   const kind = slackConversationKind(turn);
-  if (purpose !== 'usage' && (kind !== 'im' || input.binding.memoryEpoch > 1)) {
+  if (purpose !== 'usage' && (purpose === 'invoke' || kind !== 'im' || memoryEpoch > 1)) {
     if (kind === 'mpim' || (kind === 'im' && binding.sourceVisibility !== 'private') ||
-        (input.binding.memoryEpoch > 1 && !preparedWithMemory(prepared.body, turn, memory.body))) return;
+        (purpose !== 'invoke' && memoryEpoch > 1 && !preparedWithMemory(prepared.body, turn, memory.body))) return;
     const app = config.getWorkspaceInstallation(workspaceId);
-    if (!app?.botUserId || app.health === 'revoked') return;
+    if (!app?.botUserId || app.health === 'revoked' || (purpose === 'invoke' && app.health !== 'healthy')) return;
     const { speaker } = turn;
     if (speaker.kind === 'own_bot' && (!speaker.botUserId || speaker.botUserId === app.botUserId ||
         !installationAnswersAs(app, agent, speaker.botUserId))) return;
