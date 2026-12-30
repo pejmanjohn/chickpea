@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 
-import { bindNativeTools } from '../../agents/native-tool-name.ts';
+import { readListing } from './read-listing.ts';
 import {
   bridgeRequestLimit, checkedRead, MAX_READS, readText, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply,
 } from './read-catalog.ts';
@@ -77,22 +77,10 @@ export function openReadCatalog(catalog: ApprovedReadCatalog, access: Access) {
 async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxReads: number) {
   const { signal: lifetime, authorize } = access;
   const { tools, reviewWithoutRead } = catalog;
-  if ((reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') ||
-      !tools.length || tools.length > 128 || new Set(tools.map(tool => tool.name)).size !== tools.length ||
-      tools.some(tool => !tool.name.trim() || !tool.description.trim() || tool.description.length > 1024 ||
-        tool.inputSchema.type !== 'object' || Object.hasOwn(record(tool.inputSchema.properties) ?? {}, 'toolSummary'))) {
-    throw new Error('Unavailable read.');
-  }
+  if (reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') throw new Error('Unavailable read.');
   const maxRequests = bridgeRequestLimit(maxReads);
-  const reserved = maxReads === 1 ? /^$/ : /^(mcp__|cp_)/;
-  const bindings = bindNativeTools(tools, reserved, tool => structuredClone(tool.inputSchema));
-  if (!bindings) throw new Error('Unavailable read.');
-  const aliases = bindings.tools;
-  const listing = bindings.reads.map(tool => ({
-    ...tool, annotations: { readOnlyHint: true, destructiveHint: false },
-  }));
-  if (Buffer.byteLength(JSON.stringify(listing)) > 512 * 1024 || lifetime.aborted || await authorize() !== true ||
-      lifetime.aborted) throw new Error('Unavailable read.');
+  const { aliases, listing } = readListing(tools, maxReads);
+  if (lifetime.aborted || await authorize() !== true || lifetime.aborted) throw new Error('Unavailable read.');
   const path = '/' + randomBytes(24).toString('hex');
   const token = randomBytes(32).toString('hex');
   const credential = Buffer.from('Bearer ' + token);

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as v from 'valibot';
 
 import { checkedRead, MAX_READS, type ApprovedReadCatalog, type ReviewReply } from './read-catalog.ts';
+import { readListing } from './read-listing.ts';
 
 const name = v.pipe(v.string(), v.minLength(1), v.maxLength(256));
 const text = v.pipe(v.string(), v.maxLength(16_384), v.check(value => !!value.trim()));
@@ -48,24 +49,48 @@ function parse<S extends v.GenericSchema>(schema: S, value: unknown, bytes = 131
   return unavailable();
 }
 
-/** Reject an accidental empty catalog before consuming a launch grant. */
-export function assertReadMode({ tools, contextOnly, reviewWithoutRead }: ApprovedReadCatalog) {
-  if (reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') unavailable();
-  if (tools.length ? contextOnly !== undefined : contextOnly !== true || !reviewWithoutRead) unavailable();
+/** Validate the exact descriptor and the listing the guest will mount.
+ * No authorization, timers or operations start during preparation. */
+export function checkReadCatalog(catalog: ApprovedReadCatalog) {
+  const { tools, contextOnly, reviewWithoutRead, prepare } = catalog;
+  if (typeof prepare !== 'function' || (reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') ||
+      !Array.isArray(tools) || tools.length > 128 || (tools.length ? contextOnly !== undefined : contextOnly !== true)) {
+    return unavailable();
+  }
+  const descriptor = parse(description, {
+    version: 1, id: randomUUID(), tools, context: reviewWithoutRead !== undefined,
+    ...(contextOnly && { contextOnly }),
+  }, 524_288);
+  if (descriptor.tools.length !== tools.length) return unavailable();
+  if (!descriptor.contextOnly) {
+    try { readListing(descriptor.tools); } catch { return unavailable(); }
+  }
+  return { descriptor, prepare: prepare.bind(catalog), reviewWithoutRead };
+}
+
+/** Keep a private snapshot for a single assignment. Only start the session
+ * lifetime once the host actually grants the launch. */
+export function prepareReadSession(catalog: ApprovedReadCatalog) {
+  const checked = checkReadCatalog(catalog);
+  let opened = false;
+  return (access: Access) => {
+    if (opened || access.signal.aborted) return unavailable();
+    opened = true;
+    return openReadSession(checked, access);
+  };
+}
+
+export function createReadSession(catalog: ApprovedReadCatalog, access: Access) {
+  return prepareReadSession(catalog)(access);
 }
 
 /** Chickpea keeps the trusted catalog, permission checks and answer review.
  * Only the descriptor and exchange messages belong on the runner connection.
  * Check approved against the actual observed answer before settlement. */
-export function createReadSession(catalog: ApprovedReadCatalog, access: Access) {
-  assertReadMode(catalog);
-  const id = randomUUID();
-  const descriptor = parse(description, {
-    version: 1, id, tools: catalog.tools, context: catalog.reviewWithoutRead !== undefined,
-    ...(catalog.contextOnly && { contextOnly: true }),
-  }, 524_288);
+function openReadSession(catalog: ReturnType<typeof checkReadCatalog>, access: Access) {
+  const { descriptor } = catalog;
+  const { id } = descriptor;
   const names = new Set(descriptor.tools.map(tool => tool.name));
-  if (names.size !== descriptor.tools.length || access.signal.aborted) return unavailable();
   const calls = new Set<string>();
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, access.signal, AbortSignal.timeout(120_000)]);

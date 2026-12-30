@@ -4,7 +4,7 @@ import { parseWholeTurnAnswer, type WholeTurnRunner } from '../../slack/whole-tu
 import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
 import { assignedRunner, type AntigravityAssignment } from './assignment.ts';
 import type { ApprovedReadCatalog } from './read-catalog.ts';
-import { assertReadMode, createReadSession } from './read-session.ts';
+import { prepareReadSession, type createReadSession } from './read-session.ts';
 import { ASSIGNMENT_STOP_MS } from './turn-limits.ts';
 
 export interface IsolatedTurnRequest {
@@ -38,7 +38,7 @@ function unavailable(): never {
 /** The host owns the one durable claim and the receipt. Detaching a
  * listener must not detach the tools or permit another launch. */
 export function isolatedAntigravityRunner(assignment: IsolatedAssignment): WholeTurnRunner {
-  assertReadMode(assignment.catalog);
+  const openSession = prepareReadSession(assignment.catalog);
   return assignedRunner(assignment, async (message, lifetime, current) => {
     const closed = new AbortController();
     const signal = AbortSignal.any([lifetime, closed.signal]);
@@ -53,7 +53,7 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
 
     async function execute() {
       if (!await authorize()) return unavailable();
-      const session = createReadSession(assignment.catalog, { signal, authorize });
+      const session = openSession({ signal, authorize });
       const { descriptor } = session;
       const digest = sha256HexNode(JSON.stringify([message, descriptor]));
       let state: 'ready' | 'starting' | 'running' = 'ready';

@@ -167,7 +167,7 @@ test('a workspace session binds the original file order to its prompt and delive
   });
 });
 
-test('only a fresh workspace prompt without files or reader attempts can connect for a context-only answer', async t => {
+test('the workspace checks catalog limits and context-only eligibility before connecting', async t => {
   setup(t);
   await withRunPlanLane(async lane => {
     const request = await job(lane, 1);
@@ -182,7 +182,7 @@ test('only a fresh workspace prompt without files or reader attempts can connect
     for (const mode of [
       'fresh', 'restored', 'prior file', 'upload', 'attachment only', 'intake only',
       'files', 'skills', 'slack', 'web', 'failed web', 'managed',
-      'incomplete', 'without opt-in', 'false flag', 'with tool', 'without review',
+      'incomplete', 'without opt-in', 'false flag', 'with tool', 'without review', 'excess tools', 'duplicate',
     ]) {
       const turn = { ...request.turn };
       if (mode === 'upload' || mode === 'attachment only') turn.attachments = [{ fileId: 'F0ARCHIVE02' }];
@@ -205,6 +205,12 @@ test('only a fresh workspace prompt without files or reader attempts can connect
           }
           const empty = { tools: [], prepare: () => undefined };
           const reviewed = { ...empty, reviewWithoutRead: (text: string) => text === 'Welcome' };
+          if (mode === 'excess tools' || mode === 'duplicate') return {
+            ...reviewed,
+            tools: Array.from({ length: mode === 'excess tools' ? 129 : 2 }, (_, i) => ({
+              name: mode === 'duplicate' ? 'read' : 'read_' + i, description: 'Check the order.', inputSchema: { type: 'object' },
+            })),
+          };
           if (mode === 'without opt-in') return reviewed;
           if (mode === 'false flag') return { ...reviewed, contextOnly: false as unknown as true };
           if (mode === 'with tool') return {
