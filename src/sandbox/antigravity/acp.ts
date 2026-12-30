@@ -1,7 +1,7 @@
 import { CoreError } from '../../core-error.ts';
 import type { WholeTurnAnswer } from '../../slack/whole-turn-driver.ts';
 import type { ReadBridge } from './read-bridge.ts';
-import { ACP_CANCEL_MS, ACP_CLOSE_MS } from './turn-limits.ts';
+import { ACP_CANCEL_MS, ACP_CLOSE_MS, validTurnPrompt } from './turn-limits.ts';
 
 /** A fresh, isolated agy acp process. The launcher owns profile verification,
  * quota checks, strict permissions, network isolation and process cleanup.
@@ -241,7 +241,7 @@ export async function runAntigravityTurn(turn: AcpTurn): Promise<WholeTurnAnswer
   }
 
   async function run(): Promise<WholeTurnAnswer> {
-    if (!message.trim() || message.length > 64_000) throw new Error('Invalid ACP prompt.');
+    if (!validTurnPrompt(message)) throw new Error('Invalid ACP prompt.');
     await allowed();
     const init = await request('initialize', {
       protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'chickpea', version: '1' },

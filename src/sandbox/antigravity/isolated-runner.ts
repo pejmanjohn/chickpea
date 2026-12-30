@@ -51,7 +51,7 @@ export function isolatedAntigravityRunner(assignment: IsolatedAssignment): Whole
     }
 
     async function execute() {
-      if (!message.trim() || message.length > 64_000 || !await authorize()) return unavailable();
+      if (!await authorize()) return unavailable();
       const session = createReadSession(assignment.catalog, { signal, authorize });
       const { descriptor } = session;
       const digest = sha256HexNode(JSON.stringify([message, descriptor]));

@@ -3,7 +3,7 @@ import type {
   WholeTurnAnswer, WholeTurnReceipt, WholeTurnRunner, WholeTurnTarget,
 } from '../../slack/whole-turn-driver.ts';
 import { AntigravityCleanupFailure, boundedCleanup } from './acp.ts';
-import { ASSIGNMENT_STOP_MS } from './turn-limits.ts';
+import { ASSIGNMENT_STOP_MS, validTurnPrompt } from './turn-limits.ts';
 
 /** The host creates one assignment per execution. It has to outlive the
  * observer. A replacement runner cannot infer the absence of a prior send. */
@@ -66,7 +66,7 @@ export function assignedRunner(
 
   return {
     async start(target, message) {
-      if (claimed || signal.aborted || !matches(target) || target.fence !== fence) unavailable();
+      if (claimed || signal.aborted || !matches(target) || target.fence !== fence || !validTurnPrompt(message)) unavailable();
       claimed = true;
       if (await assignment.claim(target, message, receipt) !== true || signal.aborted) unavailable();
       pending = execute(message, signal, authorize);

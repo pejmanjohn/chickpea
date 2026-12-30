@@ -4,9 +4,10 @@ import { AntigravityCleanupFailure, runAntigravityTurn, type AcpChannel } from '
 import type { IsolatedTurnAccess } from './isolated-runner.ts';
 import { openReadCatalog } from './read-bridge.ts';
 import { sessionCatalog } from './read-session.ts';
+import { validTurnPrompt } from './turn-limits.ts';
 
 const request = v.strictObject({
-  message: v.pipe(v.string(), v.maxLength(64_000), v.check(text => !!text.trim())),
+  message: v.pipe(v.string(), v.check(validTurnPrompt)),
   descriptor: v.unknown(),
 });
 
