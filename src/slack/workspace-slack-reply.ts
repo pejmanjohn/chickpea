@@ -86,9 +86,10 @@ function canFinish(db: StateDb, job: Job, original: ReturnType<typeof queue>) {
 /**
  * Local owner only. A first post after the previous writer retired. Keep
  * the job held until a confirmed Slack coordinate is recorded. No catch
- * here distinguishes an unsent post from a lost response. Only a confirmed
- * return allows later status cleanup and notifications. A confirmed receipt
- * may coexist with a held job if a Stop or fold arrived during the post.
+ * here distinguishes an unsent post from a lost response. Core handles
+ * context and completion notifications. The caller must not repeat them.
+ * A confirmed receipt may coexist with a held job if a Stop or fold arrived
+ * during the post. Such a reply gets context only.
  */
 export function publishHeldWorkspaceSlackReply(request: SlackPublication): Promise<'delivered' | undefined> {
   return outsideTurnReads(async () => {

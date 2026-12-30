@@ -26,9 +26,9 @@ const delivered = [...firstExecution, 'work.execution_settled', 'work.response_r
  * chat generation, revisions and confirmed chat fee, with no outstanding
  * task, credit, tool or other effect. Deliver the measured result in a single
  * installation transaction. There is no runner, payment or remote send.
- * Only 'delivered' permits ordinary post-commit notification. Undefined
- * includes a lost commit acknowledgement. Inspect durable state in that
- * case, never start another operation to discover the first one's outcome.
+ * Core handles context and completion notifications. The caller must not
+ * repeat them. Undefined includes a lost commit acknowledgement. Inspect
+ * durable state without starting another operation to discover the outcome.
  */
 export function publishHeldWorkspaceWebReply(request: Publication): Promise<'delivered' | undefined> {
   return outsideTurnReads(async () => {

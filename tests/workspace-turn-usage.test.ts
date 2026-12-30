@@ -17,6 +17,7 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
 import { workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
@@ -367,7 +368,7 @@ function admitVisible(
 type Publication = Parameters<typeof publish>[0];
 
 async function visibleSlack(
-  t: TestContext, ownBot = false, direct = false, failure?: 'context' | 'capture' | 'activity',
+  t: TestContext, ownBot = false, direct = false, scenario?: 'context' | 'capture' | 'activity' | 'unmeasured',
 ) {
   const held = await fixture(t, direct, ownBot, true);
   const { request, db, job, grant, answer, agent } = held;
@@ -407,7 +408,7 @@ async function visibleSlack(
   const calls: unknown[] = [];
   function observe(stage: string, ...args: unknown[]) {
     calls.push([stage, stores.turnJobs.runnerView(job.id).status, stores.work.getRun(runId)?.deliveryRef, ...args]);
-    if (stage === failure) throw new Error('Unavailable ' + stage);
+    if (stage === scenario) throw new Error('Unavailable ' + stage);
   }
   const put = stores.config.putSlackPublicContext.bind(stores.config);
   stores.config.putSlackPublicContext = input => {
@@ -429,7 +430,7 @@ async function visibleSlack(
     }
     assert.deepEqual(calls, expected);
     const rows = context();
-    if (state === 'none' || deleted || failure === 'context') {
+    if (state === 'none' || deleted || scenario === 'context') {
       assert.deepEqual(rows, original);
       return;
     }
@@ -470,7 +471,7 @@ async function visibleSlack(
     claims: db.all('SELECT * FROM slack_claims ORDER BY key'), content: db.all('SELECT ref FROM ledger_content ORDER BY ref'),
   });
   held.expire();
-  assert.equal(await reconcile(request), 'recorded');
+  if (scenario !== 'unmeasured') assert.equal(await reconcile(request), 'recorded');
   return { ...held, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
     operationId, deliveryRef, ts, committed, checkCompletion };
 }
@@ -523,21 +524,178 @@ for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent
     assert.equal(w.claims(), 1);
     assert.deepEqual(w.posts, [w.renderedPayload]);
 
-    // A continuing transcript drops its own ordinary replies. This one
-    // came from a different harness, so even the same Agent needs it.
-    const { turn, assignment: { agentId } } = w.job;
-    const messageTs = (Math.floor(w.completedAt / 1000) + 1) + '.000001';
-    const next = { ...turn, eventId: 'Ev_next', text: 'And the next day?', messageTs,
-      threadTs: turn.contextMode === 'dm_history' ? messageTs : turn.threadTs };
-    const context = await assembleRetainedSlackContext({
-      mode: next.contextMode, truncated: false, degradations: [], messages: [],
-    }, next, { store: w.request.stores.config, agentId });
-    assert.deepEqual(context.degradations, []);
-    const delta = slackContextSinceWatermark(context, turn.messageTs, agentId);
-    assert.deepEqual(delta.messages.map(row => row.text), [w.answer.text, next.text]);
-    const [reply] = delta.messages;
-    assert(reply?.wholeTurn && reply.agentId === agentId && reply.ts === w.ts && reply.rootTs === turn.threadTs);
-    assert.deepEqual(slackContextSinceWatermark(context, w.ts, agentId).messages.map(row => row.text), [next.text]);
+    await checkFollowUp(w);
+  });
+}
+
+type VisibleSlack = Awaited<ReturnType<typeof visibleSlack>>;
+
+async function checkFollowUp(w: VisibleSlack) {
+  // A continuing transcript drops its own ordinary replies. This one
+  // came from a different harness, so even the same Agent needs it.
+  const { turn, assignment: { agentId } } = w.job;
+  const messageTs = (Math.floor(w.completedAt / 1000) + 1) + '.000001';
+  const next = { ...turn, eventId: 'Ev_next', text: 'And the next day?', messageTs,
+    threadTs: turn.contextMode === 'dm_history' ? messageTs : turn.threadTs };
+  const context = await assembleRetainedSlackContext({
+    mode: next.contextMode, truncated: false, degradations: [], messages: [],
+  }, next, { store: w.request.stores.config, agentId });
+  assert.deepEqual(context.degradations, []);
+  const delta = slackContextSinceWatermark(context, turn.messageTs, agentId);
+  assert.deepEqual(delta.messages.map(row => row.text), [w.answer.text, next.text]);
+  const [reply] = delta.messages;
+  assert(reply?.wholeTurn && reply.agentId === agentId && reply.ts === w.ts && reply.rootTs === turn.threadTs);
+  assert.deepEqual(slackContextSinceWatermark(context, w.ts, agentId).messages.map(row => row.text), [next.text]);
+}
+
+type Recovery = Parameters<typeof recover>[0];
+type Interruption = 'usage read' | 'usage close' | 'different receipt' | 'publication close' | 'lost response' | 'late Stop';
+
+function coordinator(w: VisibleSlack, caller: string, interruption?: Interruption) {
+  const { stores, env, read, runId, host, currentInTransaction, binding } = w.request;
+  const { productTelemetry, completedAt, publicationHost, consumeInTransaction, leaseOwner, post } = w.permission(caller);
+  assert(productTelemetry);
+  const expected = { installationId: 'installation_1', runId, executionId: w.executionId, surface: 'slack' };
+  const steps: string[] = [];
+  function opened(stage: string, subject: WorkspaceRecoverySubject) {
+    steps.push(Object.isFrozen(subject) && same(subject, expected) ? stage : 'unexpected subject');
+  }
+  const request: Recovery = {
+    stores, env, read, runId, productTelemetry,
+    async openUsage(subject) {
+      opened('usage', subject);
+      const observation = {
+        binding: structuredClone(binding),
+        currentInTransaction(...args: Parameters<typeof currentInTransaction>) {
+          assert.equal(this, observation);
+          return currentInTransaction(...args);
+        },
+        host: interruption === 'usage read' ? { ...host, async readSettlement() { throw new Error('Unavailable'); } } : host,
+        async close() {
+          await Promise.resolve();
+          steps.push('usage closed');
+          if (interruption === 'usage close') throw new Error('Observation close failed');
+        },
+      };
+      return observation;
+    },
+    async openPublication(subject) {
+      opened('publication', subject);
+      const launch = structuredClone(binding);
+      if (interruption === 'different receipt') {
+        launch.receipt = { ...launch.receipt, receiptId: 'other' };
+        publicationHost.readSettlement = async () => { steps.push('unexpected read'); return undefined; };
+      }
+      const permission = {
+        surface: 'slack' as const, binding: launch, completedAt, publicationHost, leaseOwner,
+        consumeInTransaction(...args: Parameters<typeof consumeInTransaction>) {
+          assert.equal(this, permission);
+          return consumeInTransaction(...args);
+        },
+        async post(body: string) {
+          assert.equal(this, permission);
+          steps.push('post');
+          const result = await post(body);
+          if (interruption === 'lost response') throw new Error('Response lost after posting');
+          if (interruption === 'late Stop') {
+            w.db.run('UPDATE turn_jobs SET stop_notice_at = ? WHERE id = ?', Date.now(), w.job.id);
+          }
+          return result;
+        },
+        async close() {
+          await Promise.resolve();
+          steps.push('publication closed');
+          if (interruption === 'publication close') throw new Error('Publication close failed');
+        },
+      };
+      return permission;
+    },
+  };
+  return { request, steps, caller };
+}
+
+const observationSteps = ['usage', 'usage closed'];
+const publicationSteps = [...observationSteps, 'publication', 'publication closed'];
+const postSteps = [...observationSteps, 'publication', 'post', 'publication closed'];
+
+// Refusal must precede either grant. This check has no host or sender.
+async function expectNoGrant(w: VisibleSlack, env = w.request.env) {
+  const before = w.snapshot();
+  const { stores, read, runId } = w.request;
+  let opens = 0;
+  const unexpected = async () => { opens++; return undefined; };
+  assert.equal(await recover({ stores, env, read, runId, openUsage: unexpected, openPublication: unexpected }), undefined);
+  assert.equal(opens, 0);
+  assert.deepEqual(w.snapshot(), before);
+}
+
+for (const own of [false, true]) {
+  test('racing recoveries deliver once through the ' + (own ? 'Agent app' : 'main DM'), async t => {
+    const w = await visibleSlack(t, own, !own, own ? undefined : 'unmeasured');
+    const before = w.snapshot();
+    assert.equal(before.usage.measurements.length, Number(own));
+    const owners = ['first', 'second'].map(caller => coordinator(w, caller, 'publication close'));
+    const results = await Promise.all(owners.map(owner => recover(owner.request)));
+    assert.deepEqual([...results].sort(), ['delivered', undefined]);
+    const winner = owners[results.indexOf('delivered')]!;
+    for (const owner of owners) {
+      const losingSteps = owner.steps.includes('publication') ? publicationSteps : observationSteps;
+      assert.deepEqual(owner.steps, owner === winner ? postSteps : losingSteps);
+    }
+    w.checkCompletion('done', winner.caller);
+    const after = w.snapshot();
+    assert.equal(after.queue?.status, 'done');
+    assert.equal(after.run?.deliveryRef, w.deliveryRef);
+    assert.equal(after.executions.length, 1);
+    assert.equal(after.usage.measurements.length, 1);
+    assert.equal(after.usage.measurements[0]?.billingRunId, w.request.runId);
+    assert.equal(after.usage.measurements[0]?.runExecutionId, w.executionId);
+    if (own) assert.deepEqual(after.usage, before.usage);
+    assert.deepEqual(after.claims, before.claims);
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+    await checkFollowUp(w);
+    await expectNoGrant(w);
+  });
+}
+
+test('disabled usage recording prevents either recovery grant from opening', async t => {
+  const w = await visibleSlack(t);
+  await expectNoGrant(w, { ...w.request.env, USAGE_RUNTIME_RECORDING: '0' });
+});
+
+test('another installation cannot open a Slack recovery grant', async t => {
+  const w = await visibleSlack(t);
+  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', SLACK_TAG_PUBLIC_URL: origin },
+    { installationId: 'installation_2' });
+  await expectNoGrant(w, env);
+});
+
+for (const interruption of ['usage read', 'usage close', 'different receipt', 'lost response', 'late Stop'] as const) {
+  test('Slack recovery closes each grant once after ' + interruption, async t => {
+    const w = await visibleSlack(t, true);
+    const before = w.snapshot();
+    const owner = coordinator(w, 'publisher', interruption);
+    assert.equal(await recover(owner.request), undefined);
+    const held = interruption === 'late Stop';
+    const posted = held || interruption === 'lost response';
+    assert.deepEqual(owner.steps, posted ? postSteps : interruption === 'different receipt' ? publicationSteps : observationSteps);
+    w.checkCompletion(held ? 'held' : 'none');
+    const after = w.snapshot();
+    if (!posted) {
+      assert.deepEqual(after, before);
+      assert.deepEqual(w.posts, []);
+      assert.equal(w.claims(), 0);
+      return;
+    }
+    assert.equal(after.run?.deliveryStatus, held ? 'delivered' : 'pending');
+    assert.equal(after.run?.deliveryRef, held ? w.deliveryRef : null);
+    assert.equal(after.queue?.status, 'recovery_required');
+    assert.equal(after.queue?.delivered, 0);
+    assert.deepEqual(after.usage, before.usage);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+    assert.equal(w.claims(), 1);
+    await expectNoGrant(w);
   });
 }
 

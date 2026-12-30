@@ -18,6 +18,7 @@ import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
 import { createGatewaySlackTransport } from '../src/slack/transport/gateway.ts';
 import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
 import { workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
@@ -357,7 +358,7 @@ function completion(
     assert.deepEqual(events, []);
     assert.deepEqual(context(), []);
   }
-  return { context, permission, delivered, silent };
+  return { context, permission, delivered, silent, lastEvent: () => events.at(-1) };
 }
 
 test('only one publisher can finish a measured Web Chat reply with the original Work and billing', async t => {
@@ -421,7 +422,12 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   assert.equal(w.claims(), 1);
   hooks.delivered(reply.ts, results.indexOf('delivered') + 1);
   assert.deepEqual(hooks.context()[0], human);
+  await checkFollowUp(w, reply);
+});
 
+async function checkFollowUp(w: Awaited<ReturnType<typeof visibleChat>>, reply: { ts: string; text: string }) {
+  const { workspaceId, channelId } = w.turn;
+  const { config } = w.request.stores;
   const text = 'And the next day?';
   const follow = w.chat.appendPersonMessage({ workspaceId, channelId, clientMessageId: 'follow', text });
   assert(follow.ok && follow.message);
@@ -429,13 +435,13 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   const retained = await assembleRetainedSlackContext({
     mode: 'dm_history', truncated: false, degradations: [], messages: [],
   }, next, { store: config, agentId: w.person.agentId });
-  assert.deepEqual(retained.messages.map(row => row.text), [human.text, reply.text, text]);
-  const delta = slackContextSinceWatermark(retained, human.messageTs, w.person.agentId);
+  assert.deepEqual(retained.messages.map(row => row.text), [w.turn.text, reply.text, text]);
+  const delta = slackContextSinceWatermark(retained, w.turn.messageTs, w.person.agentId);
   assert.deepEqual(delta.messages.map(row => row.text), [reply.text, text]);
   assert.equal(delta.messages[0]?.ts, reply.ts);
   assert.equal(delta.messages[0]?.agentId, w.person.agentId);
   assert.equal(delta.messages[0]?.wholeTurn, true);
-});
+}
 
 const otherInstallation = scopeInstallationEnv({
   CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1',
@@ -510,6 +516,89 @@ const agentOrigin = 'https://chat.example.invalid';
 const reader = {
   name: 'Reader', avatarRevision: 1, avatarUrl: agentAvatarUrl(agentOrigin, 'agent_reader', 1, 'installation_1'),
 };
+
+for (const scenario of ['new measurement', 'publication close error', 'observation close error', 'already settled', 'other receipt', 'Slack grant']) {
+  test('recover one held Web Chat turn with the original selected Agent / ' + scenario, async t => {
+    const w = await visibleChat(t, agentOrigin, '', { kind: 'selected_agent', persona: reader });
+    const { stores, env, runId, read, slack, binding, host, currentInTransaction } = w.request;
+    const delivered = scenario === 'new measurement' || scenario === 'publication close error';
+    if (delivered) await recordAcceptedSlackHumanMessage(stores.config, w.turn, { runtimeContract: 'chickpea-v1' });
+    if (scenario === 'publication close error') assert.equal(await reconcile(w.request), 'recorded');
+    if (scenario === 'already settled') stores.work.settleRunExecution({
+      executionId: w.executionId, fencingToken: 1, modelInvocationStatus: 'settled',
+      outcome: 'succeeded', rawSettlementStatus: 'whole_turn_succeeded', finishedAt: Date.now(),
+    });
+    const before = w.snapshot();
+    const hooks = completion(t, w);
+    const { publicationHost, consumeInTransaction, completedAt, productTelemetry } = hooks.permission();
+    const observation = t.mock.method(host, 'readSettlement');
+    const publication = t.mock.method(publicationHost, 'readSettlement');
+    const subject = { installationId: 'installation_1', runId, executionId: w.executionId, surface: 'web' };
+    const events: unknown[] = [];
+    const recovered = await recover({
+      stores, env, runId, read, slack: slack!, publicUrl: agentOrigin, productTelemetry: productTelemetry!,
+      async openUsage(input) {
+        events.push(['observe', input, Object.isFrozen(input)]);
+        return {
+          binding: structuredClone(binding), host, currentInTransaction,
+          async close() {
+            await new Promise(resolve => setImmediate(resolve));
+            events.push(['observed', w.detail().operation.status]);
+            if (scenario === 'observation close error') throw new Error('Cannot close observation');
+          },
+        };
+      },
+      async openPublication(input) {
+        events.push(['publish', input, Object.isFrozen(input)]);
+        const grant = {
+          binding: structuredClone(binding), publicationHost, consumeInTransaction, completedAt,
+          async close() {
+            const last = hooks.lastEvent();
+            await new Promise(resolve => setImmediate(resolve));
+            events.push(['closed', last]);
+            if (scenario === 'publication close error') throw new Error('Cannot close publication');
+          },
+        };
+        if (scenario === 'other receipt') grant.binding.receipt.receiptId = 'different';
+        if (scenario === 'Slack grant') return {
+          ...grant, surface: 'slack' as const, leaseOwner: 'unexpected',
+          async post() { events.push('unexpected Slack post'); throw new Error('Web Chat only'); },
+        };
+        return { ...grant, surface: 'web' as const };
+      },
+    });
+    assert.equal(recovered, delivered ? 'delivered' : undefined);
+    assert.deepEqual(events, [
+      ['observe', subject, true], ['observed', 'completed'],
+      ...(scenario === 'observation close error' || scenario === 'already settled' ? [] : [
+        ['publish', subject, true], ['closed', delivered ? 'activity settled' : undefined],
+      ]),
+    ]);
+    assert.equal(observation.mock.callCount(), 1);
+    assert.equal(publication.mock.callCount(), Number(delivered));
+    assert.equal(w.claims(), Number(delivered));
+    const after = w.snapshot();
+    assert.equal(after.usage.measurements.length, 1);
+    const row = after.usage.measurements[0]!;
+    assert.equal(row.runExecutionId, w.executionId);
+    assert.equal(row.billingRunId, runId);
+    assert.equal(row.totalTokens, 11);
+    if (before.usage.measurements.length) assert.deepEqual(after.usage, before.usage);
+    if (!delivered) {
+      hooks.silent();
+      assert.deepEqual(after, { ...before, usage: after.usage });
+      return;
+    }
+    assert.equal(after.job.status, 'done');
+    assert(after.messages.ok && after.messages.messages?.length === 2);
+    const reply = after.messages.messages[1]!;
+    assert.equal(reply.senderName, reader.name);
+    assert.equal(reply.senderAvatar, reader.avatarUrl);
+    assert.equal(reply.text, w.answer.text);
+    hooks.delivered(reply.ts);
+    await checkFollowUp(w, reply);
+  });
+}
 
 test('a recovered Web Chat reply commits the selected Agent, Work payload and receipt together', async t => {
   const owner = { kind: 'selected_agent', persona: reader } as const;
@@ -885,5 +974,15 @@ test('losing confirmation after commit leaves one durable Web Chat reply without
   assert.deepEqual(after.usage, measured);
   assert.equal(after.publication, sha256HexNode(w.rendered));
   assert.equal(after.run?.deliveryRef, 'slack:' + w.turn.channelId + ':' + after.messages.messages[1]!.ts);
+  // A replacement presented with the old run ID must stop at the durable
+  // record. Neither a new observation nor a publication is authorized.
+  const { stores, env, runId, read, slack } = w.request;
+  const open = t.mock.fn(async () => undefined);
+  const changes = w.changes();
+  assert.equal(await recover({ stores, env, runId, read, slack: slack!, openUsage: open, openPublication: open }), undefined);
+  assert.equal(open.mock.callCount(), 0);
+  hooks.silent();
+  assert.equal(w.changes(), changes);
+  assert.deepEqual(w.snapshot(), after);
   assert.equal(w.claims(), 1);
 });
