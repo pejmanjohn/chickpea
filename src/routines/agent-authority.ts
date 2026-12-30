@@ -2,6 +2,7 @@ import { NamedError } from '../core-error.ts';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { canEditAgent } from '../auth/permissions.ts';
+import { ModelResolutionError } from '../config/errors.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { getConfigStore, getIdentityStore, getSettingsStore, type PlatformEnv } from '../config/state-backend.ts';
 import { assignmentModelReader, resolveModelPolicyForAssignment } from '../config/model-policy.ts';
@@ -19,6 +20,7 @@ import {
 } from '../connections/runtime.ts';
 import type { EffectiveConnectionAccount } from '../connections/types.ts';
 import type { IdentityStore, OrganizationRole } from '../identity/types.ts';
+import { admitWorkspaceTurn } from '../slack/workspace-turn-host.ts';
 import { isEventTriggerId, routineDestinationBindingDigest } from './ids.ts';
 import type { RoutineDefinition } from './types.ts';
 
@@ -455,20 +457,36 @@ export async function resolveReferenceAuthority(
     selection = { assignment: (await import('./engine-dispatch.ts')).frozenAssignment(base, frozen) };
   } else {
     const reader = assignmentModelReader(config);
-    const policy = await resolveModelPolicyForAssignment(base, reader, settings, process.env, undefined, env);
+    const installation = await reader.getWorkspaceInstallation(base.workspaceId);
+    if (!installation) throw new ModelResolutionError('Workspace model policy is unavailable. Repair Slack setup.');
+    const policy = await resolveModelPolicyForAssignment(base, reader, settings, process.env, installation, env);
     // A notice needs the live destination and speaker, never a model credential.
     if (purpose === 'notice') return { reference, agent, agentGrants, assignment: policy,
       actorSlackUserId, actorRole, actorUserId, effectiveConnections: [] };
-    const { routeAssignment } = await import('../config/model-routing.ts');
-    const assignment = await routeAssignment(policy, reader, env, purpose);
-    const route = assignment.modelRoute;
-    if (assignment.modelUnavailable || !route) {
-      throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);
+    // An old envelope without a frozen model route is still a dispatched
+    // run. Only a new occurrence or preview may choose the workspace host.
+    const workspace = initialData === undefined ? await admitWorkspaceTurn(policy, env) : undefined;
+    if (workspace) {
+      if (!workspace.workspaceTurnKey || installation.runtimeContract !== 'chickpea-v1' ||
+          installation.health === 'revoked' || installation.workspaceId !== reference.workspaceId) {
+        throw (await import('../config/installation-model-access.ts')).providerSetupRequired('google', true);
+      }
+      selection = { assignment: { ...policy, runtimeContract: installation.runtimeContract,
+        modelUnavailable: true, workspaceTurnKey: workspace.workspaceTurnKey } };
+    } else {
+      // Only an explicit ordinary choice (or no applicable host) reaches
+      // ordinary routing. A failed lookup must never elect the API payer.
+      const { routeAssignment } = await import('../config/model-routing.ts');
+      const assignment = await routeAssignment(policy, reader, env, purpose);
+      const route = assignment.modelRoute;
+      if (assignment.modelUnavailable || !route) {
+        throw (await import('../config/installation-model-access.ts')).providerSetupRequired(policy.model.split('/')[0]!, true);
+      }
+      selection = { assignment: { ...assignment, model: policy.model },
+        ...(route.harness === 'standard' ? {} : { engine: {
+          resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, policy.model),
+        } }) };
     }
-    selection = { assignment: { ...assignment, model: policy.model },
-      ...(route.harness === 'standard' ? {} : { engine: {
-        resolvedModel: (await import('../agents/engine-route.ts')).engineRuntimeModel({ engine: route.harness }, policy.model),
-      } }) };
   }
   return { reference, agent, agentGrants, ...selection, actorSlackUserId, actorRole, actorUserId,
     effectiveConnections: effectiveConnections.filter(({ account }) => reference.requiredConnectionAccountIds.includes(account.id)) };
