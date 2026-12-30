@@ -10,6 +10,7 @@ interface ReadPolicy {
   discovery?: {
     catalog: ApprovedReadCatalog;
     toolkits: readonly string[];
+    toolkitFor?(name: string): string | undefined;
     declarationsCurrent(names: readonly string[], signal: AbortSignal): Promise<boolean>;
   };
   /** Check current access to this turn and all its dependencies. */
@@ -34,7 +35,11 @@ export function combineReads({ groups, discovery, authorized, review, reviewWith
     owners.set(tool.name, group);
     return structuredClone(tool);
   }));
-  const index = discovery && indexManaged(discovery.catalog.tools, discovery.toolkits);
+  // An empty family contributes no tools, just like a direct mount. Refuse
+  // an unusable schema rather than silently narrowing a nonempty selection.
+  const index = discovery?.catalog.tools.length
+    ? indexManaged(discovery.catalog.tools, discovery.toolkits, discovery.toolkitFor)
+    : undefined;
   if (index && discovery) {
     if (discovery.catalog.contextOnly !== undefined || discovery.catalog.tools.some(tool => owners.has(tool.name)) ||
         index.tools.some(tool => owners.has(tool.name))) return unavailable();

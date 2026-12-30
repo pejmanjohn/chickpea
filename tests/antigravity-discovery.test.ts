@@ -40,7 +40,7 @@ function fixture(t: TestContext, options: {
   const catalog = combineReads({
     groups: [family([thread], 'slack')], authorized: async () => live,
     discovery: {
-      catalog: managed, toolkits: ['googlecalendar'],
+      catalog: managed, toolkits: ['googlecalendar'], toolkitFor: () => 'googlecalendar',
       async declarationsCurrent(names, signal) {
         pages.push([...names]);
         if (options.revoke) live = false;
@@ -85,6 +85,7 @@ test('search promotes exact names and pages complete declarations in normalized 
   const second = await f.search(' ' + calendar + ' ', first.page.nextCursor);
   assert.deepEqual(second.page, { tools: [f.tools[7]], more: false });
   assert.deepEqual(f.pages, [expected.map(tool => tool.name), [f.tools[7]!.name]]);
+  assert.equal((await f.search('googlecalendar')).page.tools.length, 8);
   assert.deepEqual((await f.search('missing')).page, { tools: [], more: false });
   assert.deepEqual(f.calls, []);
 });
@@ -193,4 +194,19 @@ test('the last slot allows an invocation or a search that preserves an existing 
       assert(f.approved(answer));
     }
   }
+});
+
+test('empty managed selections leave ordinary readers intact and a family cannot mount twice', async () => {
+  const tool = { name: thread, description: 'Read a thread', inputSchema: { type: 'object' } };
+  const group = { tools: [tool], prepare: () => undefined };
+  const policy = { groups: [group], authorized: allow, review: allow };
+  const discovery = { catalog: { ...group, tools: [] }, toolkits: [], declarationsCurrent: allow };
+  assert.deepEqual(combineReads({ ...policy, discovery }).tools, group.tools);
+  assert.throws(() => combineReads({ ...policy, discovery: { ...discovery, catalog: group } }), /unavailable/i);
+  const toolkits = Array.from({ length: 150 }, (_, i) => 'service' + i);
+  const many = combineReads({
+    ...policy, groups: [], discovery: { ...discovery, catalog: group, toolkits },
+  });
+  const hint = many.tools.find(t => t.name === discover)!.description;
+  assert(hint.length <= 1024 && hint.includes('service0'));
 });

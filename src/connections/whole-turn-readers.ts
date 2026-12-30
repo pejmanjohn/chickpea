@@ -187,5 +187,6 @@ export async function wholeTurnManagedReaders({ input, authorized, execute, scre
     };
   });
   const toolkits = [...new Set(readers.map(reader => reader.definition.connectorToolkit))].sort();
-  return { catalog, ambiguous, selections, current, discovery: { catalog, toolkits, declarationsCurrent } };
+  const toolkitFor = (name: string) => byName.get(name)?.definition.connectorToolkit;
+  return { catalog, ambiguous, selections, current, discovery: { catalog, toolkits, toolkitFor, declarationsCurrent } };
 }

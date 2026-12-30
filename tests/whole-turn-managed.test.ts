@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import type { AppStores } from '../src/config/state-backend.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
 import { wholeTurnManagedReaders } from '../src/connections/whole-turn-readers.ts';
+import { combineReads } from '../src/sandbox/antigravity/combine-reads.ts';
 import { MAX_READS } from '../src/sandbox/antigravity/read-catalog.ts';
 import { createReadSession, sessionCatalog } from '../src/sandbox/antigravity/read-session.ts';
 import type { ConnectorUsageRecord } from '../src/usage/connectors/types.ts';
@@ -328,5 +329,77 @@ test('only the bound handle is offered, and losing the turn during reservation r
     await assert.rejects(read(new AbortController().signal), /Managed read unavailable/);
     assert.match(events[0]!, /^reserved .+:general_units$/);
     assert.deepEqual(events, [events[0], events[0]!.replace(/^reserved/, 'released')]);
+  });
+});
+
+test('discovered YouTube reads admit only the bound channel and retain its account for review', async t => {
+  await withAdmissionFixture(async ({ stores }) => {
+    const { config } = stores;
+    const actorMembershipId = (await config.getAgent(agentId)).creatorMembershipId!;
+    const { binding } = await addChannels(config, actorMembershipId);
+    const name = 'youtube_get_channel', signal = new AbortController().signal;
+    const events: string[] = [];
+    const providers = createManagedConnectionProviderRegistry([{
+      id: 'composio', validate: async () => assert.fail(), revoke: async () => assert.fail(),
+      quotaBudget: () => ({ limit: 1, timeZone: 'America/Los_Angeles' }),
+      async execute(call) {
+        events.push(call.capability);
+        assert.deepEqual(call.arguments, { channelHandle: 'garden' });
+        return { data: { title: 'Greenhouse' } };
+      },
+    }]);
+    async function turn(channelHandle: string) {
+      const { discovery, current } = await wholeTurnManagedReaders({
+        input: { workspaceId, agentId, actorMembershipId, providers, stores, usageCorrelation,
+          requestText: 'Which YouTube channel is connected?' },
+        authorized: allow,
+        async execute(call) {
+          events.push('admit ' + call.name);
+          assert.equal(call.connectionAccountId, binding.connectionAccountId);
+          assert.equal(call.remainingAfter, MAX_READS - 2);
+          return call.read();
+        },
+        async screen({ raw }) { return { output: JSON.parse(raw).title, expectedReply: 'Greenhouse' }; },
+      });
+      const combined = combineReads({
+        groups: [], discovery, authorized: allow,
+        async review({ reads }) {
+          assert.deepEqual(reads, [{ name, callId: 'channel', output: 'Greenhouse' }]);
+          return true;
+        },
+      });
+      const session = createReadSession(combined, { signal, authorize: allow });
+      t.after(session.close);
+      const guest = sessionCatalog(session.descriptor, session.exchange);
+      const search = guest.prepare('discover_managed_reads', { query: 'youtube' }, {
+        callId: 'search', remainingAfter: MAX_READS - 1,
+      });
+      assert(search);
+      const page = await search(signal);
+      assert.doesNotMatch(page.output, /studio|UCgarden|Community|youtube_upload_video/);
+      const [tool] = JSON.parse(page.output).tools;
+      assert.equal(tool.name, name);
+      assert.deepEqual(tool.inputSchema.properties.channelHandle.enum, ['garden']);
+      assert.deepEqual(events, []);
+      const invoke = guest.prepare('invoke_managed_read', { name, args: { channelHandle } }, {
+        callId: 'channel', remainingAfter: MAX_READS - 2,
+      });
+      assert(invoke);
+      if (channelHandle === 'studio') await assert.rejects(invoke(signal), /Read session unavailable/);
+      else {
+        const result = await invoke(signal);
+        assert(result.reviewReply && await result.reviewReply('Greenhouse', signal));
+        assert(session.approved('Greenhouse'));
+      }
+      return current;
+    }
+    const listed = await turn('studio');
+    assert.deepEqual(events, []);
+    const used = await turn('garden');
+    assert.deepEqual(events, ['admit youtube_get_channel', 'youtube.channels.get']);
+    assert(await used(signal));
+    await config.putAgentConnectionBinding({ ...binding, resourceConstraints: { channelIds: ['studio'] } });
+    assert(await listed(signal));
+    assert.equal(await used(signal), false);
   });
 });

@@ -41,9 +41,13 @@ function declarations(toolkits: readonly string[]): Tool[] {
   const tools: Tool[] = structuredClone(menu);
   const names = [...new Set(toolkits.map(name => name.trim()))].sort();
   if (names.length) {
-    const description = tools[0]!.description + ' Available toolkits include ' + names.join(', ') + '.';
-    if (description.length > 1024) return unavailable();
-    tools[0]!.description = description;
+    const prefix = tools[0]!.description + ' Available toolkits include ';
+    const shown: string[] = [];
+    for (const name of names) {
+      if ((prefix + [...shown, name].join(', ') + '.').length > 1024) break;
+      shown.push(name);
+    }
+    if (shown.length) tools[0]!.description = prefix + shown.join(', ') + '.';
   }
   return tools;
 }
@@ -52,12 +56,14 @@ function pageText(tools: Tool[], nextCursor?: number) {
   return JSON.stringify({ tools, more: nextCursor !== undefined, nextCursor });
 }
 
+type ToolkitFor = (name: string) => string | undefined;
+
 // Snapshot only the approved guest declarations. A schema must survive the
 // wire format intact and fit in one complete result, including pagination.
-function indexTools(tools: ApprovedReadCatalog['tools']) {
+function indexTools(tools: ApprovedReadCatalog['tools'], toolkitFor?: ToolkitFor) {
   if (!tools.length) return unavailable();
   const seen = new Set<string>([DISCOVER, INVOKE]);
-  const entries: { tool: Tool; search: string }[] = [];
+  const entries: { tool: Tool; search: string; toolkit: string }[] = [];
   for (const { name, description, inputSchema } of tools) {
     if (!present(name, 128) || seen.has(name) || !present(description, 1024) ||
         !object(inputSchema) || inputSchema.type !== 'object' ||
@@ -69,7 +75,9 @@ function indexTools(tools: ApprovedReadCatalog['tools']) {
     const tool = { name, description, inputSchema: schema };
     if (!isDeepStrictEqual(schema, inputSchema) ||
         !readText(pageText([tool], tools.length > 1 ? tools.length - 1 : undefined))) return unavailable();
-    entries.push({ tool, search: normalize(name + ' ' + description) });
+    // Toolkit IDs can differ from their tool prefix (googlecalendar vs google_calendar).
+    const toolkit = normalize(toolkitFor?.(name) ?? '');
+    entries.push({ tool, toolkit, search: normalize([name, description, toolkit].join(' ')) });
   }
   return entries.sort((a, b) => a.tool.name < b.tool.name ? -1 : a.tool.name > b.tool.name ? 1 : 0);
 }
@@ -77,6 +85,8 @@ function indexTools(tools: ApprovedReadCatalog['tools']) {
 function page(entries: ReturnType<typeof indexTools>, query: string, start: number) {
   const terms = query.split(' ');
   const matches = entries.filter(({ search }) => terms.every(term => search.includes(term)));
+  // Prefer an advertised toolkit over incidental matches in other tools' descriptions.
+  matches.sort((a, b) => Number(b.toolkit === query) - Number(a.toolkit === query));
   const exact = matches.findIndex(({ tool }) => normalize(tool.name) === query);
   if (exact > 0) matches.unshift(...matches.splice(exact, 1));
   const tools: Tool[] = [];
@@ -94,8 +104,8 @@ function page(entries: ReturnType<typeof indexTools>, query: string, start: numb
 /** One turn, one host-selected managed family. The caller checks live access
  * to every page before publishing it and validates each resolved invocation
  * with the original managed reader. This index never runs or approves a read. */
-export function indexManaged(tools: ApprovedReadCatalog['tools'], toolkits: readonly string[] = []) {
-  const entries = indexTools(tools);
+export function indexManaged(tools: ApprovedReadCatalog['tools'], toolkits: readonly string[], toolkitFor?: ToolkitFor) {
+  const entries = indexTools(tools, toolkitFor);
   const listed = new Set<string>();
   const pages = new Map<string, { nextCursor: number | undefined }>();
 
