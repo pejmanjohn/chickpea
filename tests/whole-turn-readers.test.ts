@@ -138,13 +138,13 @@ test('the host can refuse before reading and a cancelled operation never reaches
   await assert.rejects(deferred(), /Unavailable Slack read/);
 });
 
-function pageService(page: (request: { cursor?: string }) => unknown) {
+function pageService(page: (request: { cursor?: string }) => unknown, channelId = channel) {
   return new SlackReadingService({
     gate: UNGATED_SLACK_READS,
     self: { botUserId: 'UBOT' },
     authority: {
       workspaceId: 'TDEMO', managementAgent: false, requesterSlackUserId: 'UREADER',
-      current: { channelId: channel, threadTs: ts, messageTs: '1750000060.000100' },
+      current: { channelId, threadTs: ts, messageTs: '1750000060.000100' },
       async assertActive() {},
       async conversation() { return undefined; },
       async isMember() { return false; },
@@ -241,4 +241,114 @@ test('a page whose metadata alone exceeds the bridge budget returns a structured
   assert(output.length <= 16_384);
   const result = JSON.parse(output);
   assert.deepEqual([result.status, result.code, result.messages], ['not_read', 'result_too_large', undefined]);
+});
+
+const web = 'Dweb_abcdefghijklmnop';
+const otherWeb = 'Dweb_ponmlkjihgfedcba';
+const webChatThread = { channelId: web, rootTs: ts };
+const threadReader = 'read_slack_thread';
+
+test('Web Chat offers only the standard thread reader and only for its own root', () => {
+  const host = {
+    service() { return assert.fail('opened a service'); },
+    execute() { return assert.fail('admitted a task'); },
+  };
+  const ordinary = wholeTurnReaders(host);
+  const scoped = wholeTurnReaders({ ...host, webChatThread });
+  assert.deepEqual(ordinary.tools.map(tool => tool.name), [...SLACK_READ_TOOL_NAMES]);
+  assert.deepEqual(scoped.tools, ordinary.tools.filter(tool => tool.name === threadReader));
+  const link = 'https://example.slack.com/archives/CORDERS/p1750000000000100';
+  assert(ordinary.prepare(threadReader, { link }, call));
+  for (const args of [{}, { channel: web }, { ts }]) {
+    assert.equal(ordinary.prepare(threadReader, args, call), undefined);
+    assert(scoped.prepare(threadReader, args, call));
+  }
+  assert(scoped.prepare(threadReader, { channel: web, ts, cursor: 'next', limit: 100 }, call));
+  for (const args of [
+    { channel }, { channel: otherWeb, ts }, { ts: '1750000060.000100' }, { channel: web, ts: 'invalid' },
+    { channel: null }, { ts: '' }, { link }, { channel: web, ts, link }, { extra: true },
+    { cursor: ' ' }, { cursor: 'x'.repeat(1_025) }, { limit: 0 }, { limit: 101 }, { limit: '1' },
+  ]) assert.equal(scoped.prepare(threadReader, args, call), undefined, JSON.stringify(args));
+  assert.equal(scoped.prepare('read_slack_channel', { channel: web }, call), undefined);
+  assert.equal(scoped.prepare('lookup_slack_user', { user: 'UREADER' }, call), undefined);
+  for (const invalid of [
+    { webChatThread: { channelId: channel, rootTs: ts } }, { webChatThread: { channelId: web, rootTs: '' } },
+    { webChatThread, reviewWithoutRead: () => true }, { webChatThread, canvas: { workspaceId: 'TDEMO', service: host.service } },
+  ]) assert.throws(() => wholeTurnReaders({ ...host, ...invalid }), /Unavailable Web Chat thread/);
+});
+
+test('Web Chat fills the original root lazily and keeps ordinary paging and failed reads', async () => {
+  const events: unknown[] = [];
+  const route = { ...webChatThread };
+  const catalog = wholeTurnReaders({
+    webChatThread: route,
+    async service() {
+      events.push('service');
+      return pageService(request => {
+        events.push(request);
+        return { ok: true, messages: [], ...(!request.cursor ? { response_metadata: { next_cursor: 'second' } } : {}) };
+      }, web);
+    },
+    async execute({ name, callId, read }) {
+      events.push([name, callId]);
+      return { output: await read(), more: true };
+    },
+  });
+  route.channelId = otherWeb;
+  route.rootTs = '1750000060.000100';
+  async function request(callId: string, args: Record<string, unknown>) {
+    const count = events.length;
+    const execute = catalog.prepare(threadReader, args, { ...call, callId });
+    assert(execute);
+    assert.equal(events.length, count);
+    return JSON.parse((await execute(new AbortController().signal)).output);
+  }
+  assert.equal(events.length, 0);
+  const first = await request('first', { limit: 1 });
+  assert.deepEqual([first.status, first.conversation, first.threadTs], ['ok', { id: web, kind: 'dm', current: true }, ts]);
+  assert.equal(typeof first.nextCursor, 'string');
+  const second = await request('next', { channel: web, ts, limit: 3, cursor: first.nextCursor });
+  assert.equal(second.status, 'ok');
+  const failure = await request('bad', { cursor: 'invalid' });
+  assert.deepEqual([failure.status, failure.code], ['not_read', 'invalid_cursor']);
+  assert.deepEqual(events, [
+    [threadReader, 'first'], 'service', { channel: web, ts, limit: 1 },
+    [threadReader, 'next'], { channel: web, ts, limit: 3, cursor: 'second' },
+    [threadReader, 'bad'],
+  ]);
+});
+
+test('only complete or partial results from this exact Web Chat thread reach screening', async () => {
+  const conversation = { id: web, kind: 'dm', current: true };
+  const screened: unknown[] = [];
+  const service = pageService(() => assert.fail('unexpected page request'), web);
+  const catalog = wholeTurnReaders({
+    webChatThread,
+    async service() { return service; },
+    async execute({ read }) {
+      screened.push(JSON.parse(await read()));
+      return { output: 'screened', more: true };
+    },
+  });
+  function run(result: Record<string, unknown>) {
+    service.readThread = async () => result;
+    const execute = catalog.prepare(threadReader, {}, call);
+    assert(execute);
+    return execute(new AbortController().signal);
+  }
+  for (const status of ['ok', 'partial']) {
+    const page = { status, threadTs: ts, conversation, messages: [] };
+    assert.equal((await run(page)).output, 'screened');
+    for (const changed of [
+      { threadTs: '1750000060.000100' }, { conversation: null }, { conversation: { ...conversation, id: otherWeb } },
+      { conversation: { ...conversation, kind: 'channel' } }, { conversation: { ...conversation, current: false } },
+      { conversation: { ...conversation, current: 'true' } },
+    ]) await assert.rejects(run({ ...page, ...changed }), /Unavailable Web Chat thread/);
+    assert.deepEqual(screened.splice(0), [page]);
+  }
+  await assert.rejects(run({ status: 'unknown', threadTs: ts, conversation }), /Unavailable Web Chat thread/);
+  for (const extra of [{ messages: [{}] }, { conversation: null }, { threadTs: '' }]) {
+    await assert.rejects(run({ status: 'not_read', ...extra }), /Unavailable Web Chat thread/);
+  }
+  assert.deepEqual(screened, []);
 });

@@ -468,6 +468,9 @@ for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read
       let allowed = true;
       let beforeRead = () => {};
       let afterRead = () => {};
+      assert.throws(() => workspaceSlackReaders(context, {
+        webChatThreadOnly: true, authorized: async () => true, execute: () => assert.fail(),
+      }), /Unavailable Web Chat thread/);
       const catalog = workspaceSlackReaders(context, {
         includeCanvas: name === 'read_slack_canvas',
         authorized: async () => allowed,
