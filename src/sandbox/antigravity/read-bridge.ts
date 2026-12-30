@@ -4,7 +4,9 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 
 import { bindNativeTools } from '../../agents/native-tool-name.ts';
-import { bridgeRequestLimit, MAX_READS, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply } from './read-catalog.ts';
+import {
+  bridgeRequestLimit, checkedRead, MAX_READS, readText, type ApprovedReadCatalog, type ExecuteRead, type ReviewReply,
+} from './read-catalog.ts';
 
 export type { ApprovedReadCatalog } from './read-catalog.ts';
 
@@ -96,12 +98,12 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
   const credential = Buffer.from('Bearer ' + token);
   const stop = new AbortController();
   const signal = AbortSignal.any([stop.signal, lifetime, AbortSignal.timeout(120_000)]);
-  const validText = (text: unknown) => typeof text === 'string' && text.trim() && text.length <= 16_384 &&
-    !text.includes(token) && !text.includes(path);
+  const validText = (text: unknown) => readText(text) && !text.includes(token) && !text.includes(path);
   const calls = new Set<string>();
   let pending: { id: string; alias: string; args: Data; execute: ExecuteRead } | undefined;
   let stage: 'ready' | 'permitted' | 'reading' | 'released' | 'done' = 'ready';
   let approval: string | ReviewReply | undefined = reviewWithoutRead;
+  let replyOnly = false;
   let requests = 0;
 
   function ready() {
@@ -151,7 +153,7 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
   function complete(toolId: string) {
     if (signal.aborted || stage !== 'released' || pending?.id !== toolId) return false;
     pending = undefined;
-    stage = typeof approval === 'string' || calls.size === maxReads ? 'done' : 'ready';
+    stage = replyOnly ? 'done' : 'ready';
     return true;
   }
 
@@ -202,15 +204,13 @@ async function openCatalog(catalog: ApprovedReadCatalog, access: Access, maxRead
       if (!permitted || permitted !== pending || stage !== 'permitted' || params?.name !== permitted.alias ||
           !isDeepStrictEqual(argumentsOf(params.arguments), permitted.args)) return refuse();
       stage = 'reading';
-      const result = await permitted.execute(signal);
-      const { output, expectedReply, reviewReply } = result;
-      if (result.more === true) {
-        if (expectedReply !== undefined || reviewReply !== undefined || calls.size >= maxReads) return refuse();
-      } else if (reviewReply !== undefined) {
-        if (typeof reviewReply !== 'function' || expectedReply !== undefined || result.more !== undefined) return refuse();
-      } else if (result.more !== undefined || !validText(expectedReply)) return refuse();
-      if (!validText(output) || !await allowed() || res.destroyed) return refuse();
-      approval = expectedReply ?? reviewReply;
+      const result = checkedRead(await permitted.execute(signal), maxReads - calls.size);
+      if (!result || !validText(result.output) ||
+          typeof result.approval === 'string' && !validText(result.approval) ||
+          !await allowed() || res.destroyed) return refuse();
+      const { output, next } = result;
+      approval = result.approval;
+      replyOnly = next === 'reply';
       stage = 'released';
       return reply({ result: { content: [{ type: 'text', text: output }] } });
     } catch {

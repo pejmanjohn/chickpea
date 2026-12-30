@@ -12,13 +12,36 @@ type Data = Record<string, unknown>;
 /** Check the complete terminal answer with the host, without performing more work. */
 export type ReviewReply = (text: string, signal: AbortSignal) => boolean | Promise<boolean>;
 type ReadResult = { output: string } & (
-  | { expectedReply: string; more?: never; reviewReply?: never }
-  | { more: true; expectedReply?: never; reviewReply?: never }
-  // The agent can finish here or ask for another read. Each new read
-  // replaces this check, so bind it to all evidence needed for the answer.
-  | { reviewReply: ReviewReply; expectedReply?: never; more?: never }
+  | { expectedReply: string; more?: never; reviewReply?: never; replyOnly?: never }
+  | { more: true; expectedReply?: never; reviewReply?: never; replyOnly?: never }
+  // Unless replyOnly is set the agent can ask for another read. Each new
+  // read replaces this check, so bind it to all evidence needed for the answer.
+  | { reviewReply: ReviewReply; replyOnly?: true; expectedReply?: never; more?: never }
 );
 export type ExecuteRead = (signal: AbortSignal) => Promise<ReadResult>;
+
+export function readText(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && value.length <= 16_384;
+}
+
+// Check the same result contract at every layer, before releasing output
+// or wrapping a child decision in an additional host review.
+export function checkedRead(result: ReadResult, remainingAfter: number) {
+  const { output, more, expectedReply, reviewReply, replyOnly } = result;
+  if (!readText(output)) return;
+  if (more === true && remainingAfter > 0 && expectedReply === undefined &&
+      reviewReply === undefined && replyOnly === undefined) {
+    return { output, next: 'read', approval: undefined } as const;
+  }
+  if (more !== undefined) return;
+  if (typeof reviewReply === 'function' && expectedReply === undefined &&
+      (replyOnly === true || replyOnly === undefined)) {
+    return { output, next: replyOnly || !remainingAfter ? 'reply' : 'either', approval: reviewReply } as const;
+  }
+  if (reviewReply === undefined && replyOnly === undefined && readText(expectedReply)) {
+    return { output, next: 'reply', approval: expectedReply } as const;
+  }
+}
 
 /** The host supplies reviewed declarations and validates each proposed
  * operation against the current turn. Preparing is synchronous and has no
