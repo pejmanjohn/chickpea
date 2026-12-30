@@ -3886,7 +3886,7 @@ function v3RepairRequired(presentation: SlackRunPresentationV3): boolean {
 
 // An acknowledged opening status may already be visible. A suggested
 // plan carries no native task chunks until one of its tasks changes.
-function allowsFirstWorkspacePost(p: SlackRunPresentationV3, operationId: string): boolean {
+export function allowsFirstWorkspacePost(p: SlackRunPresentationV3, operationId: string): boolean {
   const { agentSession: session, currentActivity: activity, progressiveEligibility: eligibility } = p;
   return isDeepStrictEqual(p.compatibility, { sourceSchemaVersion: 3 }) &&
     (p.owner.kind === 'agent_app' || p.owner.kind === 'selected_agent') &&

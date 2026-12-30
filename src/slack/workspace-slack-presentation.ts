@@ -28,15 +28,15 @@ function requireState(ok: unknown): asserts ok {
 
 /** Render the approved checkpoint for the speaker chosen at admission.
  * The owner supplies the checked installation and its ordinary public URL. */
-export function projectPost(
-  job: Job, presentation: Presentation, text: string, operationId: string,
+export function projectWorkspaceAnswer(
+  job: Job, presentation: Presentation, text: string,
   { publicUrl, installationId }: InstallationScope & { publicUrl: string | undefined },
 ) {
   const { id, runId, turn, assignment } = job;
   const { workspaceId, channelId, threadTs, userId, messageTs, speaker } = turn;
   const { agent } = assignment;
   const { owner } = presentation;
-  requireState(installationId && operationId.trim() && runId && runId === presentation.runId &&
+  requireState(installationId && runId && runId === presentation.runId &&
     id === presentation.turnJobId && id === `msg:${channelId}:${messageTs}` &&
     workspaceId === assignment.workspaceId && channelId === assignment.channelId &&
     !isWebConversationId(channelId) && slackConversationKind(turn) !== 'mpim' &&
@@ -72,9 +72,19 @@ export function projectPost(
   const approvedOutput = canonicalSlackReplyText(text, 'markdown');
   requireState(approvedOutput === text && slackMarkdownPartFits(approvedOutput) &&
     same(slackReplyParts(approvedOutput, 'markdown'), [approvedOutput]));
-  const rendered = renderSlackReplyPart(approvedOutput, 'markdown', {
-    footer: { agentName: sender.agentName, agentId: agent.id, modelLabel, publicUrl },
-  });
+  const footer = { agentName: sender.agentName, agentId: agent.id, modelLabel, publicUrl };
+  return { sender, approvedOutput, footer };
+}
+
+export function projectPost(
+  job: Job, presentation: Presentation, text: string, operationId: string,
+  scope: InstallationScope & { publicUrl: string | undefined },
+) {
+  requireState(operationId.trim());
+  const { sender, approvedOutput, footer } = projectWorkspaceAnswer(job, presentation, text, scope);
+  const { channelId, threadTs } = job.turn;
+  const { owner } = presentation;
+  const rendered = renderSlackReplyPart(approvedOutput, 'markdown', { footer });
   requireState(rendered.text && rendered.blocks?.length === 2 &&
     same(rendered.blocks[0], { type: 'markdown', text: approvedOutput }) && rendered.blocks[1]?.type === 'context');
   const method = 'slack_chat_post_message' as const;
