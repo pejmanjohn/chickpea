@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
+import { isDeepStrictEqual as same } from 'node:util';
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
 import { antigravityModel, antigravityModelId } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
+import { sha256HexNode } from '../src/security/digest.ts';
+import { agentAvatarUrl } from '../src/slack/agent-presence/avatar-assets.ts';
+import { selectSlackPresentationOwner, slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts';
+import type { SlackPresentationMutation } from '../src/slack/run-presentations.ts';
+import { slackAgentThreadKey } from '../src/slack/thread-key.ts';
+import { slackClientMessageId } from '../src/slack/transport/message-id.ts';
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
+import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
 import { workspaceTurnKeyFor } from '../src/slack/workspace-turn-host.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
@@ -15,6 +23,7 @@ import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
 import { shadowRunExecutionId } from '../src/work/lifecycle.ts';
+import { opaqueId } from '../src/work/opaque-id.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
@@ -22,10 +31,14 @@ import { createSlackOwner } from './helpers/slack-owner.ts';
 const counts = { inputTokens: 8, outputTokens: 3, totalTokens: 11, cacheReadTokens: 2, cacheWriteTokens: 0 };
 type Observation = Parameters<typeof reconcile>[0];
 
-async function fixture(t: TestContext, direct = false, ownBot = false) {
+const origin = 'https://chickpea.example.invalid';
+
+async function fixture(t: TestContext, direct = false, ownBot = false, withReply = false) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
-  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, tenancy);
+  const env = scopeInstallationEnv({
+    CHICKPEA_TENANCY: 'installation', ...(withReply && { SLACK_TAG_PUBLIC_URL: origin }),
+  }, tenancy);
   configureInstallationAdmission(async () => 'admitted');
   configurePlatformFunding({
     ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
@@ -48,11 +61,34 @@ async function fixture(t: TestContext, direct = false, ownBot = false) {
   const userId = 'U2';
   const { membership } = identity.provisionSlackMember({ slackTeamId: workspaceId, slackUserId: userId }).resolution;
   assert.equal(membership.role, 'member');
-  const agent = config.createAgent({
+  let agent = config.createAgent({
     id: 'agent_reader', name: 'Reader', model: antigravityModel, instructions: 'Answer clearly.',
     creatorMembershipId: owner.membership.id, lifecycle: 'active', enabled: true,
     skills: [], mcpServers: [], apiConnections: [], repositories: [],
   });
+  if (withReply) {
+    const installed = config.ensureWorkspaceInstallation({
+      workspaceId, teamId: workspaceId, appId: 'AMAIN', botUserId: 'UBOT', transportMode: 'direct',
+    });
+    config.updateWorkspaceInstallation(workspaceId, { health: 'healthy' }, installed.revision);
+    // A live Agent app can still be represented by Chickpea in the main DM.
+    const installedAt = Date.now() - 120_000;
+    agent = config.updateAgent(agent.id, {
+      slackPresence: {
+        kind: 'agent_app', requestedHandle: 'reader', normalizedHandle: 'reader',
+        desiredState: 'active', health: 'healthy', avatar: agent.slackPresence!.avatar,
+        app: { state: 'active', at: installedAt, installedAt, installedBy: 'U1',
+          app: { appId: 'A0AGENT1', clientId: '1.client' }, icon: 'agent_avatar', botUserId: 'UAGENT' },
+      },
+    }, agent.revision);
+    if (!direct) {
+      config.putChannel({ workspaceId, channelId: 'C1', label: 'team', lifecycle: 'active' }, 0);
+      config.putAgentChannelGrant({
+        workspaceId, channelId: 'C1', agentId: agent.id, status: 'active',
+        createdByMembershipId: owner.membership.id, channelLabel: 'team', channelIsPrivate: false,
+      }, 0);
+    }
+  }
   const selected = {
     kind: 'subscription' as const, installationId: tenancy.installationId, workspaceId,
     profileRef: 'profile', profileGeneration: 'one', selectionRevision: 's1',
@@ -67,6 +103,9 @@ async function fixture(t: TestContext, direct = false, ownBot = false) {
     workspaceId, channelId, userId, actorMembershipId: membership.id,
     speaker: ownBot ? { kind: 'own_bot', botUserId: 'UAGENT' } : { kind: 'chickpea_as_agent' },
     messageTs: Math.floor(at / 1000) + '.000000', threadTs: (Math.floor(at / 1000) - 1) + '.000000',
+    ...(withReply && ownBot && { interactionIntent: {
+      disposition: 'work', reason: 'substantive_request', checklist: ['Check details', 'Summarize'],
+    } }),
     ...(direct ? { channelType: 'im', source: 'dm_message', contextMode: 'dm_history', sessionThreadTs: 'dm' }
       : { channelType: 'channel' }),
   });
@@ -81,11 +120,16 @@ async function fixture(t: TestContext, direct = false, ownBot = false) {
   job.evtKey = 'evt:' + turn.eventId;
   job.id = job.msgKey = 'msg:' + channelId + ':' + turn.messageTs;
   const sourceVisibility = direct ? 'private' : 'public';
-  const { run } = work.admitShadowRun(prepareSlackShadowAdmission({
+  const admission = prepareSlackShadowAdmission({
     turn, assignment, sourceVisibility, admittedAt: at, executionAuthority: 'ledger',
-  }));
-  const runId = job.runId = run.id;
-  assert(db.transaction(() => turnJobs.enqueueInTransaction(job)));
+  });
+  const runId = job.runId = admission.run.id;
+  if (withReply) {
+    admitVisible(stores, job, admission, tenancy.installationId);
+  } else {
+    work.admitShadowRun(admission);
+    assert(db.transaction(() => turnJobs.enqueueInTransaction(job)));
+  }
   const claim = (claimedAt: number) => work.claimNextInteractiveRun({
     ownerId: 'driver', authorityEpoch: 1, claimedAt, leaseDurationMs: 60_000,
   });
@@ -126,7 +170,7 @@ async function fixture(t: TestContext, direct = false, ownBot = false) {
     assert.equal(turnJobs.runnerView(job.id).status, 'recovery_required');
     assert.equal(work.getRun(runId)?.status, 'recovery_required');
   };
-  return { request, expire, grant, receipt, answer, selected, detail, snapshot, recorder, executionId, agent, db };
+  return { request, expire, grant, receipt, answer, selected, detail, snapshot, recorder, executionId, agent, db, job };
 }
 
 test('a held turn can reconcile usage after more than a page of lease renewals', async t => {
@@ -261,5 +305,374 @@ for (const usage of [null, { ...counts, outputTokens: null },
     assert.equal(row?.totalTokens, usage?.totalTokens ?? null);
     assert.equal(row?.cacheReadTokens, usage?.cacheReadTokens ?? null);
     assert.equal(row?.outputTokens, null);
+  });
+}
+
+function admitVisible(
+  stores: Observation['stores'], job: ReturnType<typeof turnJob>,
+  admission: ReturnType<typeof prepareSlackShadowAdmission>, installationId: string,
+) {
+  const { turn, assignment, id, evtKey, msgKey } = job;
+  const { workspaceId, channelId, messageTs, threadTs, userId, speaker } = turn;
+  const { agent } = assignment;
+  const { slack, work, turnJobs, presentations, config } = stores;
+  const runId = admission.run.id;
+  const threadKey = slackAgentThreadKey(turn, assignment);
+  const installation = config.getWorkspaceInstallation(workspaceId);
+  assert(installation && speaker && agent.slackPresence);
+  const owner = selectSlackPresentationOwner({
+    agentId: agent.id, agentName: agent.name, speaker, slackPresence: agent.slackPresence,
+    installationHealth: installation.health, conversationKind: turn.channelType === 'im' ? 'im' : 'channel',
+    avatarUrl: agentAvatarUrl(origin, agent.id, agent.slackPresence.avatar.revision, installationId),
+  });
+  const sessionGeneration = slackSessionGenerationFromTimestamp(messageTs);
+  const activity = opaqueId('activity', runId + ':' + id + ':1');
+  const result = slack.admitCanonical({
+    evtKey, msgKey, admission, threadKey, turnJob: job,
+    presentation: {
+      ...(turn.interactionIntent?.disposition === 'work' && { taskLabels: turn.interactionIntent.checklist }),
+      schemaVersion: 3, sessionGeneration, owner, root: { workspaceId, channelId, threadTs, requesterUserId: userId },
+      currentActivity: {
+        kind: 'preparing', action: 'Thinking', object: 'the request', family: 'unknown', phase: 'thinking',
+        generation: sessionGeneration, sequence: 1, operation: { operationId: activity, certainty: 'pending' },
+      },
+    },
+  }, work, turnJobs, presentations);
+  assert(result.claimed);
+  slack.setActiveWork(threadKey, id, true);
+  if (!turn.interactionIntent && turn.channelType !== 'im') {
+    turnJobs.recordInteractionIntent(id, { disposition: 'reply', reason: 'classifier_fallback' });
+  }
+  turnJobs.recordSlackInteractionProgress(id, {
+    acknowledgment: { channelId, messageTs, name: 'eyes', created: true, cleanup: 'pending' },
+  });
+  function move(mutation: SlackPresentationMutation) {
+    const current = presentations.get(runId);
+    assert(current?.schemaVersion === 3);
+    assert.equal(presentations.transition({
+      runId, mutation, workBindingGeneration: current.workBindingGeneration, runFencingToken: current.runFencingToken,
+      expectedProjectionVersion: current.projectionVersion, expectedStreamState: current.stream.state,
+    }).outcome, 'applied');
+  }
+  const operationId = 'session_' + sha256HexNode(runId + ':processing:1').slice(0, 24);
+  move({ kind: 'set_agent_session_desired', operationId, desired: 'processing' });
+  move({ kind: 'record_agent_session_receipt', operationId, certainty: 'acknowledged', acknowledged: 'processing' });
+  move({ kind: 'select_activity_projection', surface: 'assistant_status' });
+  move({ kind: 'record_activity_receipt', operationId: activity, certainty: 'acknowledged' });
+}
+
+type Publication = Parameters<typeof publish>[0];
+
+async function visibleSlack(t: TestContext, ownBot = false, direct = false) {
+  const held = await fixture(t, direct, ownBot, true);
+  const { request, db, job, grant, answer, agent } = held;
+  const { binding: { target, receipt }, stores, runId } = request;
+  const { turn: { channelId, threadTs }, assignment } = job;
+  const threadKey = slackAgentThreadKey(job.turn, assignment);
+  const completedAt = Date.now();
+  const ts = Math.floor(completedAt / 1000) + '.000001';
+  const operationId = 'terminal_' + sha256HexNode(runId + ':first-post').slice(0, 24);
+  const method = 'slack_chat_post_message';
+  const approvedOutput = answer.text;
+  const avatar = agentAvatarUrl(origin, agent.id, agent.slackPresence!.avatar.revision, 'installation_1');
+  const renderedPayload = JSON.stringify({ method, payload: {
+    channel: channelId, thread_ts: threadTs, text: approvedOutput,
+    blocks: [
+      { type: 'markdown', text: approvedOutput },
+      { type: 'context', elements: [{ type: 'mrkdwn',
+        text: 'Reader | ' + antigravityModel + ' | <' + origin + '/admin/agents/agent_reader|Configure>' }] },
+    ],
+    client_msg_id: slackClientMessageId(operationId),
+    ...(!ownBot && { username: 'Reader', icon_url: avatar }),
+  } });
+  const digest = sha256HexNode(JSON.stringify({ method, approvedOutput, renderedPayload }));
+  db.exec('CREATE TEMP TABLE publication (id INTEGER PRIMARY KEY CHECK (id = 1), digest TEXT NOT NULL)');
+  const committed = () => db.get('SELECT digest FROM publication')?.digest;
+  const posts: string[] = [];
+  let claims = 0;
+  const deliveryRef = 'slack:' + channelId + ':' + ts;
+  function permission(): Publication {
+    const current: Publication['publicationHost']['currentInTransaction'] = (subject, recorded) =>
+      same(subject, target) && same(recorded, receipt) && !committed();
+    return {
+      ...request, completedAt, leaseOwner: 'publisher',
+      publicationHost: {
+        currentInTransaction: current,
+        current: async subject => same(subject, target) ? structuredClone(grant) : undefined,
+        readSettlement: async subject => same(subject, target)
+          ? { kind: 'settled', receipt: structuredClone(receipt), answer: structuredClone(answer) } : undefined,
+      },
+      consumeInTransaction(subject, recorded, renderDigest, sealedAt) {
+        claims++;
+        return current(subject, recorded) && sealedAt === completedAt && renderDigest === digest &&
+          db.run('INSERT OR IGNORE INTO publication VALUES (1, ?)', renderDigest).changes === 1;
+      },
+      async post(body) {
+        posts.push(body);
+        return { method, deliveryRef };
+      },
+    };
+  }
+  const snapshot = () => ({
+    ...held.snapshot(), usage: held.detail(), publication: committed(), active: stores.slack.isActiveWork(threadKey),
+    presentation: stores.presentations.get(runId), queue: db.get('SELECT * FROM turn_jobs WHERE id = ?', job.id),
+    claims: db.all('SELECT * FROM slack_claims ORDER BY key'), content: db.all('SELECT ref FROM ledger_content ORDER BY ref'),
+  });
+  held.expire();
+  assert.equal(await reconcile(request), 'recorded');
+  return { ...held, snapshot, permission, claims: () => claims, posts, digest, renderedPayload, completedAt,
+    operationId, deliveryRef, ts, committed };
+}
+
+for (const surface of ['Agent app', 'selected Agent in channel', 'selected Agent in main DM']) {
+  test('two observers publish one measured Slack reply as the ' + surface, async t => {
+    const own = surface === 'Agent app';
+    const w = await visibleSlack(t, own, surface === 'selected Agent in main DM');
+    const before = w.snapshot();
+    const { runId, stores: { work } } = w.request;
+    assert(before.active && before.presentation?.schemaVersion === 3);
+    assert.equal(before.presentation.owner.kind, own ? 'agent_app' : 'selected_agent');
+    assert.equal(before.queue?.status, 'recovery_required');
+    const results = await Promise.all([publish(w.permission()), publish(w.permission())]);
+    assert.deepEqual(results.sort(), ['delivered', undefined]);
+    const done = w.snapshot();
+    assert.equal(w.claims(), 1);
+    assert.equal(done.publication, w.digest);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+    assert.equal(done.queue?.status, 'done');
+    assert.equal(done.queue?.delivered, 1);
+    assert.equal(done.queue?.attempts, 1);
+    assert(!done.active);
+    assert.deepEqual(done.claims, before.claims);
+    assert.deepEqual(done.usage, before.usage);
+    assert.equal(done.usage.measurements[0]?.billingRunId, runId);
+    assert.equal(done.usage.measurements[0]?.runExecutionId, w.executionId);
+    assert.equal(done.executions.length, 1);
+    assert.equal(done.executions[0]?.rawSettlementStatus, 'whole_turn_succeeded');
+    assert.equal(done.executions[0]?.finishedAt, w.completedAt);
+    assert.equal(done.run?.status, 'settled');
+    assert.equal(done.run?.deliveryStatus, 'delivered');
+    assert.equal(done.run?.deliveryRef, w.deliveryRef);
+    assert.equal(done.run?.terminalDisposition, 'succeeded');
+    assert(done.run?.renderedPayloadRef && done.run.policyApprovedOutputRef);
+    assert.equal(work.getContent(done.run.renderedPayloadRef)?.body, w.renderedPayload);
+    assert.equal(work.getContent(done.run.policyApprovedOutputRef)?.body, w.answer.text);
+    const p = done.presentation;
+    assert(p?.schemaVersion === 3);
+    assert.deepEqual(p.owner, before.presentation.owner);
+    assert.equal(p.stream.state, 'artifact_delivered');
+    assert.equal(p.stream.messageTs, w.ts);
+    assert.deepEqual(p.terminalDelivery, {
+      state: 'intended', result: 'answer', operation: { operationId: w.operationId, certainty: 'acknowledged' },
+    });
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), done);
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+for (const decision of [
+  { disposition: 'ignore', reason: 'pure_ack' },
+  { disposition: 'react_only', reason: 'pure_ack', reaction: 'agreement', target: 'trigger' },
+  { disposition: 'reply', reason: 'classifier_fallback' },
+  { disposition: 'work', reason: 'substantive_request', checklist: ['Check details', 'Send files'] },
+] as const) {
+  test('a late ' + decision.disposition + ' decision cannot replace the original Slack work plan', async t => {
+    const w = await visibleSlack(t, true);
+    const { turnJobs } = w.request.stores;
+    const progress = turnJobs.recordInteractionIntent(w.job.id, decision.disposition === 'work'
+      ? { ...decision, checklist: [...decision.checklist] } : decision);
+    assert.deepEqual(progress?.interactionIntent, decision);
+    const before = w.snapshot();
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), before);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.posts, []);
+  });
+}
+
+test('a different host receipt cannot authorize publication of the measured answer', async t => {
+  const w = await visibleSlack(t);
+  const before = w.snapshot();
+  const permission = w.permission();
+  let read = false;
+  permission.publicationHost.readSettlement = async () => {
+    read = true;
+    return { kind: 'settled', receipt: { ...w.receipt, receiptId: 'another' }, answer: w.answer };
+  };
+  assert.equal(await publish(permission), undefined);
+  assert(read);
+  assert.deepEqual(w.snapshot(), before);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
+});
+
+for (const phase of ['claim', 'acknowledgement'] as const) {
+  test('lost confirmation of the Slack ' + phase + ' commit cannot lead to another post', async t => {
+    const w = await visibleSlack(t);
+    const before = w.snapshot();
+    const transaction: typeof w.db.transaction = w.db.transaction.bind(w.db);
+    let lost = false;
+    const confirmed = phase === 'acknowledgement';
+    w.db.transaction = <T>(fn: () => T): T => {
+      const result = transaction(fn);
+      if (!lost && w.committed() && (!confirmed ||
+          w.db.get('SELECT delivered FROM turn_jobs WHERE id = ?', w.job.id)?.delivered === 1)) {
+        lost = true;
+        throw new Error('Lost the return from a committed transaction');
+      }
+      return result;
+    };
+    assert.equal(await publish(w.permission()), undefined);
+    assert(lost);
+    const after = w.snapshot();
+    assert.equal(after.publication, w.digest);
+    assert.equal(after.run?.deliveryStatus, confirmed ? 'delivered' : 'pending');
+    assert.equal(after.run?.deliveryRef, confirmed ? w.deliveryRef : null);
+    assert.equal(after.queue?.status, confirmed ? 'done' : 'recovery_required');
+    assert.equal(after.active, !confirmed);
+    assert.deepEqual(after.usage, before.usage);
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), after);
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.posts, confirmed ? [w.renderedPayload] : []);
+  });
+}
+
+test('a later turn on the same thread during observation prevents a Slack claim', async t => {
+  const w = await visibleSlack(t);
+  const before = w.snapshot();
+  const permission = w.permission();
+  const read = permission.publicationHost.readSettlement;
+  const { stores: { turnJobs } } = w.request;
+  const turn = { ...w.job.turn, messageTs: w.ts, eventId: 'Ev_later' };
+  const id = 'msg:' + turn.channelId + ':' + turn.messageTs;
+  let enqueued = false;
+  permission.publicationHost.readSettlement = async target => {
+    const result = await read(target);
+    enqueued = turnJobs.enqueue({
+      id, msgKey: id, evtKey: 'evt:' + turn.eventId, runId: 'run_later', executionAuthority: 'ledger',
+      turn, assignment: w.job.assignment,
+    });
+    return result;
+  };
+  assert.equal(await publish(permission), undefined);
+  assert(enqueued);
+  assert.equal(turnJobs.getPendingByRunId('run_later')?.id, id);
+  assert.deepEqual(w.snapshot(), before);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.posts, []);
+});
+
+for (const fault of ['different channel', 'stale timestamp', 'expired lease', 'lost response'] as const) {
+  test('the original Slack post stays pending without replay on ' + fault, async t => {
+    const w = await visibleSlack(t, true);
+    const before = w.snapshot();
+    const permission = w.permission();
+    const post = permission.post;
+    let clock = Date.now();
+    permission.now = () => clock;
+    permission.post = async body => {
+      const result = await post(body);
+      if (fault === 'different channel') return { ...result, deliveryRef: 'slack:C_OTHER:' + w.ts };
+      const { channelId, messageTs } = w.job.turn;
+      if (fault === 'stale timestamp') return { ...result, deliveryRef: 'slack:' + channelId + ':' + messageTs };
+      if (fault === 'lost response') throw new Error('No confirmation');
+      clock += 60_000;
+      return result;
+    };
+    assert.equal(await publish(permission), undefined);
+    const after = w.snapshot();
+    assert.equal(after.publication, w.digest);
+    assert.equal(after.run?.status, 'response_ready');
+    assert.equal(after.run?.deliveryStatus, 'pending');
+    assert.equal(after.run?.deliveryRef, null);
+    assert.equal(after.queue?.status, 'recovery_required');
+    assert.equal(after.queue?.attempts, 1);
+    assert.equal(after.queue?.delivered, 0);
+    assert(after.active && after.presentation?.schemaVersion === 3);
+    assert.equal(after.presentation.stream.state, 'fallback');
+    assert.equal(after.presentation.stream.messageTs, undefined);
+    assert.deepEqual(after.presentation.terminalDelivery, {
+      state: 'intended', result: 'answer', operation: { operationId: w.operationId, certainty: 'pending' },
+    });
+    assert.deepEqual(after.usage, before.usage);
+    assert.equal(await publish(w.permission()), undefined);
+    assert.deepEqual(w.snapshot(), after);
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+for (const change of ['reaction cleanup', 'follow-up', 'installation update', 'Stop', 'fold'] as const) {
+  test('a ' + change + ' during a Slack post preserves its confirmed receipt', async t => {
+    const w = await visibleSlack(t, true);
+    const { request: { stores, runId }, job, db } = w;
+    const { workspaceId, channelId, messageTs } = job.turn;
+    const key = slackAgentThreadKey(job.turn, job.assignment);
+    const original = w.detail();
+    const permission = w.permission();
+    const post = permission.post;
+    let saved: ReturnType<typeof w.snapshot> | undefined;
+    permission.post = async body => {
+      const result = await post(body);
+      if (change === 'reaction cleanup') {
+        stores.turnJobs.recordSlackInteractionProgress(job.id, {
+          acknowledgment: { channelId, messageTs, name: 'eyes', created: true, cleanup: 'done' },
+        });
+      } else if (change === 'follow-up') {
+        const turn = { ...job.turn, messageTs: w.ts, eventId: 'Ev_later' };
+        const id = 'msg:' + channelId + ':' + w.ts;
+        assert(stores.turnJobs.enqueue({
+          id, msgKey: id, evtKey: 'evt:' + turn.eventId, runId: 'run_later', executionAuthority: 'ledger',
+          turn, assignment: job.assignment,
+        }));
+        stores.slack.setActiveWork(key, id, true);
+      } else if (change === 'installation update') {
+        const current = stores.config.getWorkspaceInstallation(workspaceId)!;
+        stores.config.updateWorkspaceInstallation(workspaceId, { health: 'needs_attention' }, current.revision);
+      } else if (change === 'Stop') {
+        db.run('UPDATE turn_jobs SET stop_notice_at = ? WHERE id = ?', Date.now(), job.id);
+      } else {
+        db.run("UPDATE turn_jobs SET fold_json = '{}' WHERE id = ?", job.id);
+      }
+      saved = w.snapshot();
+      return result;
+    };
+    const keepHeld = change === 'Stop' || change === 'fold';
+    assert.equal(await publish(permission), keepHeld ? undefined : 'delivered');
+    assert(saved);
+    const after = w.snapshot();
+    assert.equal(after.run?.deliveryRef, w.deliveryRef);
+    assert.equal(after.run?.deliveryStatus, 'delivered');
+    assert.equal(after.run?.status, 'settled');
+    assert.equal(after.presentation?.stream.messageTs, w.ts);
+    assert.deepEqual(after.usage, original);
+    assert.equal(after.queue?.status, keepHeld ? 'recovery_required' : 'done');
+    assert.equal(after.active, keepHeld || change === 'follow-up');
+    assert.equal(after.queue?.progress_json, saved.queue?.progress_json);
+    if (keepHeld) assert.deepEqual(after.queue, saved.queue);
+    if (change === 'follow-up') assert(stores.turnJobs.getPendingByRunId('run_later'));
+    if (change === 'reaction cleanup') {
+      assert.equal(stores.turnJobs.getProgress(job.id)?.slackInteraction?.acknowledgment?.cleanup, 'done');
+    }
+    if (change === 'installation update') {
+      assert.equal(stores.config.getWorkspaceInstallation(workspaceId)?.health, 'needs_attention');
+    }
+    assert.equal(stores.work.listRunExecutions(runId).length, 1);
+    assert.deepEqual(w.posts, [w.renderedPayload]);
+  });
+}
+
+for (const text of ['@here Hello', 'x'.repeat(16_385)]) {
+  test('a Slack answer requiring ' + (text.length > 100 ? 'splitting' : 'rewriting') + ' stays held', async t => {
+    const w = await visibleSlack(t);
+    const before = w.snapshot();
+    w.answer.text = text;
+    assert.equal(await publish(w.permission()), undefined);
+    assert.equal(w.claims(), 0);
+    assert.deepEqual(w.posts, []);
+    assert.deepEqual(w.snapshot(), before);
   });
 }

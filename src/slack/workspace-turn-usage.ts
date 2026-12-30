@@ -146,7 +146,7 @@ function held(input: WorkspaceTurnRecovery, web: WebAccess | undefined, at: numb
   return { job, run, attempt, binding, actor: actor.binding, role: actor.membership.role, message: prepared.body };
 }
 
-type Purpose = 'usage' | 'web_reply';
+type Purpose = 'usage' | 'web_reply' | 'slack_reply';
 
 // Both callers run outside cached turn reads and handle failures as
 // unconfirmed. Compare the same admission, prepared input and receipt.
@@ -160,6 +160,7 @@ export async function observeHeldWorkspaceTurn(request: WorkspaceTurnRecovery, p
   const start = now();
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(memoryEpoch) || memoryEpoch < 1) return;
   const web = stores.work.getRun(runId)?.executionAuthority === 'legacy';
+  if (web && purpose === 'slack_reply') return;
   const access = web ? await webAccess(input, await stores.webChat()) : undefined;
   if ((web || purpose === 'web_reply') && !access) return;
   const db = stores.config.db;
