@@ -191,6 +191,15 @@ function envPublicUrl(env?: PlatformEnv): string | undefined {
   return raw ? raw.replace(/\/+$/, '') : undefined;
 }
 
+function storedPublicUrl(stored: string | undefined): string | undefined {
+  return stored ? stored.replace(/\/+$/, '') : undefined;
+}
+
+/** The same selection for an installation owner inside its synchronous transaction. */
+export function localSlackPublicUrl(env: PlatformEnv, settings: { getSetting(key: string): string | undefined }) {
+  return envPublicUrl(env) ?? storedPublicUrl(settings.getSetting(SLACK_SETTING_KEYS.publicUrl));
+}
+
 /**
  * Resolve the install's public origin: `SLACK_TAG_PUBLIC_URL` (env) → stored
  * `slack.publicUrl` → undefined. A caller holding its own settings (a request's
@@ -218,7 +227,7 @@ export async function resolveSlackPublicUrl(
   const settings = store ?? getSettingsStore(env);
   const stored = await settings.getSetting(SLACK_SETTING_KEYS.publicUrl);
   const value = stored
-    ? stored.replace(/\/+$/, '')
+    ? storedPublicUrl(stored)
     : identity ? await backfillCanonicalAdminOrigin(env, settings, identity) : undefined;
   if (!store) cachePublicUrl(key, value, now);
   return value;

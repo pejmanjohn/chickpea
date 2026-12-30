@@ -28,10 +28,12 @@ import { dmTurn } from './helpers/admission-fixture.ts';
 import { EVERY_PROVIDER_FUNDED } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
-async function heldChat(t: TestContext, withPresentation = false) {
+async function heldChat(t: TestContext, withPresentation = false, platformUrl = '') {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
-  const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1' }, tenancy);
+  const env = scopeInstallationEnv({
+    CHICKPEA_TENANCY: 'installation', USAGE_RUNTIME_RECORDING: '1', SLACK_TAG_PUBLIC_URL: platformUrl,
+  }, tenancy);
   const forbidden = t.mock.fn(async () => assert.fail('Unexpected model or billing call'));
   configureInstallationAdmission(async () => 'admitted');
   configurePlatformFunding({
@@ -242,13 +244,16 @@ test('starting a new chat during observation withholds usage for the previous ge
 
 type Publication = Parameters<typeof publish>[0];
 
-async function visibleChat(t: TestContext) {
-  const held = await heldChat(t, true);
+async function visibleChat(t: TestContext, expectedUrl?: string, platformUrl?: string) {
+  const held = await heldChat(t, true, platformUrl);
   const completedAt = Date.now();
   const { request, db, turn, turnId, answer, original } = held;
   const { binding: { target, receipt }, stores, runId } = request;
   const chunks = [{ type: 'markdown_text', text: answer.text }];
-  const blocks = [{ type: 'context', elements: [{ type: 'mrkdwn', text: 'Chickpea | ' + antigravityModel + ' | Configure' }] }];
+  const configure = expectedUrl ? '<' + expectedUrl + '/admin/agents/agent_reader|Configure>' : 'Configure';
+  const blocks = [{ type: 'context', elements: [
+    { type: 'mrkdwn', text: 'Chickpea | ' + antigravityModel + ' | ' + configure },
+  ] }];
   const rendered = JSON.stringify({
     method: 'slack_chat_stream',
     start: {
@@ -262,16 +267,16 @@ async function visibleChat(t: TestContext) {
   const committed = () => db.get('SELECT digest FROM publication')?.digest;
   let claims = 0;
   function permission(allow = true): Publication {
-    const current: Publication['currentInTransaction'] = (subject, recorded) =>
+    const current: Publication['publicationHost']['currentInTransaction'] = (subject, recorded) =>
       isDeepStrictEqual(subject, target) && isDeepStrictEqual(recorded, receipt);
     return {
       ...request, completedAt, slack: request.slack!,
-      host: {
+      publicationHost: {
+        currentInTransaction: current,
         current: async subject => isDeepStrictEqual(subject, target) ? structuredClone(original) : undefined,
         readSettlement: async subject => isDeepStrictEqual(subject, target)
           ? { kind: 'settled', receipt: structuredClone(receipt), answer: structuredClone(answer) } : undefined,
       },
-      currentInTransaction: current,
       consumeInTransaction(subject, recorded, digest, sealedAt) {
         claims++;
         return allow && sealedAt === completedAt && current(subject, recorded) && digest === sha256HexNode(rendered) &&
@@ -293,7 +298,6 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   assert.equal(await reconcile(w.request), 'recorded');
   const before = w.snapshot();
   const { runId, stores: { work } } = w.request;
-  const usageRead = t.mock.method(w.request.host, 'readSettlement');
   const results = await Promise.all([publish(w.permission()), publish(w.permission())]);
   assert.deepEqual(results.sort(), ['delivered', undefined]);
   const done = w.snapshot();
@@ -342,7 +346,66 @@ test('only one publisher can finish a measured Web Chat reply with the original 
   assert.equal(w.changes(), changes);
   assert.deepEqual(w.snapshot(), done);
   assert.equal(w.claims(), 1);
-  assert.equal(usageRead.mock.callCount(), 0);
+});
+
+for (const source of ['stored', 'platform', 'explicit', 'omitted']) {
+  test('a recovered Web Chat footer uses the ordinary ' + source + ' origin', async t => {
+    const url = 'https://' + source + '.example.invalid';
+    const w = await visibleChat(t, source === 'omitted' ? undefined : url, source === 'platform' ? ' ' + url + '// ' : '');
+    w.request.stores.settings.setSetting('slack.publicUrl', source === 'stored' ? url + '/' : 'https://other.example.invalid');
+    w.request.stores.turnJobs.recordInteractionIntent(w.turnId, { disposition: 'reply', reason: 'classifier_fallback' });
+    assert.equal(await reconcile(w.request), 'recorded');
+    const permission = w.permission();
+    if (source === 'explicit' || source === 'omitted') permission.publicUrl = source === 'explicit' ? url : null;
+    assert.equal(await publish(permission), 'delivered');
+    const { messages } = w.snapshot();
+    assert(messages.ok);
+    assert.deepEqual(messages.messages?.[1]?.blocks, w.blocks);
+    assert.equal(w.committed(), sha256HexNode(w.rendered));
+  });
+}
+
+test('a changed Configure destination withholds the recovered reply before consuming permission', async t => {
+  const url = 'https://original.example.invalid';
+  const w = await visibleChat(t, url);
+  const { settings } = w.request.stores;
+  settings.setSetting('slack.publicUrl', url);
+  assert.equal(await reconcile(w.request), 'recorded');
+  const permission = w.permission();
+  const before = w.snapshot();
+  const read = permission.publicationHost.readSettlement;
+  permission.publicationHost.readSettlement = async target => {
+    const result = await read(target);
+    settings.setSetting('slack.publicUrl', 'https://changed.example.invalid');
+    return result;
+  };
+  assert.equal(await publish(permission), undefined);
+  assert.equal(settings.getSetting('slack.publicUrl'), 'https://changed.example.invalid');
+  assert.deepEqual(w.snapshot(), before);
+  assert.equal(w.claims(), 0);
+});
+
+test('publication needs a current reply grant even when usage observation remains authorized', async t => {
+  const w = await visibleChat(t);
+  assert.equal(await reconcile(w.request), 'recorded');
+  const before = w.snapshot();
+  const permission = w.permission();
+  const read = t.mock.method(permission.publicationHost, 'readSettlement');
+  permission.publicationHost.currentInTransaction = () => false;
+  assert.equal(await publish(permission), undefined);
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.snapshot(), before);
+});
+
+test('a recorded Stop notice prevents recovery even without a pending interaction', async t => {
+  const w = await visibleChat(t);
+  assert.equal(await reconcile(w.request), 'recorded');
+  w.db.run('UPDATE turn_jobs SET stop_notice_at = ? WHERE id = ?', Date.now(), w.turnId);
+  const before = w.snapshot();
+  assert.equal(await publish(w.permission()), undefined);
+  assert.equal(w.claims(), 0);
+  assert.deepEqual(w.snapshot(), before);
 });
 
 test('publication cannot fill missing usage or consume a grant for an earlier terminal intent', async t => {
@@ -375,8 +438,8 @@ test('a different token count in the recovered result cannot replace the origina
   assert.equal(await reconcile(w.request), 'recorded');
   const measured = w.snapshot();
   const permission = w.permission();
-  const read = permission.host.readSettlement;
-  permission.host.readSettlement = async target => {
+  const read = permission.publicationHost.readSettlement;
+  permission.publicationHost.readSettlement = async target => {
     const result = await read(target);
     if (result) result.answer.usage = { inputTokens: 8, outputTokens: 4, totalTokens: 12 };
     return result;
@@ -391,9 +454,9 @@ for (const conflict of ['newer send', 'Stop']) {
     const w = await visibleChat(t);
     assert.equal(await reconcile(w.request), 'recorded');
     const permission = w.permission();
-    const read = permission.host.readSettlement;
+    const read = permission.publicationHost.readSettlement;
     let after: ReturnType<typeof w.snapshot> | undefined;
-    permission.host.readSettlement = async target => {
+    permission.publicationHost.readSettlement = async target => {
       const result = await read(target);
       if (!after) {
         if (conflict === 'Stop') {
@@ -425,8 +488,8 @@ test('a replacement cannot move the original completion time or swap the launch 
     assert.equal(await publish({ ...w.permission(), completedAt }), undefined);
   }
   const request = w.permission();
-  const read = request.host.readSettlement;
-  request.host.readSettlement = async target => {
+  const read = request.publicationHost.readSettlement;
+  request.publicationHost.readSettlement = async target => {
     const result = await read(target);
     request.binding = { ...request.binding, memoryEpoch: 2 };
     return result;
@@ -436,19 +499,45 @@ test('a replacement cannot move the original completion time or swap the launch 
   assert.deepEqual(w.snapshot(), before);
 });
 
-test('a last-moment refusal or failed queue write leaves no Web Chat reply or partial settlement', async t => {
+test('a last-moment refusal leaves no Web Chat reply or partial settlement', async t => {
   const w = await visibleChat(t);
   assert.equal(await reconcile(w.request), 'recorded');
   const before = w.snapshot();
   assert.equal(await publish(w.permission(false)), undefined);
   assert.equal(w.claims(), 1);
   assert.deepEqual(w.snapshot(), before);
-  w.db.exec(`CREATE TEMP TRIGGER fail_delivery BEFORE UPDATE OF delivered ON turn_jobs
-    WHEN NEW.delivered = 1 BEGIN SELECT RAISE(ABORT, 'queue write failed'); END`);
-  assert.equal(await publish(w.permission()), undefined);
-  assert.equal(w.claims(), 2);
-  assert.deepEqual(w.snapshot(), before);
 });
+
+for (const [stage, statement] of Object.entries({
+  grant: 'INSERT ON publication',
+  settlement: "UPDATE OF outcome ON run_executions WHEN NEW.outcome = 'succeeded'",
+  claim: "UPDATE OF delivery_status ON runs WHEN NEW.delivery_status = 'pending'",
+  message: "INSERT ON web_chat_messages WHEN NEW.author = 'UBOT'",
+  stream: "UPDATE OF stream_state ON web_chat_messages WHEN NEW.stream_state = 'stopped'",
+  presentation: "UPDATE OF stream_state ON slack_run_presentations WHEN NEW.stream_state = 'finalized'",
+  delivery: "UPDATE OF delivery_status ON runs WHEN NEW.delivery_status = 'delivered'",
+  queue: 'UPDATE OF delivered ON turn_jobs WHEN NEW.delivered = 1',
+})) {
+  test('a failed ' + stage + ' write rolls back the entire Web Chat publication', async t => {
+    const w = await visibleChat(t);
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    w.db.exec("CREATE TEMP TRIGGER interrupt AFTER " + statement + " BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+    const run = w.db.run.bind(w.db);
+    let interrupted = false;
+    w.db.run = (...args) => {
+      try { return run(...args); }
+      catch (error) {
+        if (error instanceof Error && error.message.includes('interrupted')) interrupted = true;
+        throw error;
+      }
+    };
+    assert.equal(await publish(w.permission()), undefined);
+    assert(interrupted);
+    assert.equal(w.claims(), 1);
+    assert.deepEqual(w.snapshot(), before);
+  });
+}
 
 test('losing confirmation after commit leaves one durable Web Chat reply and no second authorization', async t => {
   const w = await visibleChat(t);

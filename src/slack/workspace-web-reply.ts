@@ -6,12 +6,19 @@ import { UsageStoreLogic } from '../usage/store.ts';
 import { WebChatStoreLogic } from '../web-chat/store.ts';
 import { opaqueId } from '../work/opaque-id.ts';
 import { WorkStoreLogic } from '../work/store.ts';
+import { SlackStateLogic } from './claim-store.ts';
+import { localSlackPublicUrl } from './credentials.ts';
 import { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
+import { TurnJobStoreLogic } from './turn-jobs.ts';
 import { observeHeldWorkspaceTurn, type WorkspaceTurnRecovery } from './workspace-turn-usage.ts';
 import { renderAnswer, writeAnswer } from './workspace-web-presentation.ts';
 
-interface Publication extends WorkspaceTurnRecovery {
+interface Publication extends Omit<WorkspaceTurnRecovery, 'host' | 'currentInTransaction'> {
+  /** Fresh publication permission. Observation alone cannot release the answer. */
+  publicationHost: WorkspaceTurnRecovery['host'] & Pick<WorkspaceTurnRecovery, 'currentInTransaction'>;
+  /** The ordinary runner's explicit override, including null to omit the link. */
+  publicUrl?: string | null;
   /** Time the owner sealed the successful result, bound to the grant. */
   completedAt: number;
   /**
@@ -86,11 +93,14 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
   return outsideTurnReads(async () => {
     try {
       const input = { ...request, binding: structuredClone(request.binding) };
-      const { stores, runId, host, binding, env, now = Date.now, consumeInTransaction, completedAt } = input;
+      const { stores, runId, publicationHost: host, binding, env, now = Date.now, consumeInTransaction, completedAt } = input;
+      if (!host || typeof host.currentInTransaction !== 'function') return;
       if (typeof consumeInTransaction !== 'function' || binding.tools.length || binding.uploads.length ||
           binding.memoryEpoch !== 1 || !input.slack || !Number.isSafeInteger(completedAt)) return;
       const { config, work, usage, presentations } = stores;
       const db = config.db;
+      const resolveUrl = () => input.publicUrl !== undefined ? input.publicUrl ?? undefined : localSlackPublicUrl(env, stores.settings);
+      const publicUrl = resolveUrl();
       const presentation = presentations.get(runId);
       if (presentation?.schemaVersion !== 3 || presentation.runFencingToken !== 0) return;
       const { workspaceId, channelId } = presentation.root;
@@ -108,7 +118,9 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       // reader itself remains metadata-only and verifies the same completion.
       let text: string | undefined;
       const observed = await observeHeldWorkspaceTurn({
-        ...input, host: {
+        ...input,
+        currentInTransaction: (target, receipt) => host.currentInTransaction(target, receipt),
+        host: {
           current: target => host.current(target),
           async readSettlement(target) {
             const saved = structuredClone(await host.readSettlement(target));
@@ -122,7 +134,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       if (attempt.modelInvocationStatus !== 'invoked' || completedAt < attempt.startedAt || job.turn.interactionIntent ||
           job.id !== measured.operation.operationId || presentation.bindingId !== run.bindingId ||
           presentation.workBindingGeneration !== workBinding.generation) return;
-      const render = renderAnswer(job, presentation, text);
+      const render = renderAnswer(job, presentation, text, publicUrl);
       const { method, approvedOutput, renderedPayload } = render;
       const digest = sha256HexNode(renderedPayload);
       const { target, receipt } = observed.binding;
@@ -130,7 +142,8 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       commitTogether(db, tx => {
         const at = now();
         requireCommit(Number.isSafeInteger(at) && at >= measurement.observedAt &&
-          request.stores === stores && request.runId === runId && request.host === host &&
+          request.stores === stores && request.runId === runId && request.publicationHost === host &&
+          request.env === env && request.publicUrl === input.publicUrl && resolveUrl() === publicUrl &&
           request.consumeInTransaction === consumeInTransaction && request.completedAt === completedAt &&
           same(request.binding, binding) && same(config.getWorkspaceInstallation(workspaceId), installation) &&
           same(chat.live(workspaceId, channelId), conversation) && same(presentations.get(runId), presentation) &&
@@ -176,15 +189,15 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
 
         const ts = writeAnswer({
           chat: new WebChatStoreLogic(tx, () => at), presentations: new SlackRunPresentationStoreLogic(tx, () => at),
-          job, presentation, render, botUserId,
+          job, presentation, render, botUserId, publicUrl,
         });
         const deliveryRef = 'slack:' + channelId + ':' + ts;
         const final = writer.finalizeRunDelivery({
           runId, fencingToken, attemptId, outcome: 'delivered', terminalDisposition: 'succeeded', deliveryRef, finalizedAt: at,
         });
         requireCommit(final.status === 'settled' && final.deliveryStatus === 'delivered' && final.deliveryRef === deliveryRef);
-        requireCommit(stores.turnJobs.markDelivered(job.id).length === 0);
-        stores.slack.setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
+        requireCommit(new TurnJobStoreLogic(tx, () => at).markDelivered(job.id).length === 0);
+        new SlackStateLogic(tx, () => at).setActiveWork(slackAgentThreadKey(job.turn, job.assignment), job.id, false);
         const row = tx.get('SELECT status, delivered FROM turn_jobs WHERE id = ? AND run_id = ?', job.id, runId);
         requireCommit(row?.status === 'done' && row.delivered === 1 &&
           same(work.listAuditEvents(runId).map(event => event.eventType).sort(), delivered) &&

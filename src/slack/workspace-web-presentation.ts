@@ -23,7 +23,7 @@ function requireState(ok: unknown): asserts ok {
 }
 
 /** Only the first delivery of a held Web send with an acknowledged assistant status. */
-function project(job: Job, p: Presentation, text: string) {
+function project(job: Job, p: Presentation, text: string, publicUrl: string | undefined) {
   const { turn, assignment } = job;
   const { workspaceId, channelId, threadTs, userId, messageTs } = turn;
   requireState(isWebConversationId(channelId) && turn.source === 'dm_message' && turn.channelType === 'im' &&
@@ -51,7 +51,7 @@ function project(job: Job, p: Presentation, text: string) {
   const modelLabel = replyFooterModelLabel({ agentModel: assignment.model, codingWorkerRan: false });
   requireState(modelLabel);
   const footer = renderSlackReplyFooterBlock({
-    agentId: assignment.agent.id, agentName: CHICKPEA_AGENT_NAME, modelLabel,
+    agentId: assignment.agent.id, agentName: CHICKPEA_AGENT_NAME, modelLabel, publicUrl,
   });
   const method = 'slack_chat_stream' as const;
   const start = streamStartPayload(p, { markdownText: approvedOutput });
@@ -64,8 +64,8 @@ function project(job: Job, p: Presentation, text: string) {
   return { render: { method, approvedOutput, renderedPayload }, chunks, stop };
 }
 
-export function renderAnswer(job: Job, presentation: Presentation, text: string) {
-  return project(job, presentation, text).render;
+export function renderAnswer(job: Job, presentation: Presentation, text: string, publicUrl: string | undefined) {
+  return project(job, presentation, text, publicUrl).render;
 }
 
 function readThread(chat: WebChatStoreLogic, job: Job): WebChatConversation {
@@ -101,18 +101,19 @@ function operation(prefix: 'terminal' | 'session' | 'cleanup', runId: string, ac
  * The caller owns the exclusive delivery claim and the single installation
  * transaction around both stores. Any refusal must abort that transaction.
  */
-export function writeAnswer({ chat, presentations, job, presentation, render, botUserId }: {
+export function writeAnswer({ chat, presentations, job, presentation, render, botUserId, publicUrl }: {
   chat: WebChatStoreLogic;
   presentations: SlackRunPresentationStoreLogic;
   job: Job;
   presentation: Presentation;
   render: ReturnType<typeof renderAnswer>;
   botUserId: string;
+  publicUrl: string | undefined;
 }): string {
   const { runId, root, sessionGeneration, workBindingGeneration, runFencingToken } = presentation;
   const { workspaceId, channelId, threadTs, requesterUserId } = root;
   const target = { workspaceId, channelId };
-  const expected = project(job, presentation, render.approvedOutput);
+  const expected = project(job, presentation, render.approvedOutput, publicUrl);
   requireState(same(render, expected.render) && botUserId && botUserId !== requesterUserId &&
     same(presentations.get(runId), presentation) &&
     presentations.getLatestThreadSessionGeneration(root) === sessionGeneration);
