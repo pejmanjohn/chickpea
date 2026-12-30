@@ -1,7 +1,6 @@
 import { isDeepStrictEqual as same } from 'node:util';
 import { outsideTurnReads } from '../config/turn-reads.ts';
 import { sha256HexNode } from '../security/digest.ts';
-import type { StateDb } from '../state/state-db.ts';
 import { UsageStoreLogic } from '../usage/store.ts';
 import { WebChatStoreLogic } from '../web-chat/store.ts';
 import { opaqueId } from '../work/opaque-id.ts';
@@ -11,70 +10,8 @@ import { localSlackPublicUrl } from './credentials.ts';
 import { SlackRunPresentationStoreLogic } from './run-presentations.ts';
 import { slackAgentThreadKey } from './thread-key.ts';
 import { TurnJobStoreLogic } from './turn-jobs.ts';
-import { observeHeldWorkspaceTurn, type WorkspaceTurnRecovery } from './workspace-turn-usage.ts';
+import { commitTogether, observeReply, plainReply, requireCommit, type Publication } from './workspace-reply.ts';
 import { renderAnswer, writeAnswer } from './workspace-web-presentation.ts';
-
-interface Publication extends Omit<WorkspaceTurnRecovery, 'host' | 'currentInTransaction'> {
-  /** Fresh publication permission. Observation alone cannot release the answer. */
-  publicationHost: WorkspaceTurnRecovery['host'] & Pick<WorkspaceTurnRecovery, 'currentInTransaction'>;
-  /** The ordinary runner's explicit override, including null to omit the link. */
-  publicUrl?: string | null;
-  /** Time the owner sealed the successful result, bound to the grant. */
-  completedAt: number;
-  /**
-   * Separate authority for a first reply. The host above must already
-   * require the original writer to have retired, the sealed revision and
-   * exact context-only launch to match, the chat fee to be confirmed and
-   * no task, credit, outstanding tool or other effect to remain.
-   *
-   * Consume once on this installation database. Bind the verified answer
-   * and render to that grant, its original chat and presentation revisions,
-   * bot, footer settings and current deadline. Check Stop, including owner
-   * revocation independent of the queue. No external work or nested commit.
-   */
-  consumeInTransaction(
-    target: Publication['binding']['target'], receipt: Publication['binding']['receipt'], renderDigest: string,
-    completedAt: number,
-  ): boolean;
-}
-
-function requireCommit(value: unknown): asserts value {
-  if (!value) throw new Error('Web Chat publication was not confirmed.');
-}
-
-// Borrow the installation transaction for the existing synchronous store
-// methods. They have no independent commit or rollback here. Any failure,
-// even if a store catches it, must abort the outer transaction.
-function commitTogether(db: StateDb, commit: (tx: StateDb) => void) {
-  db.transaction(() => {
-    let open = true;
-    function borrow<T>(fn: () => T): T {
-      requireCommit(open);
-      try {
-        const result = fn();
-        requireCommit(!result || typeof result !== 'object' || !('then' in result) || typeof result.then !== 'function');
-        return result;
-      } catch (error) {
-        open = false;
-        throw error;
-      }
-    }
-    const tx: StateDb = {
-      schema: 'attach',
-      get: (...args) => borrow(() => db.get(...args)),
-      all: (...args) => borrow(() => db.all(...args)),
-      run: (...args) => borrow(() => db.run(...args)),
-      exec: sql => borrow(() => db.exec(sql)),
-      transaction: borrow,
-    };
-    try {
-      borrow(() => commit(tx));
-      requireCommit(open);
-    } finally {
-      open = false;
-    }
-  });
-}
 
 const firstExecution = [
   'work.execution_created', 'work.execution_invoked', 'work.execution_route_recorded', 'work.input_prepared', 'work.run_admitted',
@@ -83,7 +20,9 @@ const delivered = [...firstExecution, 'work.execution_settled', 'work.response_r
   'work.delivery_started', 'work.delivery_delivered'].sort();
 
 /**
- * Local owner only. Deliver an already measured result in a single
+ * Local owner only. The grant must bind the exact context-only launch,
+ * chat generation, revisions and confirmed chat fee, with no outstanding
+ * task, credit, tool or other effect. Deliver the measured result in a single
  * installation transaction. There is no runner, payment or remote send.
  * Only 'delivered' permits ordinary post-commit notification. Undefined
  * includes a lost commit acknowledgement. Inspect durable state in that
@@ -114,22 +53,9 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
       const conversation = chat.live(workspaceId, channelId);
       if (!conversation) return;
 
-      // Only this grant can retain the text during verification. The usage
-      // reader itself remains metadata-only and verifies the same completion.
-      let text: string | undefined;
-      const observed = await observeHeldWorkspaceTurn({
-        ...input,
-        currentInTransaction: (target, receipt) => host.currentInTransaction(target, receipt),
-        host: {
-          current: target => host.current(target),
-          async readSettlement(target) {
-            const saved = structuredClone(await host.readSettlement(target));
-            text = saved?.answer.text;
-            return saved;
-          },
-        },
-      }, 'web_reply');
-      if (!observed?.access || !text) return;
+      const observed = await observeReply(input, 'web_reply');
+      if (!observed?.access) return;
+      const { text } = observed;
       const { job, run, attempt, binding: workBinding } = observed.original;
       if (attempt.modelInvocationStatus !== 'invoked' || completedAt < attempt.startedAt || job.turn.interactionIntent ||
           job.id !== measured.operation.operationId || presentation.bindingId !== run.bindingId ||
@@ -157,9 +83,7 @@ export function publishHeldWorkspaceWebReply(request: Publication): Promise<'del
         const progress = JSON.parse(pending.progress_json);
         requireCommit(progress && typeof progress === 'object' && !Array.isArray(progress));
         const { usageTelemetry: _, interactionIntent, ...other } = progress;
-        requireCommit(same(other, {}) && (interactionIntent === undefined ||
-          same(interactionIntent, { disposition: 'reply', reason: 'substantive_request' }) ||
-          same(interactionIntent, { disposition: 'reply', reason: 'classifier_fallback' })));
+        requireCommit(same(other, {}) && plainReply(interactionIntent));
         // The completed operation above must match. No insertion, timestamp
         // change, fallback or repricing is accepted on this path.
         const check = new UsageStoreLogic(tx, now);
