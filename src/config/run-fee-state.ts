@@ -2,35 +2,40 @@ import type { ModelRequestPurpose } from '../usage/model-requests.ts';
 import type { FeeRun, RunKind } from '../usage/run-fees.ts';
 import {
   admitRunTask,
+  observeFeeDecision,
   platformFundingConfigured,
   platformFundingRefusalError,
   postRunFee,
+  type FeeObserver,
   type FeePost,
   type PlatformFundingRefusal,
 } from './platform-funding.ts';
 
 /** One fee state per admitted attempt. Construction never posts a fee. */
-export function createRunFees({ installationId, runKind, purpose, runId, agentId }: {
+export function createRunFees({ installationId, runKind, purpose, runId, agentId, observe }: {
   installationId: string | undefined;
   runKind: RunKind | undefined;
   purpose: ModelRequestPurpose;
   runId: string;
   agentId: string | null;
+  observe?: FeeObserver;
 }) {
   return installationId && runKind && purpose === 'reply' && platformFundingConfigured()
-    ? new RunFees(runKind, { installationId, runId, agentId })
+    ? new RunFees(runKind, { installationId, runId, agentId }, runKind === 'interactive' ? observe : undefined)
     : undefined;
 }
 
 class RunFees {
   readonly #kind: RunKind;
+  readonly #observe: FeeObserver | undefined;
   readonly #run: Omit<FeePost, 'tier'>;
   #taskFee: 'unposted' | Promise<void> | 'posted' | { readonly refused: PlatformFundingRefusal } = 'unposted';
   #admission: Promise<void> | undefined;
   /** Set by the attempt's sandbox, the one place that knows which repository credentials minted. */
   repositoryShell = false;
 
-  constructor(kind: RunKind, run: Omit<FeePost, 'tier'>) {
+  constructor(kind: RunKind, run: Omit<FeePost, 'tier'>, observe: FeeObserver | undefined) {
+    this.#observe = observe;
     this.#kind = kind;
     this.#run = run;
   }
@@ -61,7 +66,7 @@ class RunFees {
   }
 
   async #admitTask(): Promise<void> {
-    const admission = await admitRunTask(this.#run);
+    const admission = await admitRunTask(this.#run, this.#observe);
     if (admission !== 'admitted') this.#taskFee = { refused: admission };
   }
 
@@ -81,5 +86,11 @@ class RunFees {
     this.#taskFee = outcome.kind === 'refused'
       ? { refused: outcome.cause ? { kind: 'credits_exhausted', cause: outcome.cause } : { kind: 'credits_exhausted' } }
       : outcome.kind === 'unanswered' ? 'unposted' : 'posted';
+    if (this.#observe) {
+      const { kind } = outcome;
+      observeFeeDecision(this.#observe, 'task',
+        kind === 'posted' || kind === 'duplicate' || kind === 'not_applicable' || kind === 'refused' || kind === 'unanswered'
+          ? kind : 'malformed');
+    }
   }
 }
