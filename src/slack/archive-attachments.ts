@@ -21,16 +21,27 @@ export function displayPath(path: string): string {
 /**
  * The archive's file list for the attachment analysis: path, kind by name, and
  * size for at most 200 files, then a count of the rest. Nothing is inflated.
+ * When requested, collect only unambiguous original paths from these lines.
  */
-export function archiveListing(bytes: Uint8Array, handle: FileHandle, preview?: { truncated: boolean }): string {
+export function archiveListing(
+  bytes: Uint8Array, handle: FileHandle, preview?: { truncated: boolean }, listedPaths?: string[],
+): string {
   const archive = openZip(bytes, { maxEntryBytes: 0, budget: createByteBudget(0) });
+  const exact = listedPaths && new Map<string, boolean>();
   const lines = [`Zip archive ${handle}: its file list, not file contents.`];
   if (archive.entries.length === 0) lines.push('It has no files.');
   else lines.push(`${archive.entries.length.toLocaleString('en-US')} ${archive.entries.length === 1 ? 'file' : 'files'}:`);
   for (const entry of archive.entries.slice(0, MAX_LISTED_ARCHIVE_ENTRIES)) {
     const path = displayPath(entry.path);
     if (preview && path !== entry.path) preview.truncated = true;
+    // Count every displayed name, including aliases. A later collision
+    // disqualifies the earlier line even when that first path was literal.
+    if (exact) exact.set(path, !exact.has(path) && path === entry.path && !/[\u2028\u2029\ufffd]/u.test(path));
     lines.push(`- ${path} (${sniffFileKind(entry.path).kind}, ${formatBytes(entry.size)})`);
+  }
+  if (exact && listedPaths) {
+    for (const entry of archive.refused) exact.delete(entry.path);
+    for (const [path, unique] of exact) if (unique) listedPaths.push(path);
   }
   const unlisted = archive.entries.length - MAX_LISTED_ARCHIVE_ENTRIES;
   if (preview && (unlisted > 0 || archive.refused.length)) preview.truncated = true;

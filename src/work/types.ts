@@ -366,6 +366,10 @@ export interface RunExecutionRouteInput {
   modelCredentialVersion?: number | null;
 }
 
+/** Only the transaction that stored this input can affirm its creation.
+ * The receipt is never part of a persisted Run or a later getRun. */
+export type PreparedRun = RunRecord & { preparedNow?: true };
+
 export interface PrepareRunInput {
   runId: RunId;
   sensitivity: ContentSensitivity;
@@ -534,7 +538,7 @@ export type WorkRpcResponse =
   | { kind: 'shadow_admission'; admission: ShadowRunAdmission }
   | { kind: 'work'; work: WorkRecord | null }
   | { kind: 'binding'; binding: BindingRecord | null }
-  | { kind: 'run'; run: RunRecord | null }
+  | { kind: 'run'; run: RunRecord | null; preparedNow?: true }
   | { kind: 'run_visibilities'; visibilities: RunVisibilityRecord[] }
   | { kind: 'run_claim'; claim: InteractiveRunClaim | null }
   | { kind: 'run_page'; page: WorkRunPage }
@@ -569,7 +573,7 @@ export interface WorkStore {
   listRunExecutions(runId: RunId, limit?: number): Promise<RunExecutionRecord[]>;
   createRunExecution(input: CreateRunExecutionInput): Promise<RunExecutionRecord>;
   recordRunExecutionRoute(input: RunExecutionRouteInput): Promise<RunExecutionRecord>;
-  prepareRunInput(input: PrepareRunInput): Promise<RunRecord>;
+  prepareRunInput(input: PrepareRunInput): Promise<PreparedRun>;
   markRunExecutionInvoked(input: MarkRunExecutionInvokedInput): Promise<RunExecutionRecord>;
   settleRunExecution(input: SettleRunExecutionInput): Promise<RunExecutionRecord>;
   recordRunResponse(input: RecordRunResponseInput): Promise<RunRecord>;

@@ -158,10 +158,11 @@ async function openSlackFile(
   signal: AbortSignal | undefined,
   pages: boolean,
   downloaded?: GatewayAttachmentRead,
+  load = readForAnalysis,
 ): Promise<OpenedFile> {
   let read: GatewayAttachmentRead;
   try {
-    read = downloaded ?? await readForAnalysis(await client(), fileId, MAX_SLACK_ATTACHMENT_BYTES, signal);
+    read = downloaded ?? await load(await client(), fileId, MAX_SLACK_ATTACHMENT_BYTES, signal);
     validateReadEnvelope(read, fileId, MAX_SLACK_ATTACHMENT_BYTES);
   } catch (error) {
     throw new FileReadRefusal(downloadFailureMessage(error));
@@ -198,6 +199,7 @@ async function openSlackFile(
 async function readOpenedFile(
   opened: OpenedFile,
   input: { file: FileHandle; pages: boolean; path?: string; offset: number; imageHandle?: string; signal?: AbortSignal },
+  listedPaths?: string[],
 ): Promise<OpenedFileResult> {
   const { file } = input;
   if (input.path !== undefined && opened.kind !== 'archive') {
@@ -205,7 +207,7 @@ async function readOpenedFile(
   }
   switch (opened.kind) {
     case 'archive':
-      if (input.path === undefined) return listArchiveFiles(opened.bytes, file);
+      if (input.path === undefined) return listArchiveFiles(opened.bytes, file, listedPaths);
       return readArchiveFile({
         bytes: opened.bytes, file, pages: input.pages, path: input.path, offset: input.offset, ...(input.signal ? { signal: input.signal } : {}),
       });
@@ -225,9 +227,9 @@ async function readOpenedFile(
   }
 }
 
-function listArchiveFiles(bytes: Uint8Array, file: FileHandle): OpenedFileResult {
+function listArchiveFiles(bytes: Uint8Array, file: FileHandle, listedPaths?: string[]): OpenedFileResult {
   try {
-    return { ok: true, file, kind: 'archive', listing: archiveListing(bytes, file) };
+    return { ok: true, file, kind: 'archive', listing: archiveListing(bytes, file, undefined, listedPaths) };
   } catch (error) {
     if (error instanceof ZipArchiveError) return { ok: false, error: archiveProblemMessage(error.problem) };
     throw error;
@@ -307,7 +309,7 @@ function fileTurn(instanceId: string, key: string): FileTurn {
 }
 
 /** Several reads of one file in a turn open it once. A failed open is not kept. */
-function openedFile(turn: FileTurn, fileId: string, open: () => Promise<OpenedFile>): Promise<OpenedFile> {
+function openedFile(turn: Pick<FileTurn, 'opened'>, fileId: string, open: () => Promise<OpenedFile>): Promise<OpenedFile> {
   const index = turn.opened.findIndex((entry) => entry.fileId === fileId);
   if (index >= 0) {
     const [hit] = turn.opened.splice(index, 1);
@@ -333,6 +335,79 @@ export interface ReadSlackFileToolOptions {
   fileIds: FileHandleIds;
   client: () => Promise<GatewayAttachmentClient>;
   imageHandle?: (fileId: string) => string | undefined;
+}
+
+/** One serial, text-only reader per catalog. The host checks permission,
+ * offsets, approved paths and the shared read budget around each call.
+ * No global turn registration or Flue finish hook is needed. */
+export function createIsolatedFileReader({ fileIds, client }: Pick<ReadSlackFileToolOptions, 'fileIds' | 'client'>) {
+  const ids = [...fileIds];
+  const turn: Pick<FileTurn, 'opened'> = { opened: [] };
+  const openingOrArchived = new Set<string>();
+  const listed = new WeakMap<OpenedFile, readonly string[]>();
+
+  // Older gateways cannot restrict downloads to document representations, so never retry without accept.
+  const load: typeof readForAnalysis = (gateway, id, limit, signal) => {
+    signal?.throwIfAborted();
+    return gateway.readAttachment(id, limit, signal, ['text_original', 'pdf_original', 'slack_pdf_conversion', 'zip_original']);
+  };
+  function unavailable(): never { throw new Error('File read unavailable.'); }
+
+  function canRead(file: string): boolean {
+    const ordinal = fileHandleOrdinal(file);
+    const id = ordinal && ids[ordinal - 1];
+    return !!id && (!openingOrArchived.has(id) || turn.opened.some(entry => entry.fileId === id));
+  }
+
+  async function read(
+    { file, path, offset = 0 }: { file: string; path?: string; offset?: number }, signal: AbortSignal,
+  ): Promise<{ raw: string; listedPaths?: readonly string[] }> {
+    signal.throwIfAborted();
+    const ordinal = fileHandleOrdinal(file);
+    const id = ordinal && ids[ordinal - 1];
+    if (!ordinal || !id || !Number.isSafeInteger(offset) || offset < 0) return unavailable();
+    let opened: OpenedFile;
+    try {
+      opened = await openedFile(turn, id, () => {
+        // A continuation must hit the cache. Never reopen an evicted
+        // archive, even for a new listing carrying the same file handle.
+        if (offset || path !== undefined || openingOrArchived.has(id)) return unavailable();
+        openingOrArchived.add(id);
+        return openSlackFile(client, id, signal, false, undefined, load).then(value => {
+          if (value.kind !== 'archive') {
+            openingOrArchived.delete(id);
+            return value;
+          }
+          return { ...value, bytes: new Uint8Array(value.bytes) };
+        }, error => {
+          openingOrArchived.delete(id);
+          throw error;
+        });
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof FileReadRefusal)) throw error;
+      return { raw: JSON.stringify({ ok: false, error: error.error, ...(error.label && { name: error.label }) }) };
+    }
+    signal.throwIfAborted();
+    if (path !== undefined && !listed.get(opened)?.includes(path)) return unavailable();
+    const paths: string[] = [];
+    const result = await readOpenedFile(opened, {
+      file: fileHandle(ordinal), offset, signal, pages: false, ...(path !== undefined && { path }),
+    }, paths);
+    signal.throwIfAborted();
+    if (result.ok && result.kind === 'image') {
+      return { raw: JSON.stringify({ ok: false, error: UNREADABLE_KIND, name: opened.name }) };
+    }
+    const raw = JSON.stringify({ ...result, name: opened.name });
+    if (opened.kind === 'archive' && result.ok && 'listing' in result) {
+      const listedPaths = Object.freeze(paths);
+      listed.set(opened, listedPaths);
+      return { raw, listedPaths };
+    }
+    return { raw };
+  }
+  return Object.assign(read, { canRead });
 }
 
 export function reserveFileRead(calls: Set<string>, toolCallId: string) {

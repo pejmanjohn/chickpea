@@ -13,6 +13,7 @@ import {
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-bridge.ts';
 import { webSearchConfigured } from '../web/exa.ts';
 import { opaqueId } from '../work/opaque-id.ts';
+import type { FileHandle } from './thread-files.ts';
 import { slackConversationKey } from './thread-key.ts';
 import type { NormalizedSlackTurn } from './types.ts';
 import { WholeTurnFailure, type WholeTurnInput } from './whole-turn-driver.ts';
@@ -88,10 +89,11 @@ export async function prepareWorkspaceTurn({
     input(
       request: Pick<Input, 'message' | 'turnId' | 'execution'>,
       catalog?: Pick<ApprovedReadCatalog, 'tools'>,
+      uploads: readonly FileHandle[] = [],
     ): Input {
       let message: string;
       try {
-        message = wholeTurnPrompt({ plan: promptPlan, message: request.message, tools: catalog?.tools ?? [] });
+        message = wholeTurnPrompt({ plan: promptPlan, message: request.message, tools: catalog?.tools ?? [], uploads });
       } catch {
         throw new WholeTurnFailure('unsupported');
       }

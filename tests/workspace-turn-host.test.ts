@@ -12,8 +12,9 @@ import {
   antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnSelection,
 } from '../src/config/whole-turn-selection.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost, resumeWorkspaceTurn } from '../src/slack/workspace-turn-host.ts';
+import { wholeTurnHost } from '../src/slack/whole-turn-driver.ts';
 import { createManagedConnectionProviderRegistry } from '../src/connections/managed.ts';
-import { workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
+import { workspaceFileReaders, workspaceManagedReaders, workspaceSkillReaders, workspaceSlackReaders, workspaceWebReaders, type WorkspaceWebPolicy } from '../src/slack/workspace-turn-readers.ts';
 import { MAX_READS, type ApprovedReadCatalog } from '../src/sandbox/antigravity/read-catalog.ts';
 import { WEB_CONTENT_INSTRUCTION } from '../src/web/page.ts';
 import { createWebTurn } from '../src/web/turn.ts';
@@ -94,6 +95,79 @@ test('queued turns share a workspace subscription and retain each requester afte
   });
 });
 
+test('a workspace session binds the original file order to its prompt and delivery', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    const prior = 'F0ARCHIVE01', current = 'F0ARCHIVE02';
+    request.turn.attachments = [{ fileId: current }];
+    request.turn.attachmentIntake = { status: 'ok', count: 1 };
+    for (const mode of ['prepared', 'restored', 'unbound']) {
+      const calls: string[][] = [];
+      let active = true;
+      configureWorkspaceTurnHost({
+        read: async () => selection,
+        async catalog(context) {
+          const mount = () => context.fileReaders({
+            authorized: async () => assert.fail(), execute: async () => assert.fail(),
+            screen: async () => assert.fail(), review: async () => assert.fail(),
+            async confirmInventory(ids) { calls.push([...ids]); return active; },
+          });
+          const catalog = mount();
+          if (mode === 'prepared') {
+            assert.throws(mount, { kind: 'refused' });
+            assert.equal(catalog.tools[0]?.name, 'read_slack_file');
+          } else assert.deepEqual(catalog.tools, []);
+          if (mode === 'unbound') return {
+            ...catalog, tools: [{ name: 'read_slack_file', description: 'Unbound', inputSchema: {} }],
+          };
+          return catalog;
+        },
+        async connect(_, input, target) {
+          assert.notEqual(mode, 'unbound');
+          assert.equal(input.message.includes('Current uploads: file:2'), mode === 'prepared');
+          assert(!JSON.stringify(input).includes('F0ARCHIVE'));
+          let row: unknown;
+          const host = wholeTurnHost({
+            async edit(_, change) {
+              const changed = change(row);
+              if (changed.entry) row = changed.entry;
+              return changed.result;
+            },
+          }, async () => ({
+            target, actorId: input.route.memberId, route: input.route,
+            conversationKey: input.conversationKey, turnId: input.turnId,
+          }));
+          return { host, runner: {
+            async start({ fence: _, ...address }) { return { ...address, receiptId: 'receipt' }; },
+            async observe() { return { text: 'Welcome', returnedModel: null, usage: null }; },
+            lookup: async () => assert.fail(), stop: async () => assert.fail(),
+          } };
+        },
+      });
+      const workspace = await resumeWorkspaceTurn({ ...request, assignment });
+      const turn = workspace.execute({
+        message: 'What is in these files?', turnId: request.turn.eventId,
+        execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+        ...(mode === 'prepared' && { threadFileIds: [prior] }),
+      });
+      if (mode === 'unbound') {
+        await assert.rejects(turn, { kind: 'refused' });
+        continue;
+      }
+      assert.equal((await turn).text, 'Welcome');
+      await workspace.confirmDelivery();
+      active = false;
+      if (mode === 'prepared') {
+        await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
+        assert.deepEqual(calls, [[prior, current], [prior, current]]);
+      } else assert.deepEqual(calls, []);
+    }
+  });
+});
+
 test('ordinary selections, other providers and unconfigured hosts leave standard admission alone', async t => {
   setup(t, async () => ordinary);
   await withRunPlanLane(async lane => {
@@ -163,6 +237,52 @@ async function readerContext(
   await work.recordRunExecutionRoute({ executionId, recordedAt: Date.now() });
   const { plan, route, current } = await resumeWorkspaceTurn({ ...request, assignment });
   return { env, assignment, turn, plan, route, current, turnId, execution: { runId, executionId, fence: 1 } };
+}
+
+for (const authority of ['legacy', 'ledger'] as const) {
+  test('file reads match the queued uploads and intake under ' + authority + ' authority', async t => {
+    setup(t);
+    await withRunPlanLane(async lane => {
+      const request = await job(lane, 1);
+      const upload = { fileId: 'F0PICNIC001' };
+      request.turn.attachments = [upload];
+      request.turn.attachmentIntake = { status: 'ok', count: 1 };
+      const context = await readerContext(lane, authority, request);
+      await lane.stores.work.markRunExecutionInvoked({
+        executionId: context.execution.executionId, fencingToken: 1, invokedAt: Date.now(),
+      });
+      const admitted: string[] = [];
+      const granted: string[][] = [];
+      const prior = ['F0PICNIC002'];
+      function readers(turn: typeof request.turn, order?: string[]) {
+        return workspaceFileReaders({ ...context, turn }, order, {
+          authorized: async () => true,
+          confirmInventory: async ids => { granted.push([...ids]); return true; },
+          async execute({ fileId }) { admitted.push(fileId); return undefined; },
+          screen: async () => assert.fail(), review: async () => assert.fail(),
+        });
+      }
+      assert.throws(() => readers(context.turn), /File read unavailable/);
+      const empty = { ...context.turn };
+      delete empty.attachments;
+      delete empty.attachmentIntake;
+      for (const turn of [
+        { ...context.turn, attachments: [{ fileId: prior[0]! }] },
+        empty,
+        context.turn,
+      ]) {
+        const { catalog, uploads } = readers(turn, prior);
+        const read = catalog.prepare('read_slack_file', { file: uploads[0] ?? 'file:1' }, {
+          callId: 'read', remainingAfter: MAX_READS - 1,
+        });
+        assert(read);
+        // Only the matching turn reaches the host, which declines before download.
+        await assert.rejects(read(new AbortController().signal), /File read unavailable/);
+      }
+      assert.deepEqual(granted, [[prior[0], upload.fileId]]);
+      assert.deepEqual(admitted, [upload.fileId]);
+    }, { sharedStore: true });
+  });
 }
 
 for (const authority of ['legacy', 'ledger'] as const) for (const name of ['read_slack_channel', 'read_slack_canvas']) {

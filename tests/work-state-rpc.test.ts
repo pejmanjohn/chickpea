@@ -98,6 +98,15 @@ test('Work state proxy preserves clone-safe request and response shapes', async 
       preparedAt: 1_800_000_000_001,
     });
     assert.equal(prepared.status, 'input_ready');
+    assert.equal(prepared.preparedNow, true);
+    const repeated = await proxy.prepareRunInput({
+      runId: input.run.id,
+      sensitivity: 'public',
+      body: 'RPC prepared input proof',
+      preparedAt: 1_800_000_000_001,
+    });
+    assert.equal(repeated.preparedNow, undefined);
+    assert.deepEqual(repeated, await proxy.getRun(input.run.id));
     const execution = await proxy.createRunExecution({
       id: 'execution_rpc_shadow' as RunExecutionId,
       runId: input.run.id,

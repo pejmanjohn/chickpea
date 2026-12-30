@@ -2476,6 +2476,7 @@ async function runTurnAttempt(
       : undefined;
     const threadFiles = listed?.files ?? retainThreadFiles(context.files ?? []);
     const fileManifest = threadFileManifest(threadFiles, turn.messageTs, !!listed);
+    const workspaceFileIds = workspace && threadFiles.map(file => file.id);
     const listedImages = threadImages ?? listed?.images;
     // The store decides the same when the plan freezes, which is after it
     // took these messages (TurnJobStoreLogic.decideStartFoldRoles).
@@ -2529,8 +2530,11 @@ async function runTurnAttempt(
     // Usage names the execution only once it exists. A creation queued behind
     // a slow Work store links when it lands; usage recorded before then names
     // none, never one that may not exist.
+    const originalFiles: { threadFileIds?: string[] } = {};
     const executionPrepared = workLifecycle
-      ? workLifecycle.prepareExecution(prompt).then((persisted) => {
+      ? workLifecycle.prepareExecution(prompt, () => {
+          if (workspaceFileIds) originalFiles.threadFileIds = workspaceFileIds;
+        }).then((persisted) => {
           workLifecycle.whenExecutionRecorded((executionId) => {
             usageRecorder?.linkRunExecution(executionId);
           });
@@ -2648,6 +2652,9 @@ async function runTurnAttempt(
             let dispatched = false;
             agentResult = await workspace.execute({
               message: executionPrompt, turnId: statusGeneration,
+              // A restored prompt can have identical labels in a different
+              // file order. Never reconstruct its handles from a new fetch.
+              ...originalFiles,
               execution: { runId: options.runId, executionId: workLifecycle.executionId, fence: workLifecycle.fencingToken },
               ...(options.observationSignal && { observationSignal: options.observationSignal }),
               onDispatchSent() {
