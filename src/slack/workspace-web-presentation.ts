@@ -26,11 +26,12 @@ function requireState(ok: unknown): asserts ok {
 function project(job: Job, p: Presentation, text: string, publicUrl: string | undefined) {
   const { turn, assignment } = job;
   const { workspaceId, channelId, threadTs, userId, messageTs } = turn;
+  const persona = p.owner.kind === 'selected_agent' ? p.owner.persona : undefined;
   requireState(isWebConversationId(channelId) && turn.source === 'dm_message' && turn.channelType === 'im' &&
     userId && turn.actorMembershipId && !turn.attachments?.length && !turn.attachmentIntake &&
     assignment.runtimeContract === 'chickpea-v1' && assignment.workspaceTurnKey &&
     p.runId === job.runId && p.turnJobId === job.id && p.schemaVersion === 3 &&
-    p.compatibility.sourceSchemaVersion === 3 && same(p.owner, { kind: 'chickpea' }) &&
+    p.compatibility.sourceSchemaVersion === 3 && (persona || same(p.owner, { kind: 'chickpea' })) &&
     same(p.root, { workspaceId, channelId, threadTs, requesterUserId: userId }) &&
     Number.isSafeInteger(p.sessionGeneration) && BigInt(p.sessionGeneration) === slackTimestampUnits(messageTs));
 
@@ -51,17 +52,19 @@ function project(job: Job, p: Presentation, text: string, publicUrl: string | un
   const modelLabel = replyFooterModelLabel({ agentModel: assignment.model, codingWorkerRan: false });
   requireState(modelLabel);
   const footer = renderSlackReplyFooterBlock({
-    agentId: assignment.agent.id, agentName: CHICKPEA_AGENT_NAME, modelLabel, publicUrl,
+    agentId: assignment.agent.id, agentName: persona?.name ?? CHICKPEA_AGENT_NAME, modelLabel, publicUrl,
   });
   const method = 'slack_chat_stream' as const;
   const start = streamStartPayload(p, { markdownText: approvedOutput });
   const chunks = [{ type: 'markdown_text', text: approvedOutput }];
+  const identity = persona ? { username: persona.name, icon_url: persona.avatarUrl } : {};
   requireState(same(start, {
-    channel: channelId, thread_ts: threadTs, recipient_user_id: userId, recipient_team_id: workspaceId, chunks,
+    channel: channelId, thread_ts: threadTs, recipient_user_id: userId, recipient_team_id: workspaceId, chunks, ...identity,
   }));
   const stop = { blocks: [footer] };
   const renderedPayload = JSON.stringify({ method, start, stop, terminalTaskStatus: 'complete' });
-  return { render: { method, approvedOutput, renderedPayload }, chunks, stop };
+  const sender = persona ? { senderName: persona.name, senderAvatar: persona.avatarUrl } : {};
+  return { render: { method, approvedOutput, renderedPayload }, chunks, stop, sender, identity };
 }
 
 export function renderAnswer(job: Job, presentation: Presentation, text: string, publicUrl: string | undefined) {
@@ -149,11 +152,11 @@ export function writeAnswer({ chat, presentations, job, presentation, render, bo
   const terminal = operation('terminal', runId, 'answer');
   move({ kind: 'record_terminal_delivery_intent', operationId: terminal, result: 'answer' });
   move({ kind: 'stream_start_intent' });
-  const { chunks, stop } = expected;
+  const { chunks, stop, sender, identity } = expected;
   const { approvedOutput } = expected.render;
-  const inserted = change({ ...target, op: 'post', botUserId, threadTs, text: approvedOutput, stream: chunks });
+  const inserted = change({ ...target, op: 'post', botUserId, threadTs, text: approvedOutput, stream: chunks, ...sender });
   requireState(inserted && same(inserted, {
-    ts: inserted.ts, threadTs, author: botUserId, text: approvedOutput, reactions: [],
+    ts: inserted.ts, threadTs, author: botUserId, text: approvedOutput, reactions: [], ...sender,
     revision: conversation.revision, createdAt: conversation.updatedAt, updatedAt: conversation.updatedAt,
     stream: { state: 'streaming', chunks },
   }));
@@ -178,7 +181,7 @@ export function writeAnswer({ chat, presentations, job, presentation, render, bo
   const session = operation('session', runId, 'active');
   move({ kind: 'set_agent_session_desired', desired: 'active', operationId: session });
   change({ ...target, op: 'set_status', status: {
-    method: 'agents.sessions.setStatus', status: 'active', initiator_user_id: requesterUserId,
+    method: 'agents.sessions.setStatus', status: 'active', initiator_user_id: requesterUserId, ...identity,
   } });
   move({ kind: 'record_agent_session_receipt', operationId: session, certainty: 'acknowledged', acknowledged: 'active' });
 
