@@ -1103,12 +1103,24 @@ export class WorkStoreLogic {
 
   /** Local state owner only. A fresh launch needs the one ready-to-invoked
    * transition. An idempotent acknowledgement cannot authorize another send.
-   * Read all local authority in this transaction, without yielding. */
-  claimRunExecutionInvocation(input: MarkRunExecutionInvokedInput, authorized: () => boolean): boolean {
-    return typeof authorized === 'function' && this.recordInvocation(input, authorized) !== undefined;
+   * Read authority synchronously. An owner with a prepared launch record
+   * may commit it on this same database after the invocation and audit.
+   * No nested transaction, external work or launch in either callback.
+   * Only the caller that receives true after commit can start the runner. */
+  claimRunExecutionInvocation(
+    input: MarkRunExecutionInvokedInput,
+    authorized: () => boolean,
+    commitLaunch?: (execution: Readonly<RunExecutionRecord>) => boolean,
+  ): boolean {
+    return typeof authorized === 'function' && (commitLaunch === undefined || typeof commitLaunch === 'function') &&
+      this.recordInvocation(input, authorized, commitLaunch) !== undefined;
   }
 
-  private recordInvocation(input: MarkRunExecutionInvokedInput, authorized?: () => boolean) {
+  private recordInvocation(
+    input: MarkRunExecutionInvokedInput,
+    authorized?: () => boolean,
+    commitLaunch?: (execution: Readonly<RunExecutionRecord>) => boolean,
+  ) {
     validateMarkExecutionInvoked(input);
     return this.db.transaction(() => {
       const execution = requiredExecution(this.getRunExecution(input.executionId));
@@ -1133,7 +1145,14 @@ export class WorkStoreLogic {
         { runExecutionId: input.executionId, runId: run.id },
         input.executionId,
       );
-      return requiredExecution(this.getRunExecution(input.executionId));
+      const invoked = requiredExecution(this.getRunExecution(input.executionId));
+      if (commitLaunch) {
+        let recorded = false;
+        try { recorded = commitLaunch(invoked) === true; }
+        catch { /* Discard owner details and abort the entire transaction. */ }
+        if (!recorded) throw workError('work_transition_invalid', 'The launch was not recorded.');
+      }
+      return invoked;
     });
   }
 
