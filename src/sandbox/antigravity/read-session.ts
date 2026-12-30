@@ -11,12 +11,14 @@ const data = v.custom<Record<string, unknown>>(value =>
   value !== null && typeof value === 'object' && !Array.isArray(value));
 const binding = { version: v.literal(1), id: v.pipe(v.string(), v.uuid()) };
 const header = { ...binding, sequence: v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_READS + 1)) };
-const description = v.strictObject({
-  ...binding, context: v.boolean(),
+const description = v.pipe(v.strictObject({
+  ...binding, context: v.boolean(), contextOnly: v.exactOptional(v.literal(true)),
   tools: v.pipe(v.array(v.strictObject({
     name, description: v.pipe(v.string(), v.minLength(1), v.maxLength(1024)), inputSchema: data,
-  })), v.minLength(1), v.maxLength(128)),
-});
+  })), v.maxLength(128)),
+}), v.check(value => value.tools.length > 0
+  ? value.contextOnly === undefined
+  : value.contextOnly === true && value.context));
 const request = v.variant('kind', [
   v.strictObject({ ...header, kind: v.literal('read'), callId: name, name, args: data }),
   v.strictObject({ ...header, kind: v.literal('review'), text }),
@@ -46,13 +48,21 @@ function parse<S extends v.GenericSchema>(schema: S, value: unknown, bytes = 131
   return unavailable();
 }
 
+/** Reject an accidental empty catalog before consuming a launch grant. */
+export function assertReadMode({ tools, contextOnly, reviewWithoutRead }: ApprovedReadCatalog) {
+  if (reviewWithoutRead !== undefined && typeof reviewWithoutRead !== 'function') unavailable();
+  if (tools.length ? contextOnly !== undefined : contextOnly !== true || !reviewWithoutRead) unavailable();
+}
+
 /** Chickpea keeps the trusted catalog, permission checks and answer review.
  * Only the descriptor and exchange messages belong on the runner connection.
  * Check approved against the actual observed answer before settlement. */
 export function createReadSession(catalog: ApprovedReadCatalog, access: Access) {
+  assertReadMode(catalog);
   const id = randomUUID();
   const descriptor = parse(description, {
     version: 1, id, tools: catalog.tools, context: catalog.reviewWithoutRead !== undefined,
+    ...(catalog.contextOnly && { contextOnly: true }),
   }, 524_288);
   const names = new Set(descriptor.tools.map(tool => tool.name));
   if (names.size !== descriptor.tools.length || access.signal.aborted) return unavailable();
@@ -124,7 +134,7 @@ export function createReadSession(catalog: ApprovedReadCatalog, access: Access) 
 /** One runner-side mirror. Only the matching ACP permission and MCP call
  * can invoke the prepared read. All decisions remain with the owner. */
 export function sessionCatalog(raw: unknown, exchange: Exchange): ApprovedReadCatalog {
-  const { id, tools, context } = parse(description, raw, 524_288);
+  const { id, tools, context, contextOnly } = parse(description, raw, 524_288);
   const names = new Set(tools.map(tool => tool.name));
   if (names.size !== tools.length) return unavailable();
   const calls = new Set<string>();
@@ -142,6 +152,7 @@ export function sessionCatalog(raw: unknown, exchange: Exchange): ApprovedReadCa
 
   return {
     tools,
+    ...(contextOnly && { contextOnly }),
     ...(context && { reviewWithoutRead: reviewer(1) }),
     prepare(name, args, { callId, remainingAfter }) {
       if (state !== 'read' && state !== 'either' || !names.has(name) || calls.has(callId) ||

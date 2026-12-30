@@ -126,8 +126,8 @@ test('a workspace session binds the original file order to its prompt and delive
           return catalog;
         },
         async connect(_, input, target) {
-          assert.notEqual(mode, 'unbound');
-          assert.equal(input.message.includes('Current uploads: file:2'), mode === 'prepared');
+          assert.equal(mode, 'prepared');
+          assert(input.message.includes('Current uploads: file:2'));
           assert(!JSON.stringify(input).includes('F0ARCHIVE'));
           let row: unknown;
           const host = wholeTurnHost({
@@ -153,19 +153,86 @@ test('a workspace session binds the original file order to its prompt and delive
         execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
         ...(mode === 'prepared' && { threadFileIds: [prior] }),
       });
-      if (mode === 'unbound') {
+      if (mode !== 'prepared') {
         await assert.rejects(turn, { kind: 'refused' });
+        assert.deepEqual(calls, []);
         continue;
       }
       assert.equal((await turn).text, 'Welcome');
       await workspace.confirmDelivery();
       active = false;
-      if (mode === 'prepared') {
-        await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
-        assert.deepEqual(calls, [[prior, current], [prior, current]]);
-      } else assert.deepEqual(calls, []);
+      await assert.rejects(workspace.confirmDelivery(), { kind: 'authority' });
+      assert.deepEqual(calls, [[prior, current], [prior, current]]);
     }
   });
+});
+
+test('only a fresh workspace prompt without files or reader attempts can connect for a context-only answer', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const { resolution } = await lane.stores.identity.provisionSlackMember({
+      slackTeamId: WORKSPACE, slackUserId: request.turn.userId,
+    });
+    request.turn.actorMembershipId = resolution.membership.id;
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    const unexpected = async (): Promise<never> => assert.fail('Unexpected tool call');
+    const policy = { authorized: unexpected, execute: unexpected, screen: unexpected };
+    for (const mode of [
+      'fresh', 'restored', 'prior file', 'upload', 'attachment only', 'intake only',
+      'files', 'skills', 'slack', 'web', 'failed web', 'managed',
+      'incomplete', 'without opt-in', 'false flag', 'with tool', 'without review',
+    ]) {
+      const turn = { ...request.turn };
+      if (mode === 'upload' || mode === 'attachment only') turn.attachments = [{ fileId: 'F0ARCHIVE02' }];
+      if (mode === 'upload') turn.attachmentIntake = { status: 'ok', count: 1 };
+      if (mode === 'intake only') turn.attachmentIntake = { status: 'invalid_metadata', count: 1 };
+      const connected = new Error('Stop at the host connection');
+      let connections = 0;
+      configureWorkspaceTurnHost({
+        read: async () => selection,
+        async catalog(context): Promise<ApprovedReadCatalog> {
+          if (mode === 'files') context.fileReaders({ ...policy, review: unexpected, confirmInventory: unexpected });
+          if (mode === 'skills') context.skillReaders(policy);
+          if (mode === 'slack') context.slackReaders(policy);
+          if (mode === 'web') context.webReaders(webPolicy(context.turnId).policy);
+          if (mode === 'failed web') {
+            assert.throws(() => context.webReaders(webPolicy('other-job').policy), /Inactive workspace/);
+          }
+          if (mode === 'managed') {
+            await context.managedReaders({ ...policy, providers: createManagedConnectionProviderRegistry([]) });
+          }
+          const empty = { tools: [], prepare: () => undefined };
+          const reviewed = { ...empty, reviewWithoutRead: (text: string) => text === 'Welcome' };
+          if (mode === 'without opt-in') return reviewed;
+          if (mode === 'false flag') return { ...reviewed, contextOnly: false as unknown as true };
+          if (mode === 'with tool') return {
+            ...reviewed, contextOnly: true, tools: [{ name: 'read', description: 'Check the order.', inputSchema: {} }],
+          };
+          if (mode === 'without review') return { ...empty, contextOnly: true };
+          assert.equal(context.contextOnlyAvailable, mode === 'fresh');
+          return { ...reviewed, contextOnly: true };
+        },
+        async connect(context, input, _target, catalog) {
+          connections++;
+          assert.throws(() => context.slackReaders(policy), { kind: 'refused' });
+          assert.equal(catalog.contextOnly, true);
+          assert.match(input.message, /For this turn, no tools are available[.]/);
+          throw connected;
+        },
+      });
+      const workspace = await resumeWorkspaceTurn({ ...request, turn, assignment });
+      const pending = workspace.execute({
+        message: 'Say hello.', turnId: turn.eventId, execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+        ...(mode !== 'restored' && { threadFileIds: mode === 'prior file' ? ['F0ARCHIVE01'] : [] }),
+        ...(mode !== 'incomplete' && { contextComplete: true }),
+      });
+      if (mode === 'fresh') await assert.rejects(pending, error => error === connected);
+      else await assert.rejects(pending, { kind: 'refused' }, mode);
+      assert.equal(connections, mode === 'fresh' ? 1 : 0, mode);
+    }
+  }, { sharedStore: true });
 });
 
 test('ordinary selections, other providers and unconfigured hosts leave standard admission alone', async t => {

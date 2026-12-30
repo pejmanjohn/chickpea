@@ -31,17 +31,23 @@ export async function runIsolatedAntigravityTurn(
     const { message, descriptor } = parsed.output;
     const catalog = sessionCatalog(descriptor, exchange);
     const digest = sha256HexNode(JSON.stringify([message, descriptor]));
-    const read = await openReadCatalog(catalog, { signal, authorize });
+    // A context-only session has no MCP server to perform the opening check.
+    if (catalog.contextOnly && (await authorize() !== true || signal.aborted)) return unavailable();
+    const read = catalog.contextOnly ? undefined : await openReadCatalog(catalog, { signal, authorize });
     let channel: AcpChannel;
     try {
       if (signal.aborted || await exchange({ version: 1, kind: 'begin', digest }, signal) !== true ||
           signal.aborted) return unavailable();
       channel = await access.launch(signal);
     } catch (error) {
-      await read.close();
+      await read?.close();
       throw error;
     }
-    return await runAntigravityTurn({ channel, signal, authorize, message, read });
+    const report = await runAntigravityTurn({ channel, signal, authorize, message, ...(read && { read }) });
+    // With no bridge, ask the host once, after ACP has closed successfully.
+    if (catalog.contextOnly && (signal.aborted ||
+        await catalog.reviewWithoutRead?.(report.text, signal) !== true || signal.aborted)) return unavailable();
+    return report;
   } catch (error) {
     if (error instanceof AntigravityCleanupFailure) throw error;
     return unavailable();
