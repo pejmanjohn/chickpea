@@ -319,6 +319,7 @@ import {
   localWebChatStore,
   type TagStateStores,
 } from './state/tag-state-stores.ts';
+import { objectRestoreScheduled } from './state/object-host.ts';
 import type {
   HostObjectStorage,
   ObjectExportRequest,
@@ -331,7 +332,7 @@ import type { InstallationWorkspaceObject } from './state/object-inventory.ts';
 import { ResidencyHold, storeResidencyHoldMs } from './state/residency-hold.ts';
 import { stateStoreHostFunctions, type StateStoreHostRpc } from './state/state-store-host.ts';
 import type { TestRunLifecycle } from './state/test-run-lifecycle.ts';
-import { createWorkspaceTurnRecovery } from './state/workspace-turn-recovery.ts';
+import { createWorkspaceTurnRecovery, installWorkspaceTurnSchema } from './state/workspace-turn-recovery.ts';
 import type {
   PracticeRunListing,
   PracticeRunsQuery,
@@ -1192,6 +1193,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
       const db = new DoSqlStateDb(this.ctx.storage);
       const stores = db.transaction(() => {
         const built = this.buildStores(db);
+        installWorkspaceTurnSchema(db, this.env as PlatformEnv);
         marker?.record(Date.now());
         return built;
       });
@@ -1295,6 +1297,18 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
     () => this.stores,
     task => (this.ctx as DurableObjectState & { waitUntil(work: Promise<unknown>): void }).waitUntil(task),
   );
+
+  /** Host subclasses can prepare their installed reader on the very same
+   * stores used by claim. Static so neither this nor its result is an RPC.
+   * Use the bounded assignment signal, never an observer's lifetime. Abort
+   * revokes authority. Always dispose the returned scope in a finally block
+   * after publication and outstanding writes drain, even on abort or failure. */
+  protected static beginWorkspaceTurn(
+    owner: TagStateStore, runId: string, turnId: string, signal: AbortSignal,
+  ) {
+    return owner.workspaceRecovery.begin(owner.env as PlatformEnv, runId, turnId, signal,
+      () => !objectRestoreScheduled(owner.ctx));
+  }
 
   async chickpeaHostClaimWorkspaceInvocation(request: WorkspaceInvocationCommand): Promise<boolean> {
     return this.host().chickpeaHostClaimWorkspaceInvocation(request);
