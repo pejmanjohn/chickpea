@@ -173,6 +173,52 @@ test('a workspace session binds the original file order to its prompt and delive
   });
 });
 
+test('a failed catalog or connection releases its original observation once and cannot reopen it', async t => {
+  setup(t);
+  await withRunPlanLane(async lane => {
+    const request = await job(lane, 1);
+    const assignment = await admitWorkspaceTurn(request.assignment, env);
+    assert(assignment?.workspaceTurnKey);
+    for (const stage of ['catalog', 'connect']) {
+      const failure = new Error(stage);
+      const offered: object[] = [];
+      const released: object[] = [];
+      configureWorkspaceTurnHost({
+        read: async () => selection,
+        async catalog(context): Promise<ApprovedReadCatalog> {
+          offered.push(context);
+          if (stage === 'catalog') throw failure;
+          return { tools: [], contextOnly: true, prepare: () => undefined, reviewWithoutRead: () => true };
+        },
+        async connect(context) {
+          assert.equal(context, offered[0]);
+          throw failure;
+        },
+        async release(context) {
+          released.push(context);
+          throw new Error('Synthetic cleanup failure');
+        },
+      });
+      const workspace = await resumeWorkspaceTurn({ ...request, assignment });
+      const execute = () => workspace.execute({
+        message: 'Say hello.', turnId: request.turn.eventId, threadFileIds: [], contextComplete: true,
+        execution: { runId: 'run-1', executionId: 'execution-1', fence: 1 },
+      });
+      await assert.rejects(execute(), error => error === failure);
+      assert.equal(released.length, 0);
+      if (stage === 'catalog') install(async () => selection);
+      workspace.release();
+      workspace.release();
+      // Give node:test a turn to surface an unhandled cleanup rejection.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await assert.rejects(execute(), { kind: 'authority' });
+      assert.equal(offered.length, 1);
+      assert.equal(released.length, 1);
+      assert.equal(released[0], offered[0]);
+    }
+  });
+});
+
 test('the workspace checks catalog limits and context-only eligibility before connecting', async t => {
   setup(t);
   await withRunPlanLane(async lane => {

@@ -93,6 +93,11 @@ export interface WorkspaceTurnHost {
   catalog(context: Context): Promise<ApprovedReadCatalog>;
   connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog, launch: WorkspaceTurnLaunch):
     Promise<{ host: WholeTurnHost; runner: WholeTurnRunner }>;
+  /** Release only this observation's local handles, after publication or
+   * abandonment. The original runner still owns any in-flight execution.
+   * A catalog that throws can also have acquired resources. Return values
+   * are ignored. The host owns any asynchronous cleanup. */
+  release?(context: Context): void;
   /** Delivery only. Verify the original settled reply and render, current
    * requester, speaker, Stop, destination and new Work delivery lease.
    * Never issue an execution grant or start a runner here. */
@@ -149,12 +154,27 @@ export async function resumeWorkspaceTurn(
   if (web && !await chatCurrent()) throw new WholeTurnFailure('authority');
   const { host, selected, plain } = await pinnedSelection(binding, { env, assignment, turn });
   const prepared = await prepareWorkspaceTurn({ env, read: host.read, selected, assignment: plain, turn, memoryEpoch });
+  const release = host.release?.bind(host);
+  const observations = new Set<Context>();
+  let ended = false;
   let confirm: (() => Promise<void>) | undefined;
   let revoke: (() => Promise<void>) | undefined;
   const current = async () => binding.current() && await prepared.current() &&
     (!chat || await chatCurrent()) && binding.current();
   return {
     plan: prepared.plan, route: prepared.route, current,
+    release() {
+      if (ended) return;
+      ended = true;
+      if (!release) return;
+      for (const context of observations) {
+        try {
+          const result: unknown = release(context);
+          if (result !== undefined) void Promise.resolve(result).catch(() => {});
+        } catch { /* Cleanup cannot change a delivery or a held outcome. */ }
+      }
+      observations.clear();
+    },
     refusedBeforeConnect(error: unknown) { return error instanceof FreshCatalogRefusal; },
     async stopIfRequested() {
       if (!await stopped()) return false;
@@ -199,7 +219,8 @@ export async function resumeWorkspaceTurn(
         managedReaders(policy) { mount(); return workspaceManagedReaders(request, policy); },
       };
       observer.observationSignal?.throwIfAborted();
-      if (!await current()) throw new WholeTurnFailure('authority');
+      if (!await current() || ended) throw new WholeTurnFailure('authority');
+      if (release) observations.add(context);
       const source = await host.catalog(context);
       let checked: ReturnType<typeof checkedCatalog>;
       // Only a deliberate file-free first preparation may omit every reader.
@@ -223,6 +244,7 @@ export async function resumeWorkspaceTurn(
       if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');
       const input = prepared.input({ message, turnId, execution }, catalog, launch.uploads);
       const target = workspaceTurnTarget(input);
+      if (ended) throw new WholeTurnFailure('authority');
       const ports = await host.connect(context, input, target, catalog, launch);
       let authorized: (() => Promise<void>) | undefined;
       const driver = createWorkspaceTurnDriver(ports.host, ports.runner, check => { authorized = check; });

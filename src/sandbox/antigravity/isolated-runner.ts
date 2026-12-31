@@ -111,5 +111,8 @@ export function prepareIsolatedAntigravityRunner(assignment: IsolatedAssignment)
       revoke();
     }
   });
-  return Object.freeze({ runner, sessionId: openSession.sessionId });
+  return Object.freeze({
+    runner: { ...runner, settleOnAlarmYield: true as const },
+    sessionId: openSession.sessionId,
+  });
 }

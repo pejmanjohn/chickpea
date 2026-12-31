@@ -3,6 +3,7 @@ import { workspaceTurnRoute, type WorkspaceTurnRoute } from '../config/whole-tur
 import { PILOT_PROMPT_UNITS, validTurnPrompt } from '../sandbox/antigravity/turn-limits.ts';
 import { CoreError } from '../core-error.ts';
 import { sha256HexNode } from '../security/digest.ts';
+import { AlarmTurnBudgetYield } from './alarm-turn-drain.ts';
 import { canonicalSlackReplyText, escapeSlackControlCharacters, slackMarkdownPartFits } from './message-format.ts';
 import type { AgentDispatchResult, TurnDriver, TurnDriverInput } from './turn-driver.ts';
 
@@ -91,6 +92,9 @@ export interface WholeTurnHost {
 }
 
 export interface WholeTurnRunner {
+  /** An isolated execution with its own deadline can finish its original
+   * reservation after an alarm yield. Never grants a right to publish. */
+  readonly settleOnAlarmYield?: true;
   /** Atomically check the live grant and claim the key before sending.
    * A transport loss at any point makes the outcome uncertain. */
   start(target: WholeTurnTarget, message: string): Promise<WholeTurnReceipt>;
@@ -326,6 +330,27 @@ function workspaceReplyCheck(
   };
 }
 
+// A bounded isolated runner can finish the original reservation after
+// the alarm yields. A yield still ends the right to publish. Other aborts,
+// including a Stop, retain their normal timing.
+async function observeReservation(
+  runner: WholeTurnRunner, target: WholeTurnTarget, receipt: WholeTurnReceipt,
+  signal: AbortSignal | undefined, carry: boolean,
+) {
+  if (!carry || !signal) return runner.observe(target, receipt, signal);
+  const observer = new AbortController();
+  const abort = () => {
+    if (!(signal.reason instanceof AlarmTurnBudgetYield)) observer.abort(signal.reason);
+  };
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await runner.observe(target, receipt, observer.signal);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 function driver(
   host: WholeTurnHost, runner: WholeTurnRunner, schema: typeof route | typeof workspaceTurnRoute,
   bindReply?: BindReply,
@@ -377,21 +402,25 @@ function driver(
       }
       if (claim.kind !== 'running') await host.recordReceipt(target, accepted);
       await authorize();
-      observationSignal?.throwIfAborted();
-      onObservationStarted?.();
-      // A failed observation can reattach. Only an actual terminal value
-      // can lead to a permanent rejection, with no answer in the journal.
-      const observed = await invoke(() => runner.observe(target, accepted, observationSignal), observationSignal);
-      async function authorizeCommit() {
-        observationSignal?.throwIfAborted();
-        await authorize();
-        observationSignal?.throwIfAborted();
+      // A fresh reservation on a bounded runner has only this one
+      // opportunity to store an answer. Never carry a reattachment.
+      const carry = claim.kind === 'reserved' && plan.version === 2 && runner.settleOnAlarmYield === true;
+      function checkObserver() {
+        if (!carry || !(observationSignal?.reason instanceof AlarmTurnBudgetYield)) observationSignal?.throwIfAborted();
       }
+      checkObserver();
+      if (!observationSignal?.aborted) onObservationStarted?.();
+      // Only an actual terminal value can lead to a permanent rejection.
+      const observed = await invoke(
+        () => observeReservation(runner, target, accepted, observationSignal, carry), observationSignal,
+      );
       let terminal: WholeTurnAnswer;
       try {
         terminal = terminalAnswer(observed, 'runner', plan.version);
       } catch (error) {
-        await authorizeCommit();
+        observationSignal?.throwIfAborted();
+        await authorize();
+        observationSignal?.throwIfAborted();
         try { await host.reject(target, accepted); }
         catch (failure) {
           if (failure instanceof WholeTurnFailure &&
@@ -400,11 +429,14 @@ function driver(
           }
           throw new WholeTurnFailure('unavailable');
         }
+        observationSignal?.throwIfAborted();
         input.onAnswerRejected?.();
         const unsupported = error instanceof WholeTurnFailure && error.kind === 'unsupported';
         throw new WholeTurnFailure(unsupported ? 'unsupported' : 'invalid');
       }
-      await authorizeCommit();
+      checkObserver();
+      await authorize();
+      checkObserver();
       const confirm = bindReply && workspaceReplyCheck(host, target, authorize, accepted, terminal);
       await host.settle(target, accepted, terminal);
       await authorize();
