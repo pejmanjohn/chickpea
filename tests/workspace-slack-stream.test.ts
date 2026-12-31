@@ -511,18 +511,19 @@ test('an unconfirmed start across owners cannot dispatch twice or claim a comple
   for (const loss of ['withdrawn', 'reply']) {
     const { request, calls, read } = fixture(t);
     let live = true;
+    let coordinate: string | undefined;
     const owner = prepareWorkspaceSlackStream({ ...request, current: () => live });
     const { original, presentations } = request;
     const result = await deliverPrepared({
       ...owner, original, presentations, current: () => true,
       async start() {
         if (loss === 'withdrawn') live = false;
-        const coordinate = await owner.start();
-        assert.equal(coordinate, loss === 'withdrawn' ? undefined : ts);
+        coordinate = await owner.start();
         return undefined;
       },
     });
     assert.equal(result, 'held');
+    assert.equal(coordinate, loss === 'withdrawn' ? undefined : ts);
     assert.equal(read().stream.state, 'unknown');
     assert.equal(await owner.start(), undefined);
     assert.deepEqual(calls, loss === 'withdrawn' ? ['claim'] : ['claim', 'start']);
