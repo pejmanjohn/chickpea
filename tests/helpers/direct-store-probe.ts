@@ -11,7 +11,7 @@ import type { PlatformEnv } from '../../src/config/state-backend.ts';
 import type { StateRpcResult } from '../../src/config/state-rpc.ts';
 import { emitRuntimeLatency, StateRpcSummary } from '../../src/observability/runtime-latency.ts';
 import { admissionAgentInstance } from '../../src/slack/admission-agent-wake.ts';
-import { withAgentAppExecution } from '../../src/slack/agent-apps/live.ts';
+import { withLocalAgentAppExecution } from '../../src/slack/agent-apps/index.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../../src/slack/bounded-agent-observation.ts';
 import type { SlackDirectDelivery, SlackDirectDeliveryResult } from '../../src/slack/claim-store.ts';
 import { recordFirstHostedSlackDelivery } from '../../src/slack/hosted-installation.ts';
@@ -113,7 +113,7 @@ class StoreProbe { ${[
     CHICKPEA_SLACK_AGENT_BINDING,
     localSlackPresentationStatePort,
     resolveSlackInstallationExecutionContext,
-    withAgentAppExecution,
+    withLocalAgentAppExecution,
     cacheSlackInstallationExecutionContexts,
     withWebConversationBinding,
   },
