@@ -99,13 +99,14 @@ calls refused while the installation is suspended. Work that never settles,
 such as a job whose run never ends, follows the path of an object over the
 digest's bound (below).
 
-The state store also refuses preparation and scheduling while it is
-recovering a workspace turn. Wait for the call to settle before preparing
-the restore. `cancel_pending` cannot clear that call. Once a restore is
-scheduled, the same object session declines new recovery calls. A restored
-snapshot can predate a visible reply. The host must check independent
-delivery evidence before permitting publication. Never repeat an uncertain
-post.
+The state store also refuses restore preparation and scheduling while the
+host opens or holds a workspace turn’s local scope, claims an invocation
+or recovers a turn. Wait for the host to release the scope and for
+outstanding calls to settle. `cancel_pending` cannot clear them. Once a
+restore is scheduled, the same object session declines new workspace turn
+preparations, claims and recoveries. A restored snapshot can predate a
+visible reply. The host must check independent delivery evidence before
+permitting publication. Never repeat an uncertain post.
 
 The host wrappers in `src/state/installation-objects.ts` validate ownership
 before resolving a stub. `scheduleInstallationObjectRestore` and
@@ -135,7 +136,7 @@ arrives, so the host maps each refusal by its message. The messages, with
 | `restore_object_busy` | The Sandbox container stop or schedules have not settled; retry once its alarm has completed them. |
 | `restore_object_busy` | The thread runner has a job running or a stop owed; retry once its alarm has settled them. |
 | `restore_object_busy` | The state store has work its alarm resumes (…); run cancel_pending, then retry once its alarm has settled what remains. |
-| `restore_object_busy` | The state store is still recovering a workspace turn. |
+| `restore_object_busy` | The state store is still processing a workspace turn. |
 | `restore_already_scheduled` | A restore is already scheduled; restart the object first. |
 | `restore_already_scheduled` | A restore against another fence is scheduled. |
 | `restore_not_scheduled` | No restore is scheduled or applied: the object still holds the fence. |
