@@ -14,6 +14,7 @@ import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { admitWorkspaceTurn, configureWorkspaceTurnHost } from '../src/slack/workspace-turn-host.ts';
 import { localGatewayAppStores } from '../src/state/tag-state-stores.ts';
+import { ShadowWorkLifecycle } from '../src/work/lifecycle.ts';
 import { workspaceIdentity } from './fixtures/engine-binding.ts';
 import { peer } from './helpers/antigravity-peer.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
@@ -69,6 +70,11 @@ for (const scenario of [
       let offered: object | undefined;
       const released: object[] = [];
       const events: string[] = [];
+      const settle = ShadowWorkLifecycle.prototype.settled;
+      t.mock.method(ShadowWorkLifecycle.prototype, 'settled', async function (this: ShadowWorkLifecycle) {
+        await settle.call(this);
+        events.push('work settled');
+      });
       configureWorkspaceTurnHost({
         read: async () => ({
           kind: 'subscription', installationId, workspaceId: WORKSPACE, profileRef: 'fixture', profileGeneration,
@@ -185,10 +191,10 @@ for (const scenario of [
         assert.equal(!!offered, scenario !== 'replaced');
         assert.equal(released.length, offered ? 1 : 0);
         if (offered) assert.equal(released[0], offered);
-        if (scenario === 'ordinary') assert.deepEqual(events, ['checked', 'sent', 'release']);
-        if (scenario === 'detach') assert.deepEqual(events, ['detached', 'release']);
+        if (scenario === 'ordinary') assert.deepEqual(events, ['checked', 'sent', 'work settled', 'release']);
+        if (scenario === 'detach') assert.deepEqual(events, ['detached', 'work settled', 'release']);
         if (scenario === 'lost result' || scenario === 'read unavailable') {
-          assert.deepEqual(events, ['checked', 'release']);
+          assert.deepEqual(events, ['checked', 'work settled', 'release']);
         }
       });
       if (scenario === 'lost result' || scenario === 'read unavailable') {

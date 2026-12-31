@@ -3215,43 +3215,46 @@ async function runTurnAttempt(
     }
     throw err;
   } finally {
-    // A thread alarm can own other jobs and can return before a carried
-    // turn. Release this attempt's observation here, even on a yield.
-    workspace?.release();
-    // An attempt that ended before its opening status writes landed leaves none in flight.
-    await openingStatusShown;
-    await joinTitle?.();
-    await usageRecording;
-    await publicDeliveries;
-    // A yielded turn is still running: it ends nothing a reattaching attempt
-    // needs (its status and acknowledgment), the same as an attempt the
-    // platform killed mid-observation.
-    if (yielded) {
-      if (!terminalStatusFinished) statusTurn.close();
-    } else {
-      // A V3 retry/recovery attempt keeps its acknowledged activity visible.
-      // Legacy presentations retain their prior best-effort finally cleanup.
-      if (!terminalStatusFinished) {
-        if (frozenPresentation?.schemaVersion === 3) {
-          statusTurn.close();
-        } else {
-          await statusTurn.finish(async () => { await presenter.clearStatus(); });
+    try {
+      // An attempt that ended before its opening status writes landed leaves none in flight.
+      await openingStatusShown;
+      await joinTitle?.();
+      await usageRecording;
+      await publicDeliveries;
+      // A yielded turn is still running: it ends nothing a reattaching attempt
+      // needs (its status and acknowledgment), the same as an attempt the
+      // platform killed mid-observation.
+      if (yielded) {
+        if (!terminalStatusFinished) statusTurn.close();
+      } else {
+        // A V3 retry/recovery attempt keeps its acknowledged activity visible.
+        // Legacy presentations retain their prior best-effort finally cleanup.
+        if (!terminalStatusFinished) {
+          if (frozenPresentation?.schemaVersion === 3) {
+            statusTurn.close();
+          } else {
+            await statusTurn.finish(async () => { await presenter.clearStatus(); });
+          }
         }
+        await removeWorkAcknowledgment();
       }
-      await removeWorkAcknowledgment();
+      // After a Clef basis the classifier is still answering for its late labels
+      // and its usage record; both land here, within the classifier's own bound.
+      await latePlan;
+      await judgment?.settled;
+      // A thread read the turn did not use (it did not dispatch) ends here too.
+      await earlyThreadReadSettled;
+      // Work writes queued behind a slow Work store are recorded now, within a
+      // bound. The reply and its cleanup are done, so the user waits for none of
+      // them. A yielded turn waits too: work left running after the alarm
+      // returns may never land, and the attempt that reattaches needs the
+      // execution this one opened.
+      await deliveryLifecycle?.settled();
+    } finally {
+      // An alarm may finish before a carried job. Keep this attempt's
+      // observation through its own usage and Work cleanup, even on a yield.
+      workspace?.release();
     }
-    // After a Clef basis the classifier is still answering for its late labels
-    // and its usage record; both land here, within the classifier's own bound.
-    await latePlan;
-    await judgment?.settled;
-    // A thread read the turn did not use (it did not dispatch) ends here too.
-    await earlyThreadReadSettled;
-    // Work writes queued behind a slow Work store are recorded now, within a
-    // bound. The reply and its cleanup are done, so the user waits for none of
-    // them. A yielded turn waits too: work left running after the alarm
-    // returns may never land, and the attempt that reattaches needs the
-    // execution this one opened.
-    await deliveryLifecycle?.settled();
   }
 }
 

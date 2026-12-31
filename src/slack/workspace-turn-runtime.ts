@@ -95,7 +95,8 @@ export interface WorkspaceTurnHost {
     Promise<{ host: WholeTurnHost; runner: WholeTurnRunner }>;
   /** Release only this observation's local handles, after publication or
    * abandonment. The original runner still owns any in-flight execution.
-   * A catalog that throws can also have acquired resources. */
+   * A catalog that throws can also have acquired resources. Return values
+   * are ignored. The host owns any asynchronous cleanup. */
   release?(context: Context): void;
   /** Delivery only. Verify the original settled reply and render, current
    * requester, speaker, Stop, destination and new Work delivery lease.
@@ -243,6 +244,7 @@ export async function resumeWorkspaceTurn(
       if (mounted && !files?.catalog.tools.length) throw new WholeTurnFailure('refused');
       const input = prepared.input({ message, turnId, execution }, catalog, launch.uploads);
       const target = workspaceTurnTarget(input);
+      if (ended) throw new WholeTurnFailure('authority');
       const ports = await host.connect(context, input, target, catalog, launch);
       let authorized: (() => Promise<void>) | undefined;
       const driver = createWorkspaceTurnDriver(ports.host, ports.runner, check => { authorized = check; });
