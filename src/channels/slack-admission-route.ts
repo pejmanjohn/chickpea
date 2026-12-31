@@ -240,6 +240,8 @@ interface RoutedAdmission {
 export async function resolveAdmissionAssignment(input: {
   admission: SlackTurnAdmission;
   resolvedBotUserId: string;
+  /** Web Chat's bound client cannot list the requester's Slack channels. */
+  placementFacts: PrivateAgentPlacementFacts;
   runtimeTransport: SlackTransport;
   runtimeClient: ReturnType<typeof createSlackWebClient>;
   member: ReturnType<SlackTransport['lookupMember']>;
@@ -326,7 +328,7 @@ export async function resolveAdmissionAssignment(input: {
           workspaceId: turn.workspaceId,
           grants: await store.listAgentChannelGrants(turn.workspaceId),
           actor: privateAgentActor(agentRoutingActor!, turn.userId),
-          transport: execution?.placementFacts ?? runtimeTransport,
+          transport: input.placementFacts,
         }),
         // The bot that heard this message is in the Channel; another is asked about through it. Chickpea's
         // bot answers for an app Agent whose own bot is not there.
@@ -443,7 +445,7 @@ export async function resolveAdmissionAssignment(input: {
           workspaceId: turn.workspaceId,
           channelId: turn.channelId,
           actor: privateAgentActor(agentRoutingActor, turn.userId),
-          transport: execution?.placementFacts ?? runtimeTransport,
+          transport: input.placementFacts,
           config: store,
           settings: stores.settings,
           ...(platformEnv ? { platformEnv } : {}),

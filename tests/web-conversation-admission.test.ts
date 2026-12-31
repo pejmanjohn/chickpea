@@ -97,6 +97,74 @@ test('a turn in a web conversation is admitted as a DM for the conversation\'s A
   });
 });
 
+for (const stays of [true, false]) {
+  test(stays
+    ? 'a private Channel member can chat with an Agent another person created'
+    : 'Web Chat admits nothing when the member leaves the private Channel before routing', async () => {
+    await withWorld(async (world) => {
+      const { stores, gateway, logic } = world;
+      const member = await stores.identity.provisionSlackMember({ slackTeamId: 'T1', slackUserId: 'U2' });
+      assert.ok('resolution' in member && member.resolution);
+      const { id: membershipId, role } = member.resolution.membership;
+      assert.equal(role, 'member');
+      assert.notEqual(membershipId, world.membershipId);
+      const agent = await stores.config.getAgent('agent_support');
+      await stores.config.updateAgent(agent.id, { editPolicy: 'all_workspace_members' }, agent.revision);
+      await stores.config.putAgentChannelGrant({
+        workspaceId: 'T1', channelId: 'C2', agentId: agent.id, status: 'active', createdByMembershipId: world.membershipId,
+      });
+      const { channelId } = logic.open({ workspaceId: 'T1', agentId: agent.id, membershipId, slackUserId: 'U2' });
+      world.slack.user = { id: 'U2', name: 'Member' };
+      const call = gateway.call.bind(gateway);
+      const lookups: unknown[] = [];
+      gateway.call = async (operation, input) => {
+        if (operation === 'conversations.info') {
+          return { channel: { id: input.channel, is_private: true, is_member: true, is_archived: false } };
+        }
+        if (operation === 'users.conversations') {
+          lookups.push(input.user);
+          return { channels: stays || lookups.length === 1 ? [{ id: 'C2' }] : [] };
+        }
+        return call(operation, input);
+      };
+      const sent = await world.send('m1', 'Hello there.', { channelId, membershipId, slackUserId: 'U2' });
+      assert.deepEqual(lookups, ['U2', 'U2'], 'the chat rule and routing each ask the installation');
+      assert.equal(sent.outcome, stays ? 'accepted' : 'not_admitted');
+      assert.equal(world.messages(channelId).length, Number(stays));
+      assert.equal(world.count('turn_jobs', channelId), Number(stays));
+      assert.equal(world.enqueued.length, Number(stays));
+      if (stays) {
+        assert.equal(world.enqueued[0]?.turn.actorMembershipId, membershipId);
+        assert.equal(world.enqueued[0]?.assignment.agentId, agent.id);
+      } else {
+        assert.deepEqual(world.claims(), []);
+      }
+      assert.deepEqual(world.messages(), [], 'the creator’s conversation is untouched');
+      assert.deepEqual(world.slack.asked.filter(method => method.startsWith('chat.')), []);
+    });
+  });
+}
+
+test('Web Chat keeps explicit placement facts for both admission and routing', async () => {
+  await withWebConversation(async (fixture) => {
+    const agent = await fixture.stores.config.getAgent('agent_support');
+    await fixture.stores.config.putAgentChannelGrant({
+      workspaceId: 'T1', channelId: 'C2', agentId: agent.id, status: 'active', createdByMembershipId: agent.creatorMembershipId!,
+    });
+    const asked = slackOperations(fixture);
+    const input = await fixture.admission(webTurn('6010.000100', 'Hello there.'), pinned);
+    assert.ok(input.execution);
+    const members: string[] = [];
+    input.execution.placementFacts = {
+      lookupChannel: async id => ({ id, private: true, member: true, archived: false }),
+      listMemberChannels: async id => { members.push(id); return new Set(['C2']); },
+    };
+    assert.equal((await admitSlackTurn(input)).kind, 'admitted');
+    assert.deepEqual(members, ['U1', 'U1']);
+    assert.deepEqual(asked.filter(method => method === 'conversations.info' || method === 'users.conversations'), []);
+  });
+});
+
 test('a web conversation with no Agent named by the host admits nothing, says nothing, and takes no claim', async () => {
   await withWebConversation(async (fixture) => {
     const { stores, enqueued, admission } = fixture;
