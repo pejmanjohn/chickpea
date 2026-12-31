@@ -539,7 +539,9 @@ export class SlackThreadRunner extends DurableObject implements SlackThreadRunne
           env,
         },
       });
-    }), env), () => getWebChatStore(env), () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }));
+    }), env), () => getWebChatStore(env), () => ({
+      identity: getIdentityStore(env), config: getConfigStore(env), agentApps: { env, settings: getSettingsStore(env) },
+    }));
     const config = {
       // Thread context for a delivered message; the answer is already out,
       // so a store that cannot be reached only loses this context entry.

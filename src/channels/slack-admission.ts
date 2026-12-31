@@ -1,6 +1,7 @@
+import type { AgentPlacementSource } from '../slack/agent-access.ts';
 import { admitWorkspaceTurn } from '../slack/workspace-turn-host.ts';
 import { errorFacts } from '../observability/error-facts.ts';
-import { admissionSpeaker, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
+import { admissionSpeaker, agentDmPlacementFacts, agentSlackAppsHost } from '../slack/agent-apps/index.ts';
 import { provisionSlackInteractionMember } from '../auth/slack-admission.ts';
 import { resolveEffectiveSlackConfig } from '../config/effective-config.ts';
 import { resolveModelCredentialAttribution } from '../config/model-credential-refs.ts';
@@ -111,11 +112,16 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
     credentials.botToken ? createSlackWebClient(credentials.botToken) : undefined
   );
   const web = isWebConversationId(turn.channelId) ? input.web : undefined;
+  // Only the placement check can use the Agent's app. An explicit source already has the right scope.
+  const placementFacts: AgentPlacementSource | undefined =
+    execution?.placementFacts ?? (web && installationTransport
+      ? agent => agentDmPlacementFacts(platformEnv, agent, installationTransport, stores)
+      : installationTransport);
   if (isWebConversationId(turn.channelId)) {
     // The whole chat rule, before anything reads the turn's text.
-    if (!web || !installationTransport) return NOT_ADMITTED;
+    if (!web || !installationTransport || !placementFacts) return NOT_ADMITTED;
     const { authorizeWebAdmission } = await import('../web-chat/turn-fence.ts');
-    if (!(await authorizeWebAdmission(input, web, installationTransport))) return NOT_ADMITTED;
+    if (!(await authorizeWebAdmission(input, web, installationTransport, placementFacts))) return NOT_ADMITTED;
   }
   // The turn's own calls go to its conversation; Chickpea's access check keeps the installation's placement facts.
   const { transport: runtimeTransport, client: runtimeClient } = installationTransport && installationClient
@@ -147,7 +153,6 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   ) {
     return NOT_ADMITTED;
   }
-  const placementFacts = execution?.placementFacts ?? installationTransport;
   if (!placementFacts || !runtimeTransport || !runtimeClient || !resolvedBotUserId) return NOT_ADMITTED;
   const member = runtimeTransport.lookupMember(turn.userId).then(async person => {
     const at = Date.now();

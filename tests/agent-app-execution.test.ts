@@ -10,7 +10,7 @@ import type { EncryptedCredentialStore } from '../src/config/settings-store.ts';
 import { closeNodeStateStores, getSettingsStore, resolveStores, type AppStores, type PlatformEnv } from '../src/config/state-backend.ts';
 import type { AgentAppLifecycle, AgentSlackPresence, CustomAgentConfig, ResolvedAssignment } from '../src/config/types.ts';
 import { type AgentSlackAppsHost, configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
-import { withAgentAppExecution } from '../src/slack/agent-apps/index.ts';
+import { withAgentAppExecution, withLocalAgentAppExecution } from '../src/slack/agent-apps/index.ts';
 import { AgentSlackApps, type AgentAppTransport } from '../src/slack/agent-apps/service.ts';
 import { saveConfigurationToken, writeAppSecrets } from '../src/slack/agent-apps/secrets.ts';
 import { type AgentAppSlackApi, createAgentAppSlackApi, SlackUnavailable } from '../src/slack/agent-apps/slack-api.ts';
@@ -124,6 +124,25 @@ async function withHarness(t: TestContext, run: (h: Harness) => Promise<void>): 
 
 const OWN_BOT = { agentId: 'agent_support', speaker: { kind: 'own_bot', botUserId: AGENT_BOT_USER } } as const;
 const AS_AGENT = { agentId: 'agent_support', speaker: { kind: 'chickpea_as_agent' } } as const;
+
+test('the installation resolves an Agent app only through its local readers', async t => withHarness(t, async h => {
+  await h.storeApp(LIVE);
+  const getAgent = t.mock.fn((id: string) => h.stores.config.getAgent(id));
+  const resolve = withLocalAgentAppExecution(async () => h.base, h.env, {
+    local: { config: { getAgent }, settings: h.stores.settings },
+  });
+  const context = await resolve(TEAM, OWN_BOT);
+  assert.equal(context.botUserId, AGENT_BOT_USER);
+  assert.equal(context.installationBotUserId, h.base.botUserId);
+  assert.deepEqual(getAgent.mock.calls.map(call => call.arguments), [[OWN_BOT.agentId]]);
+
+  // Local credential custody is unavailable. The environment has a usable
+  // secret, but must never substitute for this installation's own reader.
+  const missing = withLocalAgentAppExecution(async () => h.base, h.env, {
+    local: { config: { getAgent }, settings: {} as AppStores['settings'] },
+  });
+  await assert.rejects(missing(TEAM, OWN_BOT), SlackInstallationUnavailableError);
+}));
 
 test("a run whose speaker is the Agent's own bot runs as that bot, cached per Agent", async (t) => withHarness(t, async (h) => {
   await h.storeApp(LIVE);

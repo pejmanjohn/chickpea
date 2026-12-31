@@ -455,7 +455,9 @@ function createNodeTurnRelayContext(options: NodeTurnRelayDrainOptions) {
   const installationFor = withWebConversationBinding(
     cacheSlackInstallationExecutionContexts(resolveInstallation),
     () => getWebChatStore(env),
-    () => ({ identity: getIdentityStore(env), config: getConfigStore(env) }),
+    () => ({
+      identity: getIdentityStore(env), config: getConfigStore(env), agentApps: { env, settings: getSettingsStore(env) },
+    }),
   );
   return {
     env,

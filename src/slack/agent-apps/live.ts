@@ -35,8 +35,8 @@ import { createAgentAppSlackApi, logSlackRefusal } from './slack-api.ts';
 import { loadCredentialKeyring } from '../credential-keyring.ts';
 import { slackPlatformErrorCode } from '../errors.ts';
 
-function secretDeps(env: PlatformEnv | undefined): SecretDeps {
-  return { credentials: getSettingsStore(env), keyring: loadCredentialKeyring(env), slack: createAgentAppSlackApi() };
+function secretDeps(env: PlatformEnv | undefined, credentials: EncryptedCredentialStore = getSettingsStore(env)): SecretDeps {
+  return { credentials, keyring: loadCredentialKeyring(env), slack: createAgentAppSlackApi() };
 }
 
 export interface AgentAppBotCredentials {
@@ -54,8 +54,18 @@ type AgentAppExecutionLookup =
   /** An Agent with an app that is not live or whose token cannot be read: nothing answers as Chickpea for it. */
   | { kind: 'unavailable' };
 
-async function agentAppExecutionBot(env: PlatformEnv | undefined, agentId: string): Promise<AgentAppExecutionLookup> {
-  const agent = await resolveStores(env).config.getAgent(agentId).catch((error: unknown) => {
+type AgentAppReaders = { config: Pick<AppStores['config'], 'getAgent'>; settings: SettingsStore };
+
+function hasAppCredentials(settings: SettingsStore): settings is SettingsStore & EncryptedCredentialStore {
+  const store = settings as Partial<EncryptedCredentialStore>;
+  return typeof store.getEncryptedCredentialRevision === 'function' &&
+    typeof store.replaceEncryptedCredentialRevision === 'function' && typeof store.deleteEncryptedCredentialRevision === 'function';
+}
+
+async function agentAppExecutionBot(
+  env: PlatformEnv | undefined, agentId: string, local?: AgentAppReaders,
+): Promise<AgentAppExecutionLookup> {
+  const agent = await (local ?? resolveStores(env)).config.getAgent(agentId).catch((error: unknown) => {
     if (error instanceof UnknownAgentError) return undefined;
     throw error;
   });
@@ -64,7 +74,9 @@ async function agentAppExecutionBot(env: PlatformEnv | undefined, agentId: strin
   if (!agentAppIsLive(presence)) return { kind: 'unavailable' };
   const appId = presence.app.app.appId;
   // A record that is missing, unreadable, or another Agent's makes the app unavailable; a realm outage is retried with the turn.
-  const stored = await readOwnAppSecrets(secretDeps(env), appId, agentId, 'execution');
+  const credentials = local ? local.settings : getSettingsStore(env);
+  if (!credentials || !hasAppCredentials(credentials)) return { kind: 'unavailable' };
+  const stored = await readOwnAppSecrets(secretDeps(env, credentials), appId, agentId, 'execution');
   if (stored.kind !== 'own' || !stored.secrets.botToken) return { kind: 'unavailable' };
   return {
     kind: 'live',
@@ -101,6 +113,27 @@ export function withAgentAppExecution(
   env: PlatformEnv | undefined,
   options: { rejectRateLimitedCalls?: boolean } = {},
 ): SlackInstallationContextResolver {
+  return agentAppExecution(base, env, options.rejectRateLimitedCalls);
+}
+
+/** Inside the installation, require its local stores. A caller can select
+ * this resolver explicitly without relying on an older resolver to notice
+ * an extra option and avoid calling back into its own state object. */
+export function withLocalAgentAppExecution(
+  base: SlackInstallationContextResolver,
+  env: PlatformEnv | undefined,
+  options: { local: AgentAppReaders; rejectRateLimitedCalls?: boolean },
+): SlackInstallationContextResolver {
+  if (!options.local) throw new Error('Local Agent app stores required');
+  return agentAppExecution(base, env, options.rejectRateLimitedCalls, options.local);
+}
+
+function agentAppExecution(
+  base: SlackInstallationContextResolver,
+  env: PlatformEnv | undefined,
+  rejectRateLimitedCalls = false,
+  local?: AgentAppReaders,
+): SlackInstallationContextResolver {
   const contexts = new Map<string, Promise<SlackInstallationExecutionContext>>();
   return (workspaceId, run) => {
     if (!run) return base(workspaceId);
@@ -115,7 +148,7 @@ export function withAgentAppExecution(
     const key = `${workspaceId}\u0000${agentId}\u0000${speaker ? speaker.botUserId : ''}`;
     let context = contexts.get(key);
     if (!context) {
-      context = agentAppExecutionBot(env, agentId).then(async (lookup): Promise<SlackInstallationExecutionContext> => {
+      context = agentAppExecutionBot(env, agentId, local).then(async (lookup): Promise<SlackInstallationExecutionContext> => {
         if (!speaker && lookup.kind === 'not_app') return base(workspaceId);
         if (lookup.kind !== 'live' || (speaker && speaker.botUserId !== lookup.bot.botUserId)) {
           throw new SlackInstallationUnavailableError(workspaceId, 'agent_app_unavailable', { retryable: false });
@@ -130,7 +163,7 @@ export function withAgentAppExecution(
           botUserId: bot.botUserId,
           installationBotUserId: installation.botUserId,
           displayName: bot.displayName,
-          client: createSlackWebClient(bot.botToken, options),
+          client: createSlackWebClient(bot.botToken, { rejectRateLimitedCalls }),
         };
       });
       contexts.set(key, context);
@@ -213,9 +246,10 @@ export async function agentDmPlacementFacts(
   env: PlatformEnv | undefined,
   agent: CustomAgentConfig,
   chickpea: PrivateAgentPlacementFacts,
+  local?: AgentAppReaders,
 ): Promise<PrivateAgentPlacementFacts> {
   if (!agentSlackAppsHost() || agent.slackPresence?.kind !== 'agent_app') return chickpea;
-  const lookup = await agentAppExecutionBot(env, agent.id);
+  const lookup = await agentAppExecutionBot(env, agent.id, local);
   if (lookup.kind !== 'live') return chickpea;
   return agentAppPlacementFacts(createDirectSlackTransport(lookup.bot.botToken, undefined), chickpea);
 }

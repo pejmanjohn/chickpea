@@ -12,6 +12,7 @@ export {
   handleAgentAppHomeAction,
   ownBotClient,
   withAgentAppExecution,
+  withLocalAgentAppExecution,
 } from './live.ts';
 export { ADD_LINK_ACTION } from './pages.ts';
 export { admissionSpeaker, agentAppAnswersIn, chickpeaBotIsMember, hostPostSpeaker, installationBotIsIn, isAgentAppDm, speakerOwnBot, storedRunSpeaker } from './place.ts';

@@ -2,7 +2,7 @@ import { canEditAgent } from '../auth/permissions.ts';
 import { UnknownAgentError } from '../config/errors.ts';
 import type { ConfigStore } from '../config/store.ts';
 import type { IdentityStore } from '../identity/types.ts';
-import { type PrivateAgentPlacementFacts, resolvePrivateAgentAccess } from '../slack/agent-access.ts';
+import { type AgentPlacementSource, resolvePrivateAgentAccess } from '../slack/agent-access.ts';
 import type { SlackMember } from '../slack/transport/types.ts';
 import { classifySlackUserForAdmission } from '../slack/user-classification.ts';
 import { type WebChatAuthorityFacts, webChatAuthority, webChatMembershipIsActive } from './authority.ts';
@@ -25,7 +25,7 @@ export interface WebChatAccessInput {
   slackMember: (slackUserId: string) => Promise<SlackMember>;
   config: Pick<ConfigStore, 'getAgent' | 'listAgentChannelGrants'>;
   /** The installation's own Slack facts. A web conversation's client answers for no real Channel. */
-  placementFacts: PrivateAgentPlacementFacts;
+  placementFacts: AgentPlacementSource;
 }
 
 /**

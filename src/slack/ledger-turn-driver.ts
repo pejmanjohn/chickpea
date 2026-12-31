@@ -4,7 +4,7 @@ import type { WebClient } from '@slack/web-api';
 
 import { reportInteractiveDelivery } from '../config/hosted-activity.ts';
 import { installationScopeOf } from '../config/installation-scope.ts';
-import { getConfigStore, getIdentityStore, getWebChatStore, type PlatformEnv } from '../config/state-backend.ts';
+import { getConfigStore, getIdentityStore, getSettingsStore, getWebChatStore, type AppStores, type PlatformEnv } from '../config/state-backend.ts';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { givenUpRecoveryText } from '../usage/run-settlement.ts';
 import type { UsageStore } from '../usage/types.ts';
@@ -142,6 +142,8 @@ interface LedgerSlackRunHandlerOptions {
   verifyInstallationAccess?: SlackInstallationAccessVerifier;
   platformEnv?: PlatformEnv;
   settingsStore?: SettingsStore;
+  /** A drain inside the installation reads Web authority on its own stores. */
+  webStores?: Pick<AppStores, 'identity' | 'config' | 'webChat'>;
   usageStore?: UsageStore;
   presentationState?: SlackPresentationStatePort;
   executeTurn?: LedgerSlackTurnExecutor;
@@ -182,8 +184,12 @@ export function createLedgerSlackRunHandler(
   const verifyInstallationAccess = options.verifyInstallationAccess ?? verifySlackInstallationTurnAccess;
   const installationFor = withWebConversationBinding(
     cacheSlackInstallationExecutionContexts(resolveInstallation),
-    () => getWebChatStore(options.platformEnv),
-    () => ({ identity: getIdentityStore(options.platformEnv), config: getConfigStore(options.platformEnv) }),
+    () => options.webStores?.webChat ?? getWebChatStore(options.platformEnv),
+    () => ({
+      identity: options.webStores?.identity ?? getIdentityStore(options.platformEnv),
+      config: options.webStores?.config ?? getConfigStore(options.platformEnv),
+      agentApps: { env: options.platformEnv, settings: options.settingsStore ?? getSettingsStore(options.platformEnv) },
+    }),
   );
   return async (claim) => {
     const job = await options.turns.getPendingByRunId(claim.run.id);

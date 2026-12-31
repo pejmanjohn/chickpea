@@ -2882,7 +2882,9 @@ async function directSlackUiContext(
     client: createSlackWebClient(credentials.botToken),
     transport: createDirectSlackTransport(credentials.botToken, ownerUserGroupToken(credentials, stores.settings)),
     ...(installation.botUserId ? { botUserId: installation.botUserId } : {}),
-  }, workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => stores);
+  }, workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => ({
+    identity: stores.identity, config: stores.config, agentApps: { env: platformEnv, settings: stores.settings },
+  }));
 }
 
 async function readUiSurface(stores: AppStores, id: string): Promise<UiSurfaceRecord | undefined> {
@@ -3030,7 +3032,9 @@ async function gatewaySlackUiContext(
       ...(providedExecution?.enqueueTurn ? { enqueueTurn: providedExecution.enqueueTurn } : {}),
       ...(providedExecution?.durableIngress ? { durableIngress: true } : {}),
     },
-  }, delivery.workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => stores);
+  }, delivery.workspaceId, channelId, () => stores.webChat ?? getWebChatStore(platformEnv), () => ({
+    identity: stores.identity, config: stores.config, agentApps: { env: platformEnv, settings: stores.settings },
+  }));
 }
 
 export async function processGatewayUiAction(
