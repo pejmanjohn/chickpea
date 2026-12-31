@@ -862,8 +862,36 @@ export class SlackStateLogic {
     presentations: SlackRunPresentationStoreLogic,
   ): TurnEndedRow[] {
     const settled = turnJobs.markDelivered(headId);
+    this.settleUnstartedWorkspaceHead(headId, turnJobs, work);
     this.closeUnranRows(settled, FOLDED_RUN, work, presentations);
     return settled;
+  }
+
+  // A changed workspace connection can produce a final notice without
+  // preparing input. The notice belongs to the TurnJob. Do not invent an
+  // execution or a model delivery for the Run that never started.
+  private settleUnstartedWorkspaceHead(id: string, turnJobs: TurnJobStoreLogic, work: WorkStoreLogic): void {
+    try {
+      const head = turnJobs.deliveredWorkspaceHead(id);
+      if (!head) return;
+      const run = work.getRun(head.runId as RunId);
+      if (!run || run.executionAuthority !== 'legacy' || run.kind !== 'interactive' ||
+          (run.status !== 'admitted' && run.status !== 'queued') || run.leaseOwner !== null ||
+          run.preparedInputRef !== null || work.latestRunExecution(run.id)) return;
+      const binding = work.getBinding(run.bindingId);
+      if (!binding || binding.adapterKind !== 'slack' || binding.sourceVisibility === 'unknown') return;
+      const original = prepareSlackShadowAdmission({
+        turn: head.turn, assignment: head.assignment, sourceVisibility: binding.sourceVisibility, admittedAt: run.createdAt,
+      });
+      if (original.run.id !== run.id || original.binding.id !== run.bindingId || original.work.id !== run.workId ||
+          original.run.actorRef !== run.actorRef || original.run.triggerRef !== run.triggerRef) return;
+      work.settleUnstartedRun({
+        runId: run.id, terminalDisposition: 'skipped', safeFailureCode: 'workspace_turn_not_started', settledAt: this.now(),
+      });
+    } catch {
+      // A bookkeeping failure must never reopen the posted notice.
+      console.warn('[chickpea] a delivered workspace turn could not confirm its Run ending');
+    }
   }
 
   /**

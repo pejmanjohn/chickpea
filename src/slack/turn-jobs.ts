@@ -3177,6 +3177,27 @@ export class TurnJobStoreLogic {
     return this.settledFoldMembers(id);
   }
 
+  /** A posted notice can end a pinned turn before its Run starts. Only
+   * inspect the original, delivered legacy head, never an interrupted job. */
+  deliveredWorkspaceHead(id: string) {
+    const row = this.db.get(
+      `SELECT run_id, turn_json, assignment_json FROM turn_jobs
+       WHERE id = ? AND delivered = 1 AND status = 'done' AND attempts = 1
+         AND execution_authority = 'legacy' AND run_id IS NOT NULL
+         AND recovery_reason IS NULL AND stop_json IS NULL AND fold_json IS NULL
+         AND dispatch_started_at IS NULL AND dispatch_envelope_json IS NULL AND dispatch_receipt_json IS NULL
+         AND runtime_plan_json IS NULL AND flue_settlement_json IS NULL AND submission_id IS NULL
+         AND CASE WHEN json_valid(assignment_json)
+           THEN json_type(assignment_json, '$.workspaceTurnKey') = 'text' END`,
+      id,
+    );
+    if (!row) return;
+    const assignment = JSON.parse(String(row.assignment_json)) as ResolvedAssignment;
+    if (!assignment.workspaceTurnKey || assignment.modelUnavailable !== true ||
+        assignment.modelCredential || assignment.modelRoute) return;
+    return { turn: storedTurn(row.turn_json), assignment, runId: String(row.run_id) };
+  }
+
   /** Tombstone a job that exhausted its attempts (terminal failure). */
   markError(id: string, deferred?: 'welcome'): void {
     // A web turn ended here owes Slack no cleanup: its conversation is Chickpea's own.
