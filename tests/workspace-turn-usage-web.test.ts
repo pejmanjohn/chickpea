@@ -22,6 +22,7 @@ import { workspaceTurnTarget } from '../src/slack/whole-turn-driver.ts';
 import { wholeTurnReaders } from '../src/slack/whole-turn-readers.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { claimWorkspaceInvocation } from '../src/slack/workspace-invocation.ts';
+import { prepareWorkspaceReadContext } from '../src/slack/workspace-read-context.ts';
 import { recoverHeldWorkspaceTurn as recover } from '../src/slack/workspace-recovery.ts';
 import {
   configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery,
@@ -795,6 +796,90 @@ const declarations = wholeTurnReaders({
 const thread = declarations.find(tool => tool.name === 'read_slack_thread')!;
 const threadLaunch: Launch = { tools: [thread], uploads: [] };
 const originalThread = { reads: 'original_thread' } as const;
+
+async function webReadContext(t: TestContext) {
+  const w = await chatFixture(t, 'runner', { kind: 'selected_agent', persona: reader }, agentOrigin, undefined, threadLaunch);
+  const { turnId, executionId, original } = w;
+  const { env, stores, read, slack, binding, runId } = w.request;
+  assert(slack);
+  const options = { env, stores, read, slack, ownerCurrent: () => true, runId, turnId };
+  const before = w.changes();
+  const context = await prepareWorkspaceReadContext(options);
+  assert(context && await context.current());
+  assert.equal(await context.invoked(), false);
+  assert.equal(w.changes(), before);
+  async function claim() {
+    const { target, memoryEpoch, tools, uploads } = binding;
+    assert(await claimWorkspaceInvocation({
+      ...options,
+      async open() {
+        return {
+          target, memoryEpoch, tools, uploads, deadline: Date.now() + 10_000,
+          currentInTransaction: () => true, commitInTransaction: () => true,
+        };
+      },
+    }, {
+      installationId: original.route.installationId, runId, executionId, fence: 1,
+      targetDigest: target.digest, receiptId: crypto.randomUUID(),
+    }));
+  }
+  return { w, options, context, claim };
+}
+
+test('only the original Web Chat reader follows its invocation and stays on the same thread', async t => {
+  const { w, options, context, claim } = await webReadContext(t);
+  const { stores, runId } = options;
+  const before = w.changes();
+  assert.deepEqual(context.turn, w.turn);
+  assert.deepEqual(context.route, w.original.route);
+  assert.deepEqual(context.execution, { runId, executionId: w.executionId, fence: 1 });
+  const policy = { authorized: async () => assert.fail(), execute: async () => assert.fail() };
+  assert.throws(() => context.slackReaders(policy));
+  const readers = context.slackReaders({ ...policy, webChatThreadOnly: true });
+  assert.deepEqual(readers.tools, threadLaunch.tools);
+  const call = { callId: 'thread', remainingAfter: 11 };
+  assert.equal(readers.prepare(thread.name, { channel: 'COTHER' }, call), undefined);
+  assert(readers.prepare(thread.name, {}, call));
+  assert.deepEqual(workspaceTurnTarget({
+    route: context.route, execution: context.execution, turnId: context.turnId, requestedModel: antigravityModel,
+    conversationKey: w.original.conversationKey, message: context.messageFor(readers.tools),
+  }), w.request.binding.target);
+  assert.equal(w.changes(), before);
+  await claim();
+  const claimed = w.changes();
+  assert(await context.current() && await context.invoked());
+  assert.throws(() => context.messageFor(readers.tools));
+  assert.equal(await prepareWorkspaceReadContext(options), undefined);
+  assert.equal(stores.work.listAuditEvents(runId).filter(row => row.eventType === 'work.execution_invoked').length, 1);
+  assert.equal(w.changes(), claimed);
+});
+
+for (const change of ['membership suspension', 'Slack deactivation', 'conversation restart']) {
+  test('a Web Chat reader loses access after ' + change, async t => {
+    const { w, options, context, claim } = await webReadContext(t);
+    const { stores, slack } = options;
+    let generation: number | undefined;
+    if (change === 'membership suspension') {
+      const { membershipId } = w.person;
+      const member = stores.identity.getMembership(membershipId)!;
+      stores.identity.setMembershipAccessOverlay({ membershipId, organizationId: member.organizationId, accessStatus: 'suspended' });
+    } else {
+      await claim();
+      assert(await context.invoked());
+      const member = await slack.lookupMember(w.turn.userId);
+      t.mock.method(slack, 'lookupMember', async () => {
+        if (change === 'Slack deactivation') return { ...member, deleted: true };
+        generation ??= w.restart()?.generation;
+        return member;
+      });
+    }
+    assert.equal(await context.current(), false);
+    if (change === 'conversation restart') assert.equal(generation, 2);
+    assert.equal(await context.invoked(), false);
+    assert.equal(await prepareWorkspaceReadContext(options), undefined);
+    assert.equal(w.detail().measurements.length, 0);
+  });
+}
 
 for (const scenario of ['set title', 'pending title', 'uncertain session']) {
   test('Web Chat recovery after an assistant status without native processing / ' + scenario, async t => {
