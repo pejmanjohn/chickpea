@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { antigravityModel, type WorkspaceTurnRoute } from '../src/config/whole-turn-selection.ts';
+import { AlarmTurnBudgetYield } from '../src/slack/alarm-turn-drain.ts';
 import { protectedWholeTurnHost, type ProtectedTurnOwner, type ProtectedTurnSlot } from '../src/slack/protected-whole-turn.ts';
 import { slackReplyParts } from '../src/slack/reply-continuations.ts';
 import {
@@ -417,4 +418,73 @@ test('a workspace answer that cannot fit one message or its checkpoint is never 
     await assert.rejects(execute(), { kind: 'settlement_refused' });
     assert.deepEqual(f.pilot.events, ['start', 'observe']);
   }
+});
+
+test('a bounded original workspace execution can seal through an alarm yield without releasing the answer', async t => {
+  for (const cut of ['receipt', 'observe', 'authority', 'cancel', 'ordinary', 'stop']) {
+    const f = fixture(t);
+    const signal = new AbortController();
+    const target = workspaceTurnTarget(f.input);
+    const live = f.admit(f.input, target);
+    const host = f.host();
+    const observe = f.runner.observe;
+    const before = t.mock.fn();
+    const observed = t.mock.fn();
+    const reason = new AlarmTurnBudgetYield();
+    let forwarded: boolean | undefined;
+    const runner: WholeTurnRunner = {
+      ...f.runner, ...(cut !== 'ordinary' && { settleOnAlarmYield: true as const }),
+      async observe(...args) {
+        if (cut !== 'receipt') signal.abort(cut === 'cancel' ? new Error('Cancelled') : reason);
+        forwarded = args[2]?.aborted;
+        if (cut === 'authority') live.actorId = 'different';
+        if (cut === 'stop') f.slots.get(target.key)!.checkpoint = { kind: 'stopped' };
+        return observe(...args);
+      },
+    };
+    const driver = createWorkspaceTurnDriver(host, runner, before);
+    const result = driver.execute({
+      ...f.input, observationSignal: signal.signal,
+      onDispatchSent() { if (cut === 'receipt') signal.abort(reason); },
+      onSettlementObserved: observed,
+    });
+    await assert.rejects(result, error => {
+      if (cut === 'stop' || cut === 'authority') {
+        return error instanceof Error && 'kind' in error && error.kind === (cut === 'stop' ? 'stopped' : 'authority');
+      }
+      return error === signal.signal.reason;
+    });
+    assert.equal(forwarded, cut === 'cancel' || cut === 'ordinary', cut);
+    assert.equal(observed.mock.callCount(), 0);
+    assert.equal(before.mock.callCount(), 0);
+    assert.deepEqual(f.pilot.events, ['start', 'observe']);
+    if (cut === 'stop') {
+      await assert.rejects(host.readSettlement(target), { kind: 'stopped' });
+      continue;
+    }
+    const saved = await host.readSettlement(target);
+    assert.equal(!!saved, cut === 'receipt' || cut === 'observe', cut);
+  }
+});
+
+test('a reattached observer yields normally even on the isolated runner', async t => {
+  const f = fixture(t);
+  const host = f.host();
+  const target = workspaceTurnTarget(f.input);
+  f.admit(f.input, target);
+  const signal = new AbortController();
+  const reason = new AlarmTurnBudgetYield();
+  const runner: WholeTurnRunner = {
+    ...f.runner, settleOnAlarmYield: true,
+    async observe(...args) {
+      signal.abort(reason);
+      return f.runner.observe(...args);
+    },
+  };
+  const driver = createWorkspaceTurnDriver(host, runner);
+  assert.equal((await host.claim(target, async () => {})).kind, 'reserved');
+  await host.recordReceipt(target, await runner.start(target, f.input.message));
+  await assert.rejects(driver.execute({ ...f.input, observationSignal: signal.signal }), error => error === reason);
+  assert.equal(await host.readSettlement(target), undefined);
+  assert.deepEqual(f.pilot.events, ['start', 'observe']);
 });
