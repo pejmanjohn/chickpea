@@ -1,4 +1,4 @@
-import { agentDmPlacementFacts } from '../slack/agent-apps/live.ts';
+import { agentDmPlacementFacts } from '../slack/agent-apps/index.ts';
 import type { WebTurnAuthority } from '../slack/web-conversation-binding.ts';
 import type { SlackTurnAdmission, SlackWebAdmission } from '../channels/slack-admission-contract.ts';
 import type {

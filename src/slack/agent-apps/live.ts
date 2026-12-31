@@ -111,11 +111,28 @@ export async function agentAppBotCredentials(
 export function withAgentAppExecution(
   base: SlackInstallationContextResolver,
   env: PlatformEnv | undefined,
-  options: {
-    rejectRateLimitedCalls?: boolean;
-    /** The installation's own stores when running inside its state object. */
-    local?: AgentAppReaders;
-  } = {},
+  options: { rejectRateLimitedCalls?: boolean } = {},
+): SlackInstallationContextResolver {
+  return agentAppExecution(base, env, options.rejectRateLimitedCalls);
+}
+
+/** Inside the installation, require its local stores. A caller can select
+ * this resolver explicitly without relying on an older resolver to notice
+ * an extra option and avoid calling back into its own state object. */
+export function withLocalAgentAppExecution(
+  base: SlackInstallationContextResolver,
+  env: PlatformEnv | undefined,
+  options: { local: AgentAppReaders; rejectRateLimitedCalls?: boolean },
+): SlackInstallationContextResolver {
+  if (!options.local) throw new Error('Local Agent app stores required');
+  return agentAppExecution(base, env, options.rejectRateLimitedCalls, options.local);
+}
+
+function agentAppExecution(
+  base: SlackInstallationContextResolver,
+  env: PlatformEnv | undefined,
+  rejectRateLimitedCalls = false,
+  local?: AgentAppReaders,
 ): SlackInstallationContextResolver {
   const contexts = new Map<string, Promise<SlackInstallationExecutionContext>>();
   return (workspaceId, run) => {
@@ -131,7 +148,7 @@ export function withAgentAppExecution(
     const key = `${workspaceId}\u0000${agentId}\u0000${speaker ? speaker.botUserId : ''}`;
     let context = contexts.get(key);
     if (!context) {
-      context = agentAppExecutionBot(env, agentId, options.local).then(async (lookup): Promise<SlackInstallationExecutionContext> => {
+      context = agentAppExecutionBot(env, agentId, local).then(async (lookup): Promise<SlackInstallationExecutionContext> => {
         if (!speaker && lookup.kind === 'not_app') return base(workspaceId);
         if (lookup.kind !== 'live' || (speaker && speaker.botUserId !== lookup.bot.botUserId)) {
           throw new SlackInstallationUnavailableError(workspaceId, 'agent_app_unavailable', { retryable: false });
@@ -146,7 +163,7 @@ export function withAgentAppExecution(
           botUserId: bot.botUserId,
           installationBotUserId: installation.botUserId,
           displayName: bot.displayName,
-          client: createSlackWebClient(bot.botToken, { rejectRateLimitedCalls: options.rejectRateLimitedCalls ?? false }),
+          client: createSlackWebClient(bot.botToken, { rejectRateLimitedCalls }),
         };
       });
       contexts.set(key, context);

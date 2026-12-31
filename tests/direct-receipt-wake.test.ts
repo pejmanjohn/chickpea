@@ -13,7 +13,7 @@ import { WORKSPACE_SLACK_INSTALLATION_ID } from '../src/config/types.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
 import type { IdentityStore } from '../src/identity/types.ts';
 import { admissionAgentInstance } from '../src/slack/admission-agent-wake.ts';
-import { withAgentAppExecution } from '../src/slack/agent-apps/live.ts';
+import { withLocalAgentAppExecution } from '../src/slack/agent-apps/index.ts';
 import { configureAgentSlackApps } from '../src/slack/agent-apps/host.ts';
 import { CHICKPEA_SLACK_AGENT_BINDING } from '../src/slack/bounded-agent-observation.ts';
 import type { SlackCanonicalAdmissionInput, SlackDeliveryNote } from '../src/slack/claim-store.ts';
@@ -46,6 +46,7 @@ import { TurnJobStoreLogic, type PendingTurnJob } from '../src/slack/turn-jobs.t
 import type { SlackEvent } from '../src/slack/types.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { ResidencyHold, storeResidencyHoldMs } from '../src/state/residency-hold.ts';
+import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
 import { DM, settled, withDirectWorker, WORKER_MENTION } from './helpers/direct-worker.ts';
 import { AGENT_MENTION, delivery, message, withLane, type Lane } from './helpers/gateway-admission-lane.ts';
 
@@ -111,9 +112,10 @@ class ReceiptProbe { ${[
     admissionAgentInstance,
     wakeSlackAgentObject,
     CHICKPEA_SLACK_AGENT_BINDING,
+    localGatewayAppStores,
     localSlackPresentationStatePort,
     resolveSlackInstallationExecutionContext,
-    withAgentAppExecution,
+    withLocalAgentAppExecution,
     cacheSlackInstallationExecutionContexts,
     withWebConversationBinding,
   },
@@ -219,6 +221,7 @@ function directStore(config: ConfigStoreLogic, options: {
     ...options.env,
   };
   const stores = {
+    ...buildTagStateStores(db, env, { gatewayLeaseOwner: 'direct-receipt' }),
     config,
     turnJobs,
     presentations,
