@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { SqliteConfigStore } from '../src/config/store.ts';
 import { SqliteIdentityStore } from '../src/identity/store.ts';
@@ -52,6 +53,61 @@ test('the chat rule admits the person a Slack DM would: a linked, active, full w
   assert.deepEqual(await w.access(), ['allowed', 'allowed']);
   assert.deepEqual(w.asked, ['U_OWNER', 'U_OWNER'], 'Slack\'s record of the person is read each time');
   assert.deepEqual(await w.access({ member: 'fails' }), ['unavailable', 'unavailable'], 'Slack not answering is never allowed');
+});
+
+test('Web Chat checks member and placement together before asking for private channels', async (t) => {
+  const { identity, config, owner, other } = await world(t);
+  await config.updateAgent(AGENT, { editPolicy: 'all_workspace_members' }, (await config.getAgent(AGENT)).revision);
+  await config.putAgentChannelGrant({
+    workspaceId: TEAM, channelId: 'C_PRIVATE', agentId: AGENT, status: 'active',
+    createdByMembershipId: owner.membership.id, channelIsPrivate: true,
+  });
+  const channels = new Set(['C_PRIVATE']);
+  let privateChannel = true;
+
+  async function decide(last: 'member' | 'channel', profile: 'full' | 'guest' | 'missing' = 'full') {
+    const gate = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const decision = resolveWebChatAccess({
+      workspaceId: TEAM, agentId: AGENT, slackUserId: 'U_OTHER', membershipId: other.resolution.membership.id,
+      identity, config,
+      async slackMember(id) {
+        calls.push('member ' + id);
+        if (last === 'member') await gate.promise;
+        if (profile === 'missing') throw new Error('Slack did not answer.');
+        return slackMember(id, TEAM, { restricted: profile === 'guest' });
+      },
+      placementFacts: {
+        async lookupChannel(id) {
+          calls.push('channel ' + id);
+          if (last === 'channel') await gate.promise;
+          return { id, private: privateChannel, member: true, archived: false };
+        },
+        async listMemberChannels(id) {
+          calls.push('list ' + id);
+          return new Set(channels);
+        },
+      },
+    }).then(result => { calls.push('decided'); return result; });
+
+    // Drain the in-memory lookups while keeping one Slack response pending.
+    // Release it before asserting so a serial implementation also finishes.
+    await setImmediate();
+    const pending = [...calls].sort();
+    gate.resolve();
+    const result = await decision;
+    assert.deepEqual(pending, ['channel C_PRIVATE', 'member U_OTHER']);
+    assert.deepEqual(calls.slice(2), privateChannel && profile === 'full' ? ['list U_OTHER', 'decided'] : ['decided']);
+    return result;
+  }
+
+  assert.equal(await decide('member'), 'allowed');
+  channels.clear();
+  assert.equal(await decide('channel'), 'denied');
+  assert.equal(await decide('channel', 'missing'), 'unavailable');
+  assert.notEqual(await decide('member', 'guest'), 'allowed');
+  privateChannel = false;
+  assert.equal(await decide('member'), 'allowed');
 });
 
 test('a guest, a deactivated Slack user, a bot and a member of another workspace may not chat', async (t) => {
