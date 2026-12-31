@@ -32,6 +32,13 @@ type Intent = Readonly<{
   renderDigest: string;
 }>;
 
+type Summary = Readonly<{
+  presentationDigest: string;
+  operationId: string;
+  renderDigest: string;
+  terminalSuffixBytes: number;
+}>;
+
 interface FirstStream extends Answer {
   presentations: SlackRunPresentationStoreLogic;
   /** Synchronous runner ownership, deadline, Stop and local grant check. */
@@ -48,13 +55,24 @@ interface FirstStream extends Answer {
   stop(input: Parameters<WebClient['chat']['stopStream']>[0]): Promise<boolean>;
 }
 
+function terminalId(runId: string) {
+  return 'terminal_' + sha256HexNode(runId + ':answer:1').slice(0, 24);
+}
+
+function usableCoordinate(ts: string | undefined, { root, sessionGeneration }: SlackRunPresentationV3): ts is string {
+  if (!validSlackTs(ts)) return false;
+  const coordinate = slackSessionGenerationFromTimestamp(ts);
+  const rootTs = slackTimestampUnits(root.threadTs);
+  return coordinate > sessionGeneration && rootTs !== null && BigInt(coordinate) > rootTs;
+}
+
 /** Derive the same one-part stream as the ordinary terminal presenter.
  * Each owner uses its own original job, presentation and approved answer. */
 export function projectWorkspaceStream({ job, original: p, text, installationId, publicUrl }: Answer) {
   const { turn, assignment } = job;
   const { approvedOutput, footer } = projectWorkspaceAnswer(job, p, text, { installationId, publicUrl });
   const dm = slackConversationKind(turn) === 'im';
-  const operationId = 'terminal_' + sha256HexNode(p.runId + ':answer:1').slice(0, 24);
+  const operationId = terminalId(p.runId);
   requireCommit(p.runFencingToken === 0 && allowsFirstWorkspacePost(p, operationId));
   // An untouched suggested checklist produces no task chunks. It must
   // still be exactly the one admitted for this request.
@@ -80,21 +98,98 @@ export function projectWorkspaceStream({ job, original: p, text, installationId,
 }
 
 /**
+ * Keep the original job, approved text and both Slack payloads with the
+ * installation. Only the summary is data for the runner. A fresh claim
+ * must compare the entire summary and win the original durable attempt.
+ */
+export function prepareWorkspaceSlackStream(input: Omit<FirstStream, 'presentations'>) {
+  const { current, claim, start, stop, confirm } = input;
+  requireCommit([current, claim, start, stop, confirm].every(port => typeof port === 'function'));
+  const original = structuredClone(input.original);
+  const { runId, projectionVersion, sessionGeneration, root } = original;
+  const render = projectWorkspaceStream({ ...input, original });
+  const { operationId } = render;
+  const renderDigest = sha256HexNode(render.renderedPayload);
+  const summary: Summary = Object.freeze({
+    presentationDigest: sha256HexNode(JSON.stringify(original)), operationId, renderDigest,
+    terminalSuffixBytes: Buffer.byteLength(render.approvedOutput),
+  });
+  const intent = Object.freeze({ runId, operationId, projectionVersion, sessionGeneration, renderDigest });
+  let phase: 'new' | 'claimed' | 'started' | 'stopped' | 'spent' = 'new';
+  let coordinate: string | undefined;
+  return {
+    summary,
+    async claim(request: Intent, proposed: Summary) {
+      if (phase !== 'new') return false;
+      phase = 'spent';
+      if (!same(request, intent) || !same(proposed, summary) || current() !== true ||
+          await claim(intent) !== true || current() !== true) return false;
+      phase = 'claimed';
+      return true;
+    },
+    async start() {
+      if (phase !== 'claimed') return;
+      phase = 'spent';
+      if (current() !== true) return;
+      const ts = await start(render.start);
+      if (!usableCoordinate(ts, original)) return;
+      coordinate = ts;
+      phase = 'started';
+      return ts;
+    },
+    // A later Stop can withhold a start, but cannot retract a visible
+    // stream. Only its actual timestamp can close it and confirm delivery.
+    async stop(ts: string) {
+      if (phase !== 'started' || ts !== coordinate) return false;
+      phase = 'spent';
+      if (await stop({ channel: root.channelId, ts, ...render.stop }) !== true) return false;
+      phase = 'stopped';
+      return true;
+    },
+    async confirm(request: Intent, ts: string) {
+      if (phase !== 'stopped' || !same(request, intent) || ts !== coordinate) return false;
+      phase = 'spent';
+      return await confirm(intent, ts) === true;
+    },
+  };
+}
+
+type PreparedStream = ReturnType<typeof prepareWorkspaceSlackStream> &
+  Pick<FirstStream, 'original' | 'presentations' | 'current'>;
+
+/** Combined owners use the very same render and V3 transitions. */
+export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'delivered' | 'held'> {
+  try {
+    const { original, presentations, current } = input;
+    return await deliverPreparedWorkspaceSlackStream({
+      ...prepareWorkspaceSlackStream(input), original, presentations, current,
+    });
+  } catch {
+    return 'held';
+  }
+}
+
+/**
  * Original thread runner only. Reuse V3 terminal transitions but give the
  * runner just two transport calls. Even a definite rejection cannot enter
  * the ordinary presenter's fallback or repair flow. A hold never grants a
  * second attempt. The installation's receipt is authoritative across loss.
  */
-export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'delivered' | 'held'> {
+export async function deliverPreparedWorkspaceSlackStream(input: PreparedStream): Promise<'delivered' | 'held'> {
   try {
     const { presentations, current, claim, confirm, start, stop } = input;
     if (![current, claim, confirm, start, stop].every(port => typeof port === 'function')) return 'held';
-    const { start: open, stop: close, renderedPayload, approvedOutput, operationId } = projectWorkspaceStream(input);
     const original = structuredClone(input.original);
     const { runId, sessionGeneration, projectionVersion, root, workBindingGeneration, runFencingToken } = original;
-    const intent = Object.freeze({
-      runId, operationId, sessionGeneration, projectionVersion, renderDigest: sha256HexNode(renderedPayload),
+    const { operationId, renderDigest, terminalSuffixBytes } = input.summary;
+    const summary = Object.freeze({
+      presentationDigest: sha256HexNode(JSON.stringify(original)), operationId, renderDigest, terminalSuffixBytes,
     });
+    requireCommit(same(input.summary, summary) && operationId === terminalId(runId) &&
+      typeof renderDigest === 'string' && /^[0-9a-f]{64}$/.test(renderDigest) &&
+      Number.isSafeInteger(terminalSuffixBytes) && terminalSuffixBytes > 0 && terminalSuffixBytes <= 48_000 &&
+      runFencingToken === 0 && allowsFirstWorkspacePost(original, operationId));
+    const intent = Object.freeze({ runId, operationId, sessionGeneration, projectionVersion, renderDigest });
     let local = original;
     function eligible() {
       return current() === true && presentations.getLatestThreadSessionGeneration(root) === sessionGeneration &&
@@ -132,15 +227,12 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
     if (!eligible()) return 'held';
     advance({ kind: 'record_terminal_delivery_intent', operationId, result: 'answer' });
     advance({ kind: 'stream_start_intent' });
-    if (!eligible() || await claim(intent) !== true || !eligible()) return 'held';
+    if (!eligible() || await claim(intent, summary) !== true || !eligible()) return 'held';
 
     let messageTs: string | undefined;
     try {
-      messageTs = await start(open);
-      requireCommit(validSlackTs(messageTs));
-      const coordinate = slackSessionGenerationFromTimestamp(messageTs);
-      const rootTs = slackTimestampUnits(root.threadTs);
-      requireCommit(coordinate > sessionGeneration && rootTs !== null && BigInt(coordinate) > rootTs);
+      messageTs = await start();
+      requireCommit(usableCoordinate(messageTs, original));
     } catch {
       return unknown();
     }
@@ -148,10 +240,10 @@ export async function deliverWorkspaceSlackStream(input: FirstStream): Promise<'
     // Seal only its own coordinate, even if another session now owns status.
     resume();
     advance({ kind: 'stream_started', messageTs, flue: terminalFlueIdentity(local) });
-    advance({ kind: 'close_stream', outcome: 'terminal_only', terminalSuffixBytes: Buffer.byteLength(approvedOutput) });
+    advance({ kind: 'close_stream', outcome: 'terminal_only', terminalSuffixBytes });
     advance({ kind: 'mark_finalizing' });
     try {
-      requireCommit(await stop({ channel: root.channelId, ts: messageTs, ...close }) === true);
+      requireCommit(await stop(messageTs) === true);
     } catch {
       return unknown();
     }

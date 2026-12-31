@@ -7,7 +7,9 @@ import { slackSessionGenerationFromTimestamp } from '../src/slack/claim-store.ts
 import {
   SlackRunPresentationStoreLogic, type SlackPresentationMutation, type SlackRunPresentationV3,
 } from '../src/slack/run-presentations.ts';
-import { deliverWorkspaceSlackStream as deliver } from '../src/slack/workspace-slack-stream.ts';
+import {
+  deliverPreparedWorkspaceSlackStream as deliverPrepared, deliverWorkspaceSlackStream as deliver, prepareWorkspaceSlackStream,
+} from '../src/slack/workspace-slack-stream.ts';
 import { openStateDb } from '../src/state/node-state-db.ts';
 import { opaqueId } from '../src/work/opaque-id.ts';
 import { NOW, turnJob } from './fixtures/state-db/maintenance.ts';
@@ -364,5 +366,166 @@ test('a replaced stream, fence or terminal during start cannot be closed by this
     assert(replacement);
     assert.deepEqual(read(), replacement);
     assert.deepEqual(calls, ['claim', 'start']);
+  }
+});
+
+function preparedFixture(t: TestContext, own = false, dm = false) {
+  const control = fixture(t, own, dm);
+  const { presentations, ...installation } = control.request;
+  const { original } = installation;
+  const owner = prepareWorkspaceSlackStream(installation);
+  assert(owner);
+  const runner = {
+    ...owner, original: structuredClone(original), summary: structuredClone(owner.summary), presentations, current: () => true,
+  };
+  const { projectionVersion, sessionGeneration } = original;
+  const intent = { runId, operationId, projectionVersion, sessionGeneration, renderDigest: runner.summary.renderDigest };
+  return { ...control, owner, runner, intent };
+}
+
+for (const own of [false, true]) for (const dm of [false, true]) {
+  test('prepared stream preserves Slack bytes and V3 for ' + (own ? 'Agent app' : 'Chickpea') + (dm ? ' DM' : ' channel'), async t => {
+    const local = fixture(t, own, dm);
+    const split = preparedFixture(t, own, dm);
+    assert.equal(await deliver(local.request), 'delivered');
+    const { renderDigest } = local.argumentsSeen[0] as Parameters<Ports['claim']>[0];
+    const summary = {
+      presentationDigest: sha256HexNode(JSON.stringify(local.request.original)),
+      operationId, renderDigest, terminalSuffixBytes: Buffer.byteLength(text),
+    };
+    assert.deepEqual(split.owner.summary, summary);
+    assert.deepEqual(JSON.parse(JSON.stringify(split.owner)), { summary });
+    assert.equal(await deliverPrepared(split.runner), 'delivered');
+    assert.deepEqual(split.calls, local.calls);
+    assert.deepEqual(split.argumentsSeen, local.argumentsSeen);
+    assert.equal(JSON.stringify(split.argumentsSeen.slice(1, 3)), JSON.stringify(local.argumentsSeen.slice(1, 3)));
+    assert.deepEqual(split.states, local.states);
+    assert.deepEqual(split.read(), local.read());
+    assert.equal(await deliverPrepared(split.runner), 'held');
+    assert.deepEqual(split.calls, local.calls);
+    assert.deepEqual(split.read(), local.read());
+  });
+}
+
+test('a changed presentation, operation, render or UTF-8 byte count cannot claim the prepared stream', async t => {
+  for (const change of [
+    { presentationDigest: sha256HexNode('different presentation') }, { operationId: 'terminal_' + 'a'.repeat(24) },
+    { renderDigest: sha256HexNode('different render') }, { terminalSuffixBytes: text.length },
+  ]) {
+    const { runner, calls } = preparedFixture(t);
+    assert.equal(await deliverPrepared({ ...runner, summary: { ...runner.summary, ...change } }), 'held');
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('preparation alone, a different intent or a denied claim cannot authorize a start', async t => {
+  const { owner, intent, calls } = preparedFixture(t);
+  assert.equal(await owner.start(), undefined);
+  assert.equal(await owner.stop(ts), false);
+  assert.equal(await owner.confirm(intent, ts), false);
+  assert.deepEqual(calls, []);
+  const changed = preparedFixture(t);
+  assert.equal(await changed.owner.claim({ ...changed.intent, projectionVersion: 0 }, changed.runner.summary), false);
+  assert.equal(await changed.owner.start(), undefined);
+  assert.deepEqual(changed.calls, []);
+  const denied = preparedFixture(t);
+  denied.ports.claim = async () => false;
+  assert.equal(await deliverPrepared(denied.runner), 'held');
+  assert.equal(await denied.owner.claim(denied.intent, denied.runner.summary), false);
+  assert.equal(await denied.owner.start(), undefined);
+  assert.deepEqual(denied.calls, ['claim']);
+});
+
+test('the installation grant must still be current before dispatch', async t => {
+  const { request, ports, calls } = fixture(t);
+  let current = true;
+  const owner = prepareWorkspaceSlackStream({ ...request, current: () => current });
+  assert(owner);
+  ports.claim = async () => { current = false; return true; };
+  const { original, presentations } = request;
+  assert.equal(await deliverPrepared({ ...owner, original, presentations, current: () => true }), 'held');
+  assert.deepEqual(calls, ['claim']);
+});
+
+test('the installation consumes each operation once, including concurrent calls', async t => {
+  const { owner, intent, runner, calls } = preparedFixture(t);
+  const claim = () => owner.claim(intent, runner.summary);
+  assert.deepEqual(await Promise.all([claim(), claim()]), [true, false]);
+  assert.deepEqual(await Promise.all([owner.start(), owner.start()]), [ts, undefined]);
+  assert.deepEqual(await Promise.all([owner.stop(ts), owner.stop(ts)]), [true, false]);
+  assert.deepEqual(await Promise.all([owner.confirm(intent, ts), owner.confirm(intent, ts)]), [true, false]);
+  assert.deepEqual(calls, ['claim', 'start', 'stop', 'confirm']);
+});
+
+test('only the started coordinate and acknowledged stop can confirm the claimed intent', async t => {
+  const other = '1800000002.000003';
+  for (const stage of ['early', 'stop', 'confirm', 'intent']) {
+    const { owner, intent, runner, calls } = preparedFixture(t);
+    assert.equal(await owner.claim(intent, runner.summary), true);
+    assert.equal(await owner.start(), ts);
+    if (stage === 'early') assert.equal(await owner.confirm(intent, ts), false);
+    else if (stage === 'stop') assert.equal(await owner.stop(other), false);
+    else {
+      assert.equal(await owner.stop(ts), true);
+      if (stage === 'confirm') assert.equal(await owner.confirm(intent, other), false);
+      else assert.equal(await owner.confirm({ ...intent, runId: 'other' }, ts), false);
+    }
+    assert.deepEqual(calls, stage === 'early' || stage === 'stop' ? ['claim', 'start'] : ['claim', 'start', 'stop']);
+  }
+});
+
+for (const stage of ['start', 'stop'] as const) {
+  test('an interrupted prepared ' + stage + ' leaves one unknown attempt and no retry', async t => {
+    const { runner, owner, ports, intent, calls, read } = preparedFixture(t);
+    ports[stage] = async () => { throw new Error('Acknowledgement lost'); };
+    assert.equal(await deliverPrepared(runner), 'held');
+    const after = read();
+    assert.equal(after.stream.state, 'unknown');
+    assert.equal(after.stream.messageTs, stage === 'start' ? undefined : ts);
+    assert.deepEqual(after.terminalDelivery, {
+      state: 'intended', result: 'answer', operation: { operationId, certainty: 'unknown' },
+    });
+    assert.equal(await deliverPrepared(runner), 'held');
+    assert.equal(await owner.start(), undefined);
+    assert.equal(await owner.stop(ts), false);
+    assert.equal(await owner.confirm(intent, ts), false);
+    assert.deepEqual(calls, stage === 'start' ? ['claim', 'start'] : ['claim', 'start', 'stop']);
+    assert.deepEqual(read(), after);
+  });
+}
+
+test('the installation checks the full summary even with a matching claim intent', async t => {
+  for (const change of [
+    { presentationDigest: sha256HexNode('replacement') }, { operationId: 'other' },
+    { renderDigest: sha256HexNode('other') }, { terminalSuffixBytes: text.length },
+  ]) {
+    const { runner, owner, intent, calls } = preparedFixture(t);
+    assert.equal(await owner.claim(intent, { ...runner.summary, ...change }), false);
+    assert.equal(await owner.claim(intent, runner.summary), false);
+    assert.equal(await owner.start(), undefined);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('an unconfirmed start across owners cannot dispatch twice or claim a completed stream', async t => {
+  for (const loss of ['withdrawn', 'reply']) {
+    const { request, calls, read } = fixture(t);
+    let live = true;
+    let coordinate: string | undefined;
+    const owner = prepareWorkspaceSlackStream({ ...request, current: () => live });
+    const { original, presentations } = request;
+    const result = await deliverPrepared({
+      ...owner, original, presentations, current: () => true,
+      async start() {
+        if (loss === 'withdrawn') live = false;
+        coordinate = await owner.start();
+        return undefined;
+      },
+    });
+    assert.equal(result, 'held');
+    assert.equal(coordinate, loss === 'withdrawn' ? undefined : ts);
+    assert.equal(read().stream.state, 'unknown');
+    assert.equal(await owner.start(), undefined);
+    assert.deepEqual(calls, loss === 'withdrawn' ? ['claim'] : ['claim', 'start']);
   }
 });
