@@ -19,6 +19,14 @@ export function hasWorkspaceTurnHost(model: string | undefined) {
   return configured !== undefined && model?.startsWith('google/') === true;
 }
 
+export async function workspaceGoogleChatModels(env: PlatformEnv | undefined) {
+  const host = configured;
+  if (!host) return;
+  const version = registration;
+  const { googleChatModels } = await import('../config/workspace-chat-models.ts');
+  return googleChatModels(env, host.read, () => version === registration);
+}
+
 // The queued job pins the exact decision, without storing profile material.
 // The accompanying modelUnavailable blocks ordinary preparation on old hosts.
 export function workspaceTurnKeyFor(selection: SelectedWorkspaceTurn) {

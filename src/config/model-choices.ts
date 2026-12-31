@@ -1,3 +1,4 @@
+import { workspaceGoogleChatModels } from '../slack/workspace-turn-host.ts';
 import { engineBound, subscriptionEngines, workspaceSubscriptionEnrollmentConfigured } from './installation-admission.ts';
 import { routeFor, workerSelection, type ModelConnection, type Vendor } from './model-routing.ts';
 import { engineModel, engineModels } from '../model-catalog/engines.ts';
@@ -83,6 +84,7 @@ type ChatModelPickerInput = {
   env: PlatformEnv | undefined;
   runtimeProviders: RuntimeModelProvider[];
   selections?: Partial<Record<Vendor, ModelConnection | null>>;
+  googleChat?: ReturnType<typeof workspaceGoogleChatModels>;
   funding?: ModelRequestFundingSource;
 };
 
@@ -108,6 +110,7 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
   const workersAiEnabled = await getWorkersAiEnabled(settings);
   const openAiApiModels = activeCatalogModels('openai_api_key', env);
   const anthropicApiModels = activeCatalogModels('anthropic_api_key', env);
+  const googleChat = input.googleChat ?? workspaceGoogleChatModels(env);
   const providers = await Promise.all(
     runtimeProviders
       .filter((provider) => provider.id !== 'cloudflare' || workersAiEnabled)
@@ -144,8 +147,10 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
                 ...provider.suggestions,
               ]),
             };
-          case 'google':
-            return provider;
+          case 'google': {
+            const group = await googleChat;
+            return group ? { id: provider.id, ...group } : provider;
+          }
         }
       }),
   );
@@ -153,9 +158,12 @@ async function chatModelPickerGroups(input: ChatModelPickerInput): Promise<ChatM
   if (funding !== 'platform') return providers;
   // Chickpea's models are a lane like the ChatGPT subscription. They need no
   // key or starred model, and serve only the models with a price.
-  const unavailable = await resolveModelReadiness({ ...input, funding });
+  const unavailable = await resolveModelReadiness({ ...input, funding, googleChat });
   const funded = providers.filter(({ id }) => !isProviderKeyId(id) || platformFundsProvider(id));
   return Promise.all(funded.map(async (provider) => {
+    if (provider.id === 'google' && (provider.source === 'workspace_subscription' || provider.source === 'unavailable')) {
+      return { ...provider, source: 'unavailable', configured: false, suggestions: [] };
+    }
     const candidates = uniqueStrings([
       ...provider.suggestions,
       ...(runtimeProviders.find(({ id }) => id === provider.id)?.suggestions ?? []),
@@ -265,6 +273,9 @@ export async function codingModelChoiceError(input: {
   if (!providerId) return 'Choose a provider/model value.';
   await loadModelCatalog(input.settingsStore, input.platformEnv);
   const workersAiEnabled = await getWorkersAiEnabled(input.settingsStore);
+  if (providerId === 'google' && await workspaceGoogleChatModels(input.platformEnv)) {
+    return 'Choose another coding model. Gemini through Antigravity is available for chat only.';
+  }
   const group = providerId === 'anthropic' || providerId === 'openai'
     ? await subscriptionModels(providerId, input.platformEnv) : undefined;
   if (group) return group.configured && group.suggestions.includes(input.modelId)
@@ -338,8 +349,9 @@ export async function workspaceModelChoiceRefusal(input: {
     if (role === 'chat') {
       await loadModelCatalog(settings, env);
       const providerId = chatModelProviderId(modelId);
-      const group = providerId === 'anthropic' || providerId === 'openai'
-        ? await subscriptionModels(providerId, env) : undefined;
+      const group = providerId === 'google' ? await workspaceGoogleChatModels(env)
+        : providerId === 'anthropic' || providerId === 'openai' ? await subscriptionModels(providerId, env) : undefined;
+      if (group?.source === 'unavailable') return { code: 'invalid_request', message: 'Google Gemini is unavailable. Try again later or choose another model.' };
       message = group
         ? group.suggestions.includes(modelId) ? undefined : 'Choose a model available through the connected subscription.'
         : await activeCatalogCompatibilityError(modelId, 'api_key', settings, env);

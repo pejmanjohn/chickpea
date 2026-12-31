@@ -1,3 +1,4 @@
+import { workspaceGoogleChatModels } from '../slack/workspace-turn-host.ts';
 import { engineModel } from '../model-catalog/engines.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
@@ -34,6 +35,7 @@ export async function resolveModelReadiness(input: {
   env: PlatformEnv | undefined;
   runtimeProviders?: RuntimeModelProvider[] | Promise<RuntimeModelProvider[]>;
   funding?: ModelRequestFundingSource;
+  googleChat?: ReturnType<typeof workspaceGoogleChatModels>;
   /** A picker can share its read. Null rules out a provider if the read failed. */
   selections?: Partial<Record<import('./model-routing.ts').Vendor, import('./model-routing.ts').ModelConnection | null>>;
 }): Promise<ModelReadiness> {
@@ -50,11 +52,20 @@ export async function resolveModelReadiness(input: {
   const provider = { runtimeProviders, platformEnv: env, workersAiEnabled };
   const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
+  let google = input.googleChat;
   return async (modelId, purpose) => {
     if (purpose === 'choice' && modelId === LEGACY_GEMINI_MODEL) {
       return { unavailable: 'model_unsupported', message: GEMINI_UNSUPPORTED_TEXT };
     }
     const vendor = modelId.split('/')[0]!;
+    if (vendor === 'google') {
+      const group = await (google ??= workspaceGoogleChatModels(env));
+      if (group) {
+        if (!group.configured || purpose === 'practice' || input.funding === 'platform') return { unavailable: 'credential_missing' };
+        return group.suggestions.includes(modelId) ? undefined :
+          { unavailable: 'model_unsupported', message: 'Choose a model available through the connected subscription.' };
+      }
+    }
     if (workspaceVendor(vendor)) {
       const selection = input.selections?.[vendor];
       if (selection === null) return { unavailable: 'credential_missing' };
