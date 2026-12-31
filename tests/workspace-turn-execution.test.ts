@@ -25,6 +25,7 @@ const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIM
 for (const scenario of [
   'ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply',
   'lost result', 'read unavailable', 'lost settlement acknowledgement', 'detach',
+  'stop without a local ending', 'rejected terminal report', 'lost rejection acknowledgement',
 ]) {
   test('a workspace DM uses Antigravity without Flue or a Google key, ' + scenario, async t => {
     configureInstallationAdmission(async () => 'admitted');
@@ -57,6 +58,9 @@ for (const scenario of [
       let profileGeneration = 'first';
       let checkpoint: unknown;
       let seals = 0;
+      const stopWithoutEnding = scenario === 'stop without a local ending';
+      const lostRejection = scenario === 'lost rejection acknowledgement';
+      const invalidReport = scenario === 'rejected terminal report' || lostRejection;
       let stopped = scenario === 'stop before launch';
       const observing = new AbortController();
       const stop = t.mock.fn();
@@ -84,6 +88,7 @@ for (const scenario of [
                 // The installation committed the answer, but the driver never heard back.
                 if (scenario === 'lost settlement acknowledgement') throw new Error('Lost acknowledgement');
               }
+              if (lostRejection && change.entry?.checkpoint.kind === 'rejected') throw new Error('Lost acknowledgement');
               return change.result;
             },
           }, async () => await ctx.current() ? {
@@ -104,6 +109,10 @@ for (const scenario of [
               }, () => profileGeneration === ctx.route.profileGeneration);
             },
           });
+          if (invalidReport) {
+            const observe = runner.observe;
+            runner.observe = async (...args) => ({ ...await observe(...args), text: '' });
+          }
           return { host, runner: { ...runner, async stop(subject) {
             assert.deepEqual(subject, target);
             stop();
@@ -138,9 +147,10 @@ for (const scenario of [
         usageRecordingEnabled: true, usageWriteBudgetMs: 250,
         observationSignal: observing.signal,
         workspaceStopRecorded: async () => stopped,
-        stopEnding: { finish },
+        // A ledger executor owns the stopped ending outside runTurn.
+        ...(!stopWithoutEnding && { stopEnding: { finish } }),
         onObservationStarted() {
-          stopped = scenario === 'stop during observation';
+          stopped = stopWithoutEnding || scenario === 'stop during observation';
           if (stopped || scenario === 'detach') observing.abort();
         },
         beforeDelivery: async () => {
@@ -162,6 +172,26 @@ for (const scenario of [
         assert.notEqual(work.getRun(run.id)?.deliveryStatus, 'delivered');
         const usage = await stores.usage.getOperationByRunId(run.id);
         assert.deepEqual(usage?.measurements.map(row => row.totalTokens), [21]);
+        return;
+      }
+      if (stopWithoutEnding || invalidReport) {
+        await assert.rejects(running, { recoveryRequired: true });
+        assert.equal(stop.mock.callCount(), Number(stopWithoutEnding));
+        assert.equal(finish.mock.callCount(), 0);
+        if (invalidReport) assert.equal(launch.mock.callCount(), 1);
+        assert.equal(seals, 0);
+        assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: stopWithoutEnding ? 'stopped' : 'rejected' } });
+        assert.deepEqual(replies, []);
+        assert.notEqual(work.getRun(run.id)?.deliveryStatus, 'delivered');
+        const usage = await stores.usage.getOperationByRunId(run.id);
+        assert(usage);
+        if (lostRejection) {
+          assert.equal(usage.operation.status, 'admitted');
+          assert.deepEqual(usage.measurements, []);
+        } else {
+          assert.equal(usage.operation.status, 'failed');
+          assert.deepEqual(usage.measurements.map(row => [row.operationStatus, row.billingRunId]), [['failed', run.id]]);
+        }
         return;
       }
       if (scenario === 'detach' || scenario === 'lost settlement acknowledgement') {
