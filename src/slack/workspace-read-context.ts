@@ -70,7 +70,8 @@ async function prepare(request: Request) {
     // Use the installation's checked declarations before claiming. The host
     // still verifies the original launch, including tool-free eligibility.
     messageFor(tools: ApprovedReadCatalog['tools']) {
-      if (!Array.isArray(tools) || tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME) ||
+      if (turn.attachments?.length || turn.attachmentIntake ||
+          !Array.isArray(tools) || tools.some(tool => tool.name === READ_SLACK_FILE_TOOL_NAME) ||
           !subscriptionFundingCurrent(env) || !outsideTurnReads(() => unchanged('ready'))) {
         throw new Error('Workspace read unavailable');
       }

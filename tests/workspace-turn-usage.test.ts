@@ -6,6 +6,8 @@ import { configureHostedActivity, resetHostedActivityForTests } from '../src/con
 import { configureInstallationAdmission, resetInstallationAdmissionForTests } from '../src/config/installation-admission.ts';
 import { scopeInstallationEnv } from '../src/config/installation-scope.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
+import { TurnReads } from '../src/config/turn-read-batch.ts';
+import { turnReads, withTurnReads } from '../src/config/turn-reads.ts';
 import { antigravityModel, antigravityModelId } from '../src/config/whole-turn-selection.ts';
 import { IdentityStoreLogic } from '../src/identity/store.ts';
 import { agentMemoryPromptBlock } from '../src/memory/runtime.ts';
@@ -354,6 +356,44 @@ test('the installation refuses the wrong job, missing upload context and a chang
   assert.deepEqual(w.opened, []);
 });
 
+for (const [source, files] of [
+  ['uploaded file', { attachments: [{ fileId: 'F0REPORT1' }], attachmentIntake: { status: 'ok', count: 1 } }],
+  ['file reference alone', { attachments: [{ fileId: 'F0REPORT1' }] }],
+  ['rejected upload', { attachmentIntake: { status: 'invalid_metadata', count: 1 } }],
+] as const) {
+  test('a ready reader cannot omit the original ' + source + ' from a tool-free launch', async t => {
+    const w = await readySlack(t);
+    assert.equal(w.db.run('UPDATE turn_jobs SET turn_json = json_patch(turn_json, ?) WHERE id = ?',
+      JSON.stringify(files), w.job.id).changes, 1);
+    const context = await prepareWorkspaceReadContext({ ...w.owner, runId: w.command.runId, turnId: w.job.id });
+    assert(context && await context.current());
+    assert.throws(() => context.messageFor([]));
+    assert.deepEqual(w.opened, []);
+  });
+}
+
+test('the installation checks the subscription outside the runner’s turn reads on preparation and reuse', async t => {
+  const w = await readySlack(t);
+  const batch = new TurnReads(Promise.resolve(undefined));
+  await withTurnReads(batch, async () => {
+    let reads = 0;
+    const context = await prepareWorkspaceReadContext({
+      ...w.owner, runId: w.command.runId, turnId: w.job.id,
+      async read(scope) {
+        assert.equal(turnReads(), undefined);
+        reads++;
+        return w.owner.read(scope);
+      },
+    });
+    assert(context && reads > 0);
+    assert.equal(turnReads(), batch);
+    const before = reads;
+    assert(await context.current());
+    assert(reads > before);
+    assert.equal(turnReads(), batch);
+  });
+});
+
 for (const change of ['subscription', 'recovery hold', 'memory', 'reader projection']) {
   test('a live installation reader refuses a changed ' + change, async t => {
     const w = await readySlack(t);
@@ -390,6 +430,21 @@ test('losing the installation owner during Slack selection prevents opening any 
   assert(!current);
   assert.equal(context, undefined);
   assert.deepEqual(w.snapshot(), before);
+});
+
+test('an earlier pending job in the same thread prevents reader preparation', async t => {
+  const w = await readySlack(t);
+  const { turnJobs } = w.owner.stores;
+  const earlier = turnJob('earlier');
+  earlier.assignment = w.job.assignment;
+  earlier.turn = { ...w.job.turn, eventId: 'earlier', messageTs: w.job.turn.threadTs };
+  assert(w.db.transaction(() => turnJobs.enqueueInTransaction(earlier)));
+  w.db.run('UPDATE turn_jobs SET enqueued_at = (SELECT enqueued_at - 1 FROM turn_jobs WHERE id = ?) WHERE id = ?',
+    w.job.id, earlier.id);
+  assert(turnJobs.queuedBehind(w.job.id));
+  const request = { ...w.owner, runId: w.command.runId, turnId: w.job.id };
+  assert.equal(await prepareWorkspaceReadContext(request), undefined);
+  assert.deepEqual(w.opened, []);
 });
 
 for (const folded of [false, true]) {
