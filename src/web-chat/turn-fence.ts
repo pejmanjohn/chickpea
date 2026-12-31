@@ -1,3 +1,5 @@
+import { agentDmPlacementFacts } from '../slack/agent-apps/live.ts';
+import type { WebTurnAuthority } from '../slack/web-conversation-binding.ts';
 import type { SlackTurnAdmission, SlackWebAdmission } from '../channels/slack-admission-contract.ts';
 import type {
   SlackCanonicalAdmissionInput, SlackCanonicalAdmissionResult, SlackStateStore, SlackWebTurnAdmissionRequest,
@@ -16,9 +18,10 @@ import type { WebChatAuthority, WebChatStore, WebSendTurn } from './types.ts';
  * to decide it again; false leaves the refusal.
  */
 export async function authorizeWebAdmission(
-  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'execution' | 'ask'>,
+  admission: Pick<SlackTurnAdmission, 'turn' | 'stores' | 'ask'>,
   web: SlackWebAdmission,
   installationTransport: SlackTransport,
+  placementFacts: WebChatAccessInput['placementFacts'],
 ): Promise<boolean> {
   const { turn, stores } = admission;
   // A web conversation stays with its Agent. Refuse before Slack routing can silence a takeover.
@@ -40,7 +43,7 @@ export async function authorizeWebAdmission(
       identity: stores.identity,
       config: stores.config,
       slackMember: (slackUserId) => installationTransport.lookupMember(slackUserId),
-      placementFacts: admission.execution?.placementFacts ?? installationTransport,
+      placementFacts,
     }).catch(() => undefined);
     if (decision?.access === 'allowed') {
       web.authority = decision.authority;
@@ -110,7 +113,7 @@ export function webTurnFence(input: {
   workspaceId: string;
   channelId: string;
   store: WebChatStore;
-  stores: () => Pick<WebChatAccessInput, 'identity' | 'config'>;
+  stores: () => WebTurnAuthority;
   /** The installation's own Slack: the conversation's client answers for no real Channel. */
   slack: SlackTransport;
 }) {
@@ -119,12 +122,15 @@ export function webTurnFence(input: {
   return {
     authorizeWebTurn: async (turn: WebTurnIdentity): Promise<WebChatAccess> => {
       passed = undefined;
+      const { identity, config, agentApps } = input.stores();
       return authorizeWebTurn({
         turn,
         store,
-        ...input.stores(),
+        identity, config,
         slackMember: (slackUserId) => slack.lookupMember(slackUserId),
-        placementFacts: slack,
+        placementFacts: agentApps
+          ? agent => agentDmPlacementFacts(agentApps.env, agent, slack, { config, settings: agentApps.settings })
+          : slack,
         passed: (authority) => { passed = authority; },
       });
     },

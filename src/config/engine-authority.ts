@@ -296,8 +296,11 @@ async function askWebAccess(stores: TagStateStores, env: PlatformEnv, turn: impo
     if ('retryable' in context) return context.retryable ? 'web_unavailable' as const : undefined;
     const slack = createDirectSlackTransportFromWebClient(context.client);
     let authority: import('../web-chat/types.ts').WebChatAuthority | undefined;
+    const { agentDmPlacementFacts } = await import('../slack/agent-apps/live.ts');
     const access = await authorizeWebTurn({ turn, store: webChat!, config, identity,
-      slackMember: id => slack.lookupMember(id), placementFacts: slack, passed: value => { authority = value; } });
+      slackMember: id => slack.lookupMember(id),
+      placementFacts: agent => agentDmPlacementFacts(env, agent, slack, { config, settings }),
+      passed: value => { authority = value; } });
     return access === 'unavailable' ? 'web_unavailable' as const : access === 'allowed' ? authority : undefined;
   }
   if (!by) return ask();

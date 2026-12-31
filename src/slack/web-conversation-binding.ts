@@ -1,5 +1,6 @@
 import type { WebClient } from '@slack/web-api';
 
+import type { AppStores, PlatformEnv } from '../config/state-backend.ts';
 import type { WebChatAccessInput } from '../web-chat/access.ts';
 import type { WebChatStore } from '../web-chat/types.ts';
 import type { SlackInstallationContextResolver, SlackInstallationExecutionResolver, WebTurnIdentity } from './installation-execution.ts';
@@ -57,7 +58,9 @@ export async function bindWebConversation<T extends { client: WebClient; botUser
 }
 
 /** The stores the chat rule is read from before a web turn is dispatched, repaired or reattached. */
-export type WebTurnAuthority = Pick<WebChatAccessInput, 'identity' | 'config'>;
+export type WebTurnAuthority = Pick<WebChatAccessInput, 'identity' | 'config'> & {
+  agentApps?: { env: PlatformEnv | undefined; settings: AppStores['settings'] };
+};
 
 /** A resolver that binds each execution to the conversation its caller names. */
 export function withWebConversationBinding(

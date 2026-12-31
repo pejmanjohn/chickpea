@@ -40,19 +40,33 @@ export type PrivateAgentPlacementFacts = Pick<SlackTransport, 'lookupChannel' | 
  */
 export type MemberChannelView = 'shown' | 'hidden' | 'unavailable';
 
+// A Web turn uses the selected Agent's live app only for placement. Open it
+// at the first Channel lookup and share it only within this access decision.
+export type AgentPlacementSource = PrivateAgentPlacementFacts | ((agent: CustomAgentConfig) => Promise<PrivateAgentPlacementFacts>);
+
+function placementFactsFor(agent: CustomAgentConfig, source: AgentPlacementSource): PrivateAgentPlacementFacts {
+  if (typeof source !== 'function') return source;
+  let pending: Promise<PrivateAgentPlacementFacts> | undefined;
+  const resolve = () => pending ??= source(agent);
+  return {
+    lookupChannel: async id => (await resolve()).lookupChannel(id),
+    listMemberChannels: async id => (await resolve()).listMemberChannels(id),
+  };
+}
+
 interface PrivateAgentAccessInput<Actor = PrivateAgentActor> {
   agent: CustomAgentConfig;
   workspaceId: string;
   grants: readonly AgentChannelGrant[];
   actor: Actor;
-  transport: PrivateAgentPlacementFacts;
+  transport: AgentPlacementSource;
 }
 
 interface PrivateAgentAudienceInput {
   agent: CustomAgentConfig;
   workspaceId: string;
   grants: readonly AgentChannelGrant[];
-  transport?: PrivateAgentPlacementFacts;
+  transport?: AgentPlacementSource;
 }
 
 interface PrivateAgentDirectoryInput {
@@ -78,17 +92,18 @@ export async function resolvePrivateAgentAccess(
   input: PrivateAgentAccessInput<PrivateAgentActor | Promise<PrivateAgentActor | undefined>>,
 ): Promise<PrivateAgentAccessResult> {
   const grants = activeAgentGrants(input);
+  const transport = placementFactsFor(input.agent, input.transport);
   // Web Chat can check the person and the Agent's Channels together.
   // Only an eligible person may need a lookup of their private Channels.
   const [actor, facts] = await Promise.all([
     input.actor,
-    collectTargetedFacts(grants.map(({ channelId }) => channelId), input.transport),
+    collectTargetedFacts(grants.map(({ channelId }) => channelId), transport),
   ]);
   if (!actor) return { status: 'unavailable', audience: 'unavailable' };
   const placement = placementState(grants, facts);
   const memberChannels = actor.fullMember && actor.slackUserId &&
       placement.verifiedPublicChannelIds.size === 0 && placement.verifiedPrivateChannelIds.size > 0
-    ? await listMemberChannels(input.transport, actor.slackUserId)
+    ? await listMemberChannels(transport, actor.slackUserId)
     : undefined;
   return evaluateAccess(input.agent, actor, placement, memberChannels);
 }
@@ -150,7 +165,8 @@ export async function resolvePrivateAgentAudience(
   const grants = activeAgentGrants(input);
   if (grants.length === 0) return unplacedDmAccessOf(input.agent);
   if (!input.transport) return 'unavailable';
-  const facts = await collectTargetedFacts(grants.map(({ channelId }) => channelId), input.transport);
+  const transport = placementFactsFor(input.agent, input.transport);
+  const facts = await collectTargetedFacts(grants.map(({ channelId }) => channelId), transport);
   return audienceForPlacement(placementState(grants, facts));
 }
 

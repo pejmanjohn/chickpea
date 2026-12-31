@@ -399,8 +399,6 @@ import {
   type InstallationIdentity,
 } from './identity/installation-binding.ts';
 import type { IdentityStore } from './identity/types.ts';
-import type { ConfigStore } from './config/store.ts';
-import { promiseBackedStatePort } from './config/local-state-port.ts';
 import type { IdentityRpcRequest, IdentityRpcResponse } from './identity/types.ts';
 import type { ManagementStore } from './management/store.ts';
 import { createLiveWorkspaceManagementService } from './management/live-service.ts';
@@ -3861,6 +3859,7 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
   }
 
   private createAlarmIdentityResolver(stores: TagStateStores): SlackInstallationExecutionResolver {
+    const local = localGatewayAppStores(stores);
     return withWebConversationBinding(withAgentAppExecution(cacheSlackInstallationExecutionContexts(
       (workspaceId) => resolveSlackInstallationExecutionContext(
           workspaceId,
@@ -3887,9 +3886,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
             },
           },
         ),
-    ), this.env as PlatformEnv), () => localWebChatStore(stores), () => ({
-      identity: promiseBackedStatePort(stores.identity) as unknown as IdentityStore,
-      config: promiseBackedStatePort(stores.config) as unknown as ConfigStore,
+    ), this.env as PlatformEnv, { local }), () => localWebChatStore(stores), () => ({
+      identity: local.identity, config: local.config,
+      agentApps: { env: this.env as PlatformEnv, settings: local.settings },
     }));
   }
 
@@ -4400,6 +4399,7 @@ async function drainLedgerRuns(
       // handler contract without a self-RPC through CfWorkStore.
       work: stores.work as unknown as WorkStore,
       turns: stores.turnJobs,
+      webStores: localGatewayAppStores(stores),
       resolveInstallation,
       verifyInstallationAccess: verifySlackInstallationTurnAccess,
       platformEnv,

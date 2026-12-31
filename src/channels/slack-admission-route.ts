@@ -19,7 +19,7 @@ import {
 } from '../slack/agent-routing.ts';
 import {
   type PrivateAgentActor,
-  type PrivateAgentPlacementFacts,
+  type AgentPlacementSource,
   resolveTurnAgentAccess,
 } from '../slack/agent-access.ts';
 import { CHICKPEA_AGENT_ID } from '../config/agent-id.ts';
@@ -241,7 +241,7 @@ export async function resolveAdmissionAssignment(input: {
   admission: SlackTurnAdmission;
   resolvedBotUserId: string;
   /** Web Chat's bound client cannot list the requester's Slack channels. */
-  placementFacts: PrivateAgentPlacementFacts;
+  placementFacts: AgentPlacementSource;
   runtimeTransport: SlackTransport;
   runtimeClient: ReturnType<typeof createSlackWebClient>;
   member: ReturnType<SlackTransport['lookupMember']>;
@@ -445,7 +445,7 @@ export async function resolveAdmissionAssignment(input: {
           workspaceId: turn.workspaceId,
           channelId: turn.channelId,
           actor: privateAgentActor(agentRoutingActor, turn.userId),
-          transport: input.placementFacts,
+          transport: execution?.placementFacts ?? runtimeTransport,
           config: store,
           settings: stores.settings,
           ...(platformEnv ? { platformEnv } : {}),
@@ -637,7 +637,7 @@ export async function mayUseRunningSlackAgent(input: {
   surface: AssignmentSurface;
   actor: ResolvedAgentRoutingActor;
   config: AppStores['config'];
-  placementFacts: PrivateAgentPlacementFacts;
+  placementFacts: AgentPlacementSource;
 }): Promise<boolean> {
   const { turn, config, actor } = input;
   const agent = await config.getAgent(input.agentId).catch((err: unknown) => {
