@@ -66,16 +66,28 @@ for (const scenario of [
       const stop = t.mock.fn();
       const local = peer('context');
       const launch = t.mock.fn(async () => local.channel);
+      let offered: object | undefined;
+      const released: object[] = [];
+      const events: string[] = [];
       configureWorkspaceTurnHost({
         read: async () => ({
           kind: 'subscription', installationId, workspaceId: WORKSPACE, profileRef: 'fixture', profileGeneration,
           selectionRevision: 's1', runnerId: 'r1', policyRevision: 'p1', catalogRevision: 'c1',
         }),
-        catalog: async () => wholeTurnReaders({
-          service: async () => assert.fail(), execute: async () => assert.fail(),
-          reviewWithoutRead: text => text === 'ok 🌱',
-        }),
+        async catalog(ctx) {
+          offered = ctx;
+          return wholeTurnReaders({
+            service: async () => assert.fail(), execute: async () => assert.fail(),
+            reviewWithoutRead: text => text === 'ok 🌱',
+          });
+        },
+        release(ctx) {
+          released.push(ctx);
+          events.push('release');
+          throw new Error('Synthetic cleanup failure');
+        },
         async connect(ctx, input, target, catalog) {
+          assert.equal(ctx, offered);
           assert.equal(ctx.route.memberId, resolution.membership.id);
           assert(input.message.includes(turn.text));
           const host = wholeTurnHost({
@@ -95,9 +107,15 @@ for (const scenario of [
             target, actorId: resolution.membership.id, route: ctx.route, turnId: ctx.turnId,
             conversationKey: input.conversationKey,
           } : undefined);
-          if (scenario === 'read unavailable') {
-            host.readSettlement = async () => { throw new Error('Store unavailable'); };
-          }
+          const read = host.readSettlement;
+          host.readSettlement = async subject => {
+            try {
+              if (scenario === 'read unavailable') throw new Error('Store unavailable');
+              return await read.call(host, subject);
+            } finally {
+              events.push('checked');
+            }
+          };
           const runner = antigravityRunner({
             target, catalog, launch, signal: AbortSignal.timeout(10_000), current: ctx.current, authorized: ctx.current,
             async claim(subject, message) {
@@ -136,6 +154,7 @@ for (const scenario of [
         chat: {
           startStream: async ({ markdown_text }: { markdown_text: string }) => {
             replies.push(markdown_text);
+            events.push('sent');
             return { ok: true, ts: '1800000000.000200' };
           },
           stopStream: ok,
@@ -152,6 +171,7 @@ for (const scenario of [
         onObservationStarted() {
           stopped = stopWithoutEnding || scenario === 'stop during observation';
           if (stopped || scenario === 'detach') observing.abort();
+          if (scenario === 'detach') events.push('detached');
         },
         beforeDelivery: async () => {
           if (scenario === 'stop before reply') stopped = true;
@@ -161,6 +181,15 @@ for (const scenario of [
           }
           return undefined;
         },
+      }).finally(() => {
+        assert.equal(!!offered, scenario !== 'replaced');
+        assert.equal(released.length, offered ? 1 : 0);
+        if (offered) assert.equal(released[0], offered);
+        if (scenario === 'ordinary') assert.deepEqual(events, ['checked', 'sent', 'release']);
+        if (scenario === 'detach') assert.deepEqual(events, ['detached', 'release']);
+        if (scenario === 'lost result' || scenario === 'read unavailable') {
+          assert.deepEqual(events, ['checked', 'release']);
+        }
       });
       if (scenario === 'lost result' || scenario === 'read unavailable') {
         await assert.rejects(running, { recoveryRequired: true });

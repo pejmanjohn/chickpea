@@ -3215,6 +3215,9 @@ async function runTurnAttempt(
     }
     throw err;
   } finally {
+    // A thread alarm can own other jobs and can return before a carried
+    // turn. Release this attempt's observation here, even on a yield.
+    workspace?.release();
     // An attempt that ended before its opening status writes landed leaves none in flight.
     await openingStatusShown;
     await joinTitle?.();
