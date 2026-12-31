@@ -147,7 +147,8 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   ) {
     return NOT_ADMITTED;
   }
-  if (!runtimeTransport || !runtimeClient || !resolvedBotUserId) return NOT_ADMITTED;
+  const placementFacts = execution?.placementFacts ?? installationTransport;
+  if (!placementFacts || !runtimeTransport || !runtimeClient || !resolvedBotUserId) return NOT_ADMITTED;
   const member = runtimeTransport.lookupMember(turn.userId).then(async person => {
     const at = Date.now();
     if (!web) await import('../slack/actor-name.ts').then(m => m.noteActor(turn, person, at)).catch(() => undefined);
@@ -172,6 +173,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
   const routed = await resolveAdmissionAssignment({
     admission: input,
     resolvedBotUserId,
+    placementFacts,
     runtimeTransport,
     runtimeClient,
     member,
@@ -394,7 +396,7 @@ export async function admitSlackTurn(input: SlackTurnAdmission): Promise<SlackTu
         surface,
         actor: agentRoutingActor,
         config: stores.config,
-        placementFacts: execution?.placementFacts ?? installationTransport!,
+        placementFacts,
       })
     : Promise.resolve(false);
   // An eligible message posted while its thread's run is in progress gets
