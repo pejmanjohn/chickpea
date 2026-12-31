@@ -85,7 +85,7 @@ export function stateStoreHostFunctions(store: {
   readonly restoreContext?: HostObjectRestoreContext;
   readonly stores: () => TagStateStores;
   readonly onErased: () => void;
-  readonly workspaceRecovery?: ReturnType<typeof createWorkspaceTurnRecovery>;
+  readonly workspaceRecovery?: Pick<ReturnType<typeof createWorkspaceTurnRecovery>, 'pending' | 'claim' | 'recover'>;
   readonly stopAgents?: (agents: readonly AgentStopTarget[]) => Promise<{ stopped: number; notStopped: number }>;
   /** Where a cancelled occurrence's settlement is reported (the log, by default). */
   readonly persistenceTelemetrySink?: RoutinePersistenceTelemetrySink;

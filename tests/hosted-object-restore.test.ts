@@ -1339,7 +1339,7 @@ test('the digest and quiesce source matches the fingerprint recorded for the dig
   });
   assert.equal(
     createHash('sha256').update(JSON.stringify(declarations)).digest('hex'),
-    'a3da9621743a9d4242a15343236a7e4e8838bb92310293e48937f07d891b2709',
+    '7e45b7d65bdded9d05fa3c8bb52f5d0ef12982e18e29612767214ac26401dc45',
     'The digest or a restore quiesce path changed. If the change affects the digest\'s time or what it reads, '
       + 'bump OBJECT_DIGEST_CONTRACT; either way, record the new fingerprint here. If it now calls a declaration '
       + 'not listed in DIGEST_CONTRACT_SOURCE, list it.',

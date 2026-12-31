@@ -266,6 +266,127 @@ async function readySlack(t: TestContext, direct = false, ownBot = false, commit
   return { ...w, owner, command, opened, commits, receipts, invocations };
 }
 
+async function scopedSlack(t: TestContext) {
+  const w = await readySlack(t);
+  const { env, stores, runId, read } = w.request;
+  const active = { stores, available: true };
+  const retained: Promise<unknown>[] = [];
+  const state = createWorkspaceTurnRecovery(() => active.stores, task => { retained.push(task); });
+  const unexpected = (): never => assert.fail('Unexpected runner operation');
+  const host: WorkspaceTurnHost = {
+    read, catalog: unexpected, connect: unexpected, invocation: () => w.owner, recovery: () => undefined,
+  };
+  configureWorkspaceTurnHost(host);
+  t.after(() => configureWorkspaceTurnHost(undefined));
+  const begin = (signal = AbortSignal.timeout(10_000)) => state.begin(env, runId, w.job.id, signal, () => active.available);
+  return { ...w, state, active, host, env, stores, runId, retained, begin };
+}
+
+test('the installation holds one original runner through claim and excludes only its own recovery', async t => {
+  const w = await scopedSlack(t);
+  const { state, env, runId } = w;
+  const opening = w.begin();
+  assert(state.pending());
+  assert.equal(await w.begin(), undefined);
+  const scope = await opening;
+  assert(scope && scope.ownerCurrent());
+  assert.equal(scope.env, env);
+  assert.equal(scope.stores, w.stores);
+  assert.equal(scope.runId, runId);
+  assert.equal(scope.turnId, w.job.id);
+  const reader = await prepareWorkspaceReadContext(scope);
+  assert(reader && !await reader.invoked());
+  assert.deepEqual(w.opened, []);
+  assert.equal(await state.recover(env, runId), false);
+  assert.equal(w.retained.length, 0);
+  await state.recover(env, 'run_' + 'a'.repeat(40));
+  assert.equal(w.retained.length, 1);
+  assert(await state.claim(env, w.command, () => true));
+  assert(state.pending() && await reader.invoked());
+  assert.deepEqual(w.receipts(), [w.command.receiptId]);
+  scope[Symbol.dispose]();
+  assert(!state.pending() && !scope.ownerCurrent() && !await reader.current());
+  await state.recover(env, runId);
+  assert.equal(w.retained.length, 2);
+});
+
+test('aborting an installation scope releases it once, even after a new owner takes the turn', async t => {
+  const w = await scopedSlack(t);
+  const controller = new AbortController();
+  const first = await w.begin(controller.signal);
+  assert(first && w.state.pending());
+  controller.abort();
+  assert(!first.ownerCurrent() && !w.state.pending());
+  const next = await w.begin();
+  assert(next);
+  first[Symbol.dispose]();
+  assert(next.ownerCurrent() && w.state.pending());
+  next[Symbol.dispose]();
+  assert(!w.state.pending());
+  assert.deepEqual(w.opened, []);
+});
+
+test('an aborted open cannot release the next owner when its import finishes', async t => {
+  const w = await scopedSlack(t);
+  const controller = new AbortController();
+  const first = w.begin(controller.signal);
+  controller.abort();
+  const next = w.begin();
+  assert.equal(await first, undefined);
+  const scope = await next;
+  assert(scope && scope.ownerCurrent() && w.state.pending());
+  assert.equal(await w.begin(), undefined);
+  scope[Symbol.dispose]();
+  assert(!w.state.pending());
+});
+
+test('an installation scope checks the stored binding even when the store has cached it', async t => {
+  const w = await scopedSlack(t);
+  const binding = w.stores.installationBinding;
+  assert.equal(binding.get()?.installationId, 'installation_1');
+  w.db.run("UPDATE installation_binding SET installation_id = 'installation_2'");
+  assert.equal(binding.get()?.installationId, 'installation_1');
+  assert.equal(await w.begin(), undefined);
+  assert(!w.state.pending());
+});
+
+for (const change of ['host re-registration', 'store replacement', 'pending restore']) {
+  test('the installation reader loses its original scope on ' + change, async t => {
+    const w = await scopedSlack(t);
+    const scope = await w.begin();
+    assert(scope && scope.ownerCurrent());
+    if (change === 'host re-registration') configureWorkspaceTurnHost(w.host);
+    if (change === 'store replacement') w.active.stores = { ...w.stores };
+    if (change === 'pending restore') w.active.available = false;
+    assert(!scope.ownerCurrent());
+    w.active.available = true;
+    w.active.stores = w.stores;
+    assert(!scope.ownerCurrent() && w.state.pending());
+    assert.equal(await w.begin(), undefined);
+    assert.equal(await prepareWorkspaceReadContext(scope), undefined);
+    scope[Symbol.dispose]();
+    assert(!w.state.pending());
+    assert.deepEqual(w.opened, []);
+  });
+}
+
+test('an installation scope requires the original pending runner, binding and invocation factory', async t => {
+  const w = await scopedSlack(t);
+  const wrong = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation' }, { installationId: 'installation_2' });
+  const signal = AbortSignal.timeout(10_000);
+  assert.equal(await w.state.begin(wrong, w.runId, w.job.id, signal, () => true), undefined);
+  assert.equal(await w.state.begin(w.env, w.runId, 'other', signal, () => true), undefined);
+  assert.equal(await w.begin(AbortSignal.abort()), undefined);
+  const { read, catalog, connect } = w.host;
+  configureWorkspaceTurnHost({ read, catalog, connect });
+  assert.equal(await w.begin(), undefined);
+  configureWorkspaceTurnHost(w.host);
+  w.stores.turnJobs.markRecoveryRequired(w.job.id, workspaceTurnRecovery);
+  assert.equal(await w.begin(), undefined);
+  assert(!w.state.pending());
+  assert.deepEqual(w.opened, []);
+});
+
 for (const prompt of ['current', 'cleared', 'stale', 'since cleared', 'missing', 'quoted', 'duplicate', 'other actor', 'other message'] as const) {
   test('an original workspace invocation checks the prepared memory selection / ' + prompt, async t => {
     const w = await readySlack(t, false, true, undefined, prompt);

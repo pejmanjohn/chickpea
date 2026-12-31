@@ -1,4 +1,5 @@
 import { selectWorkspaceTurn, type SelectedWorkspaceTurn, type WorkspaceTurnReader, type WorkspaceTurnRoute } from '../config/whole-turn-selection.ts';
+import type { StateDb } from '../state/state-db.ts';
 import type { ScreenPolicy } from '../sandbox/antigravity/screened-reads.ts';
 import type { ApprovedReadCatalog } from '../sandbox/antigravity/read-catalog.ts';
 import { checkReadCatalog, readDescriptorDigest } from '../sandbox/antigravity/read-session.ts';
@@ -82,6 +83,10 @@ export interface WorkspaceTurnHost {
   recovery?: WorkspaceRecoveryFactory;
   /** Optional installation-local authority for an already reserved invocation. */
   invocation?: WorkspaceInvocationFactory;
+  /** Optional with an invocation factory. Install the host's additive tables
+   * synchronously inside the state owner's versioned install transaction.
+   * Register before constructing any objects, consistently across isolates. */
+  installSchema?(db: Pick<StateDb, 'schema' | 'exec'>): undefined;
   catalog(context: Context): Promise<ApprovedReadCatalog>;
   connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog, launch: WorkspaceTurnLaunch):
     Promise<{ host: WholeTurnHost; runner: WholeTurnRunner }>;
