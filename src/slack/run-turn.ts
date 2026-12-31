@@ -1794,6 +1794,7 @@ async function runTurnAttempt(
       })
       .catch(() => undefined);
   }
+  let workspaceUsagePending = false;
   let workspaceBillingRunId: string | undefined;
   let usageRecorder: InteractiveUsageRecorder | undefined;
   /** The answer's usage terminal, written while the reply is delivered. */
@@ -2680,8 +2681,10 @@ async function runTurnAttempt(
               ...(options.observationSignal && { observationSignal: options.observationSignal }),
               onDispatchSent() {
                 dispatched = true;
+                workspaceUsagePending = true;
                 options.onDispatchSent?.();
               },
+              onAnswerRejected() { workspaceUsagePending = false; },
               onObservationStarted() {
                 workspaceBillingRunId = options.runId;
                 options.onObservationStarted?.();
@@ -2692,6 +2695,7 @@ async function runTurnAttempt(
                 throw new AgentPromptFailure('agent', 500, true);
               });
               if (stopped) {
+                workspaceUsagePending = false;
                 if (options.stopEnding) throw new AgentRunAborted();
                 throw new AgentPromptFailure('agent', 500, true);
               }
@@ -3202,7 +3206,11 @@ async function runTurnAttempt(
       ? new StateStoreUnavailable()
       : caught;
     if (err instanceof AgentObservationYield || err instanceof StateStoreUnavailable) yielded = true;
-    if (!stopping && !(err instanceof AgentPromptFailure && err.retryable)) {
+    // A workspace runner can lose the acknowledgement of a sealed answer.
+    // Keep the original admission open for reconciliation. A failed terminal
+    // would conflict with the usage recorded alongside that answer.
+    const pendingWorkspace = workspaceUsagePending && err instanceof AgentPromptFailure && err.recoveryRequired;
+    if (!stopping && !pendingWorkspace && !(err instanceof AgentPromptFailure && err.retryable)) {
       await usageRecorder?.recordFailure();
     }
     throw err;

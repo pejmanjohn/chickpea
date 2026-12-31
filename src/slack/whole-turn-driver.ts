@@ -43,6 +43,8 @@ type Plan = WholeTurnRoute | WorkspaceTurnRoute;
 export interface WholeTurnInput<R extends Plan = WholeTurnRoute> extends TurnDriverInput {
   route: R;
   execution: Execution;
+  /** Only after the host confirms the terminal refusal for this receipt. */
+  onAnswerRejected?: () => void;
 }
 
 /** The fence belongs to an observer. A takeover must find the same key. */
@@ -398,6 +400,7 @@ function driver(
           }
           throw new WholeTurnFailure('unavailable');
         }
+        input.onAnswerRejected?.();
         const unsupported = error instanceof WholeTurnFailure && error.kind === 'unsupported';
         throw new WholeTurnFailure(unsupported ? 'unsupported' : 'invalid');
       }
