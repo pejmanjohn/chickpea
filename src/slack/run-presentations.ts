@@ -3884,6 +3884,16 @@ function v3RepairRequired(presentation: SlackRunPresentationV3): boolean {
   );
 }
 
+// Web Chat can show the assistant status without a separate session update.
+// An unattempted update has no operation. Never infer success from silence
+// after an attempt, or while a title change is still in flight.
+export function workspaceOpeningSettled({ title, agentSession: session }: SlackRunPresentationV3): boolean {
+  return (!title || title.outcome === 'set' || title.outcome === 'failed') &&
+    session.desired === 'processing' && session.disposition === undefined &&
+    ((session.acknowledged === 'processing' && session.operation?.certainty === 'acknowledged') ||
+      (session.acknowledged === 'none' && session.operation === undefined));
+}
+
 // An acknowledged opening status may already be visible. A suggested
 // plan carries no native task chunks until one of its tasks changes.
 export function allowsFirstWorkspacePost(p: SlackRunPresentationV3, operationId: string): boolean {
@@ -3895,15 +3905,12 @@ export function allowsFirstWorkspacePost(p: SlackRunPresentationV3, operationId:
     isDeepStrictEqual(p.terminalDelivery, { state: 'none' }) &&
     isDeepStrictEqual(p.cleanup, { state: 'not_required' }) &&
     p.continuations === undefined && p.midRunReplies === undefined && p.repair === undefined && !p.repairRequired &&
-    (!p.title || p.title.outcome === 'set' || p.title.outcome === 'failed') &&
+    workspaceOpeningSettled(p) &&
     (!p.plan || p.plan.tasks.every(task =>
       task.status === 'pending' && task.outcome === undefined && task.detail === undefined)) &&
     p.telemetry?.firstProgressiveEffectAt === undefined &&
     isDeepStrictEqual(p.progressiveIntent, { status: 'unresolved' }) &&
     (eligibility.status === 'pending' || (eligibility.status === 'frozen' && eligibility.allowed === false)) &&
-    session.desired === 'processing' && session.disposition === undefined &&
-    ((session.acknowledged === 'processing' && session.operation?.certainty === 'acknowledged') ||
-      (session.acknowledged === 'none' && session.operation === undefined)) &&
     isDeepStrictEqual(p.activityProjection, { surface: 'assistant_status', state: 'visible' }) &&
     activity?.generation === p.sessionGeneration && activity.operation.certainty === 'acknowledged' &&
     activity.operation.operationId !== operationId && session.operation?.operationId !== operationId;
