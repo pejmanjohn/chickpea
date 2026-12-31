@@ -90,19 +90,22 @@ async function evaluate(input: WebChatAccessInput): Promise<WebChatAccessDecisio
     return { access: 'denied', mayEdit: false, authority };
   }
   const mayEdit = canEditAgent({ role: membership.role, membershipId: membership.id }, agent);
-  let member: SlackMember;
-  try {
-    member = await input.slackMember(input.slackUserId);
-  } catch {
-    return { access: 'unavailable', mayEdit, authority };
-  }
-  // No bot signs in to Admin, so the classifier is given none to tell apart from other bots.
-  const fullMember = classifySlackUserForAdmission({ ...member, teamId: member.teamId }, input.workspaceId, '') === 'eligible_human';
+  const actor = async () => {
+    let member: SlackMember;
+    try {
+      member = await input.slackMember(input.slackUserId);
+    } catch {
+      return undefined;
+    }
+    // No bot signs in to Admin, so the classifier is given none to tell apart from other bots.
+    const fullMember = classifySlackUserForAdmission({ ...member, teamId: member.teamId }, input.workspaceId, '') === 'eligible_human';
+    return { fullMember, membershipId: membership.id, role: membership.role, slackUserId: input.slackUserId };
+  };
   const { status } = await resolvePrivateAgentAccess({
     agent,
     workspaceId: input.workspaceId,
     grants,
-    actor: { fullMember, membershipId: membership.id, role: membership.role, slackUserId: input.slackUserId },
+    actor: actor(),
     transport: input.placementFacts,
   });
   return { access: status, mayEdit, authority };

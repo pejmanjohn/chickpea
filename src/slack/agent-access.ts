@@ -40,11 +40,11 @@ export type PrivateAgentPlacementFacts = Pick<SlackTransport, 'lookupChannel' | 
  */
 export type MemberChannelView = 'shown' | 'hidden' | 'unavailable';
 
-interface PrivateAgentAccessInput {
+interface PrivateAgentAccessInput<Actor = PrivateAgentActor> {
   agent: CustomAgentConfig;
   workspaceId: string;
   grants: readonly AgentChannelGrant[];
-  actor: PrivateAgentActor;
+  actor: Actor;
   transport: PrivateAgentPlacementFacts;
 }
 
@@ -75,16 +75,22 @@ const DIRECTORY_CROSSOVER = 8;
 
 /** Resolve one selected user-created Agent without inspecting unrelated Agents. */
 export async function resolvePrivateAgentAccess(
-  input: PrivateAgentAccessInput,
+  input: PrivateAgentAccessInput<PrivateAgentActor | Promise<PrivateAgentActor | undefined>>,
 ): Promise<PrivateAgentAccessResult> {
   const grants = activeAgentGrants(input);
-  const facts = await collectTargetedFacts(grants.map(({ channelId }) => channelId), input.transport);
+  // Web Chat can check the person and the Agent's Channels together.
+  // Only an eligible person may need a lookup of their private Channels.
+  const [actor, facts] = await Promise.all([
+    input.actor,
+    collectTargetedFacts(grants.map(({ channelId }) => channelId), input.transport),
+  ]);
+  if (!actor) return { status: 'unavailable', audience: 'unavailable' };
   const placement = placementState(grants, facts);
-  const memberChannels = input.actor.fullMember && input.actor.slackUserId &&
+  const memberChannels = actor.fullMember && actor.slackUserId &&
       placement.verifiedPublicChannelIds.size === 0 && placement.verifiedPrivateChannelIds.size > 0
-    ? await listMemberChannels(input.transport, input.actor.slackUserId)
+    ? await listMemberChannels(input.transport, actor.slackUserId)
     : undefined;
-  return evaluateAccess(input.agent, input.actor, placement, memberChannels);
+  return evaluateAccess(input.agent, actor, placement, memberChannels);
 }
 
 /** Slack's view of these Channels for one person, read the way Agent placement is. */
