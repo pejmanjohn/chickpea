@@ -42,13 +42,24 @@ export type WorkspaceInvocationFactory = (
 
 type Request = Owner & Authority & Pick<WorkspaceTurnRecovery, 'read'>;
 
-function ready({ stores }: Local, { runId, executionId }: Command) {
+type Subject = Pick<Command, 'runId' | 'executionId'>;
+type Phase = 'ready' | 'invoked' | 'either';
+
+// A prepared reader may follow its one invocation. Only the ready state can
+// open a reader or compete for the original launch.
+function pendingWorkspaceInvocation(
+  { stores }: Local, { runId, executionId }: Subject, phase: Phase,
+) {
   const execution = workspaceExecution(stores, runId);
   if (!execution || execution.run.executionAuthority !== 'legacy') return;
   const { attempt } = execution;
-  if (attempt.id !== executionId || attempt.modelInvocationStatus !== 'ready' || attempt.outcome !== 'pending' ||
-      attempt.rawSettlementRef !== null || attempt.rawSettlementStatus !== null || attempt.finishedAt !== null ||
-      !stores.work.hasUninvokedWorkspaceHistory(runId)) return;
+  const status = attempt.modelInvocationStatus;
+  if (attempt.id !== executionId || attempt.outcome !== 'pending' || attempt.rawSettlementRef !== null ||
+      attempt.rawSettlementStatus !== null || attempt.finishedAt !== null ||
+      (phase !== 'either' && status !== phase)) return;
+  if (status === 'ready') {
+    if (!stores.work.hasUninvokedWorkspaceHistory(runId)) return;
+  } else if (status !== 'invoked' || !stores.work.hasUndeliveredWorkspaceHistory(runId, false)) return;
   const source = readRunnerWorkspaceJob(stores.config.db, runId);
   if (!source || stores.turnJobs.queuedBehind(source.job.id)) return;
   return { ...execution, ...source };
@@ -58,10 +69,12 @@ type WebAccess = Awaited<ReturnType<typeof workspaceWebAccess>>;
 
 // Compare the installation's own queue, prepared input and active membership.
 // No RPC field supplies a conversation, requester, route or billing decision.
-function inspect(request: Request, command: Command, web: WebAccess, at: number) {
+export function inspectWorkspaceInvocation(
+  request: Local, command: Subject, web: WebAccess, at: number, phase: Phase,
+) {
   const { stores, env } = request;
   const { runId } = command;
-  const execution = ready(request, command);
+  const execution = pendingWorkspaceInvocation(request, command, phase);
   if (!execution || (execution.mode === 'web') !== !!web) return;
   const job = web ? web.chat.runnerWorkspaceTurnInTransaction(runId, web.subject, web.authority) : execution.job;
   if (!job || !same(job, execution.job)) return;
@@ -79,31 +92,48 @@ function inspect(request: Request, command: Command, web: WebAccess, at: number)
   return { ...facts, memoryEpoch, appRevision: stores.config.getWorkspaceInstallation(turn.workspaceId)?.revision };
 }
 
-async function claim(request: Request, command: Command) {
+// The installation reconstructs the same ready turn both when preparing
+// its readers and when later claiming the launch. Neither step can reopen
+// a running guest, a held job or a settled answer.
+export async function prepareWorkspaceInvocation(
+  request: Local & Pick<WorkspaceTurnRecovery, 'slack' | 'read'>, command: Subject,
+  bound: () => boolean, turnId?: string,
+) {
   const { env, stores, read, slack } = request;
   const db = stores.config.db;
-  const { runId, installationId, executionId, fence } = command;
+  const { runId } = command;
   const start = Date.now();
-  const bound = () => request.ownerCurrent() === true &&
-    installationScopeOf(env)?.installationId === installationId &&
-    InstallationBindingLogic.read(db)?.installationId === installationId;
-  if (!bound()) return false;
-  const initial = db.transaction(() => ready(request, command));
-  if (!initial) return false;
+  if (!bound()) return;
+  const initial = db.transaction(() => pendingWorkspaceInvocation(request, command, 'ready'));
+  if (!initial || (turnId !== undefined && initial.job.id !== turnId)) return;
   const chat = initial.mode === 'web' ? await stores.webChat() : undefined;
   const web = chat && await workspaceWebAccess(stores, chat, chat.runnerWorkspaceSubject(runId), slack);
-  if (!bound() || (initial.mode === 'web' && !web)) return false;
-  const original = db.transaction(() => inspect(request, command, web, start));
+  if (!bound() || (initial.mode === 'web' && !web)) return;
+  const original = db.transaction(() => inspectWorkspaceInvocation(request, command, web, start, 'ready'));
   if (!original || !same(original.job, initial.job) || !same(original.run, initial.run) ||
-      !same(original.attempt, initial.attempt)) return false;
-  const { job, message, memoryEpoch } = original;
+      !same(original.attempt, initial.attempt)) return;
+  const { job, memoryEpoch } = original;
   const { workspaceTurnKey, modelUnavailable: _, ...assignment } = job.assignment;
   const selected = await selectWorkspaceTurn(env, read, {
     workspaceId: job.turn.workspaceId, model: antigravityModel, ...(assignment.effort && { effort: assignment.effort }),
   });
-  if (!bound() || selected?.kind !== 'subscription' || workspaceTurnKeyFor(selected) !== workspaceTurnKey) return false;
+  if (!bound() || selected?.kind !== 'subscription' || workspaceTurnKeyFor(selected) !== workspaceTurnKey) return;
   const plan = await prepareWorkspaceTurn({ env, read, selected, turn: job.turn, assignment, memoryEpoch });
-  if (!bound()) return false;
+  if (!bound()) return;
+  return { start, original, plan, web };
+}
+
+async function claim(request: Request, command: Command) {
+  const { env, stores, slack } = request;
+  const db = stores.config.db;
+  const { runId, installationId, executionId, fence } = command;
+  const bound = () => request.ownerCurrent() === true &&
+    installationScopeOf(env)?.installationId === installationId &&
+    InstallationBindingLogic.read(db)?.installationId === installationId;
+  const prepared = await prepareWorkspaceInvocation(request, command, bound);
+  if (!prepared || !bound()) return false;
+  const { start, original, plan, web } = prepared;
+  const { job, message, memoryEpoch } = original;
   const grant = await request.open(command);
   if (!grant || !bound() || grant.memoryEpoch !== memoryEpoch || !Number.isSafeInteger(grant.deadline) ||
       grant.deadline <= Date.now() || !Array.isArray(grant.tools) || !Array.isArray(grant.uploads)) return false;
@@ -129,7 +159,7 @@ async function claim(request: Request, command: Command) {
   return current() && stores.work.claimRunExecutionInvocation(
     { executionId, fencingToken: fence, invokedAt: Date.now() },
     () => current() && currentInTransaction.call(grant) === true &&
-      same(inspect(request, command, web, Date.now()), original) && current(),
+      same(inspectWorkspaceInvocation(request, command, web, Date.now(), 'ready'), original) && current(),
     invoked => invoked.id === executionId && invoked.runId === runId && invoked.fencingToken === fence &&
       invoked.modelInvocationStatus === 'invoked' && invoked.outcome === 'pending' && current() &&
       commitInTransaction.call(grant) === true && current(),

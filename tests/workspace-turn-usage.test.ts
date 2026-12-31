@@ -22,6 +22,7 @@ import { assembleSlackPrompt, promptMemoryText } from '../src/slack/web-client-c
 import { workspaceTurnTarget, type WholeTurnAnswer } from '../src/slack/whole-turn-driver.ts';
 import { prepareSlackShadowAdmission } from '../src/slack/work-admission.ts';
 import { claimWorkspaceInvocation } from '../src/slack/workspace-invocation.ts';
+import { prepareWorkspaceReadContext } from '../src/slack/workspace-read-context.ts';
 import { recoverHeldWorkspaceTurn as recover, type WorkspaceRecoverySubject } from '../src/slack/workspace-recovery.ts';
 import { publishHeldWorkspaceSlackReply as publish } from '../src/slack/workspace-slack-reply.ts';
 import { configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery } from '../src/slack/workspace-turn-host.ts';
@@ -276,6 +277,45 @@ for (const prompt of ['current', 'cleared', 'stale', 'since cleared', 'missing',
 
 for (const own of [false, true]) for (const direct of [false, true]) {
   const place = (own ? 'Agent app' : 'main app') + (direct ? ' DM' : ' channel');
+  test('the installation keeps the original read context across one invocation in the ' + place, async t => {
+    const w = await readySlack(t, direct, own);
+    const { runId, executionId, fence } = w.command;
+    const request = { ...w.owner, runId, turnId: w.job.id };
+    const changes = () => w.db.get('SELECT total_changes() AS n')!.n;
+    const before = changes();
+    const context = await prepareWorkspaceReadContext(request);
+    assert(context && await context.current());
+    assert.equal(await context.invoked(), false);
+    assert.deepEqual(context.turn.speaker, w.job.turn.speaker);
+    assert.deepEqual(context.route, w.grant.route);
+    assert.deepEqual(context.execution, { runId, executionId, fence });
+    assert.deepEqual(workspaceTurnTarget({
+      route: context.route, execution: context.execution, turnId: context.turnId,
+      requestedModel: antigravityModel, conversationKey: w.grant.conversationKey, message: context.messageFor([]),
+    }), w.grant.target);
+    const { tools } = context.slackReaders({ authorized: async () => assert.fail(), execute: async () => assert.fail() });
+    assert.deepEqual(tools.map(tool => tool.name), ['read_slack_thread', 'read_slack_channel', 'lookup_slack_user']);
+    assert.match(context.messageFor(tools), /read_slack_thread/);
+    assert.equal(changes(), before);
+    assert.deepEqual(w.opened, []);
+
+    assert(await claimWorkspaceInvocation(w.owner, w.command));
+    const claimed = changes();
+    assert(await context.current() && await context.invoked());
+    assert.throws(() => context.messageFor(tools));
+    assert.equal(await prepareWorkspaceReadContext(request), undefined);
+    assert.equal(changes(), claimed);
+    assert.deepEqual(w.receipts(), [w.command.receiptId]);
+    assert.equal(w.invocations().length, 1);
+
+    w.owner.stores.identity.setMembershipAccessOverlay({
+      membershipId: w.job.turn.actorMembershipId!, organizationId: 'org_1', accessStatus: 'suspended',
+    });
+    assert.equal(await context.current(), false);
+    assert.equal(await context.invoked(), false);
+    assert.equal(w.detail().measurements.length, 0);
+  });
+
   test('two runners can claim only one workspace invocation in the ' + place, async t => {
     const w = await readySlack(t, direct, own);
     const before = w.snapshot();
@@ -299,10 +339,65 @@ for (const own of [false, true]) for (const direct of [false, true]) {
   });
 }
 
+test('the installation refuses the wrong job, missing upload context and a changed original Slack turn', async t => {
+  const w = await readySlack(t);
+  const request = { ...w.owner, runId: w.command.runId, turnId: w.job.id };
+  assert.equal(await prepareWorkspaceReadContext({ ...request, turnId: 'another' }), undefined);
+  const context = await prepareWorkspaceReadContext(request);
+  assert(context);
+  assert.throws(() => context.messageFor([{ name: 'read_slack_file', description: 'Read file', inputSchema: {} }]));
+  assert.equal(w.db.run("UPDATE turn_jobs SET turn_json = json_set(turn_json, '$.text', 'Changed') WHERE id = ?",
+    w.job.id).changes, 1);
+  assert.equal(await context.current(), false);
+  assert.throws(() => context.messageFor([]));
+  assert.equal(await prepareWorkspaceReadContext(request), undefined);
+  assert.deepEqual(w.opened, []);
+});
+
+for (const change of ['subscription', 'recovery hold', 'memory', 'reader projection']) {
+  test('a live installation reader refuses a changed ' + change, async t => {
+    const w = await readySlack(t);
+    const request = { ...w.owner, runId: w.command.runId, turnId: w.job.id };
+    const context = await prepareWorkspaceReadContext(request);
+    assert(context && await claimWorkspaceInvocation(w.owner, w.command));
+    assert(await context.invoked());
+    if (change === 'subscription') w.selected.selectionRevision = 'replacement';
+    if (change === 'recovery hold') request.stores.turnJobs.markRecoveryRequired(w.job.id, workspaceTurnRecovery);
+    if (change === 'memory') {
+      const memory = request.stores.memory.getAgentMemory(w.agent.id);
+      request.stores.memory.putAgentMemory({ agentId: w.agent.id, body: 'Prefer short answers.', expectedRevision: memory.revision });
+    }
+    if (change === 'reader projection') context.turn.text = 'Another question';
+    assert.equal(await context.invoked(), false);
+    assert.equal(await context.current(), false);
+    assert.equal(w.invocations().length, 1);
+    assert.equal(w.detail().measurements.length, 0);
+  });
+}
+
+test('losing the installation owner during Slack selection prevents opening any reader', async t => {
+  const w = await readySlack(t, true, true);
+  let current = true;
+  const before = w.snapshot();
+  const context = await prepareWorkspaceReadContext({
+    ...w.owner, runId: w.command.runId, turnId: w.job.id, ownerCurrent: () => current,
+    async read(scope) {
+      const selection = await w.owner.read(scope);
+      current = false;
+      return selection;
+    },
+  });
+  assert(!current);
+  assert.equal(context, undefined);
+  assert.deepEqual(w.snapshot(), before);
+});
+
 for (const folded of [false, true]) {
   test('only a follow-up folded into the prepared request invalidates its launch / folded ' + folded, async t => {
     const w = await readySlack(t);
     const { turnJobs } = w.request.stores;
+    const context = await prepareWorkspaceReadContext({ ...w.owner, runId: w.command.runId, turnId: w.job.id });
+    assert(context);
     const later = turnJob('later');
     later.assignment = w.job.assignment;
     later.turn = { ...w.job.turn, eventId: 'later', messageTs: w.job.turn.messageTs.slice(0, -1) + '1' };
@@ -311,7 +406,9 @@ for (const folded of [false, true]) {
     if (folded) {
       w.db.run('UPDATE turn_jobs SET fold_json = ? WHERE id = ?', JSON.stringify({ headId: w.job.id }), later.id);
     }
+    assert.equal(await context.current(), !folded);
     assert.equal(await claimWorkspaceInvocation(w.owner, w.command), !folded);
+    assert.equal(await context.invoked(), !folded);
     assert.equal(w.receipts().length, Number(!folded));
     assert.equal(w.invocations().length, Number(!folded));
     assert.equal(w.detail().measurements.length, 0);
