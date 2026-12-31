@@ -493,3 +493,38 @@ for (const stage of ['start', 'stop'] as const) {
     assert.deepEqual(read(), after);
   });
 }
+
+test('the installation checks the full summary even with a matching claim intent', async t => {
+  for (const change of [
+    { presentationDigest: sha256HexNode('replacement') }, { operationId: 'other' },
+    { renderDigest: sha256HexNode('other') }, { terminalSuffixBytes: text.length },
+  ]) {
+    const { runner, owner, intent, calls } = preparedFixture(t);
+    assert.equal(await owner.claim(intent, { ...runner.summary, ...change }), false);
+    assert.equal(await owner.claim(intent, runner.summary), false);
+    assert.equal(await owner.start(), undefined);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('an unconfirmed start across owners cannot dispatch twice or claim a completed stream', async t => {
+  for (const loss of ['withdrawn', 'reply']) {
+    const { request, calls, read } = fixture(t);
+    let live = true;
+    const owner = prepareWorkspaceSlackStream({ ...request, current: () => live });
+    const { original, presentations } = request;
+    const result = await deliverPrepared({
+      ...owner, original, presentations, current: () => true,
+      async start() {
+        if (loss === 'withdrawn') live = false;
+        const coordinate = await owner.start();
+        assert.equal(coordinate, loss === 'withdrawn' ? undefined : ts);
+        return undefined;
+      },
+    });
+    assert.equal(result, 'held');
+    assert.equal(read().stream.state, 'unknown');
+    assert.equal(await owner.start(), undefined);
+    assert.deepEqual(calls, loss === 'withdrawn' ? ['claim'] : ['claim', 'start']);
+  }
+});
