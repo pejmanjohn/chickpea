@@ -9,8 +9,8 @@ import {
   canonicalSlackReplyText, renderSlackReplyFooterBlock, replyFooterModelLabel, slackMarkdownPartFits,
 } from './message-format.ts';
 import { slackReplyParts } from './reply-continuations.ts';
-import type {
-  SlackPresentationMutation, SlackRunPresentationStoreLogic, SlackRunPresentationV3,
+import {
+  type SlackPresentationMutation, type SlackRunPresentationStoreLogic, type SlackRunPresentationV3, workspaceOpeningSettled,
 } from './run-presentations.ts';
 import { slackTimestampUnits } from './timestamp.ts';
 import { isWebConversationId } from './web-conversation-id.ts';
@@ -39,9 +39,8 @@ function project(job: Job, p: Presentation, text: string, publicUrl: string | un
     same(p.stream, { state: 'absent', acknowledgedByteLength: 0, slackAppendCursor: 0 }) &&
     p.terminalDelivery.state === 'none' && p.cleanup.state === 'not_required' &&
     p.progressiveEligibility.status === 'pending' && p.progressiveIntent.status === 'unresolved' &&
-    !p.repairRequired && !p.repair && !p.plan && !p.continuations && !p.midRunReplies && !p.title &&
-    p.agentSession.desired === 'processing' && p.agentSession.acknowledged === 'processing' &&
-    p.agentSession.operation?.certainty === 'acknowledged' && !p.agentSession.disposition &&
+    !p.repairRequired && !p.repair && !p.plan && !p.continuations && !p.midRunReplies &&
+    workspaceOpeningSettled(p) &&
     p.activityProjection.surface === 'assistant_status' && p.activityProjection.state === 'visible' &&
     p.currentActivity?.generation === p.sessionGeneration && p.currentActivity.operation.certainty === 'acknowledged');
 

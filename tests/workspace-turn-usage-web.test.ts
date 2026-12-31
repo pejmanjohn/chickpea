@@ -47,11 +47,11 @@ const afterClear = [
   'missing envelope', 'wrong requester', 'wrong message', 'edited after clear', 'cleared again',
 ] as const;
 type SavedMemory = 'current' | 'resumed' | 'quarantined' | (typeof afterClear)[number];
-type Launch = Pick<Parameters<typeof reconcile>[0]['binding'], 'tools' | 'uploads'>;
+type Launch = Pick<Parameters<typeof reconcile>[0]['binding'], 'tools' | 'uploads'> & { assistantStatusOnly?: boolean };
 
 async function chatFixture(
   t: TestContext, state: 'held' | 'runner', owner?: SlackPresentationOwner, platformUrl = '', memory?: SavedMemory,
-  { tools, uploads }: Launch = { tools: [], uploads: [] },
+  { tools, uploads, assistantStatusOnly }: Launch = { tools: [], uploads: [] },
 ) {
   const db = openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
@@ -159,7 +159,7 @@ async function chatFixture(
     });
     assert.equal(result.outcome, 'applied');
   }
-  if (owner) {
+  if (owner && !assistantStatusOnly) {
     const operationId = 'session_' + sha256HexNode(runId + ':processing:1').slice(0, 24);
     transition({ kind: 'set_agent_session_desired', desired: 'processing', operationId });
     assert(chat.execute({
@@ -167,6 +167,8 @@ async function chatFixture(
       status: { method: 'agents.sessions.setStatus', status: 'processing', initiator_user_id: slackUserId },
     }).ok);
     transition({ kind: 'record_agent_session_receipt', operationId, certainty: 'acknowledged', acknowledged: 'processing' });
+  }
+  if (owner) {
     transition({ kind: 'select_activity_projection', surface: 'assistant_status' });
     assert(chat.execute({
       op: 'set_status', workspaceId, channelId,
@@ -793,6 +795,51 @@ const declarations = wholeTurnReaders({
 const thread = declarations.find(tool => tool.name === 'read_slack_thread')!;
 const threadLaunch: Launch = { tools: [thread], uploads: [] };
 const originalThread = { reads: 'original_thread' } as const;
+
+for (const scenario of ['set title', 'pending title', 'uncertain session']) {
+  test('Web Chat recovery after an assistant status without native processing / ' + scenario, async t => {
+    const owner = { kind: 'selected_agent', persona: reader } as const;
+    const w = await visibleChat(t, agentOrigin, agentOrigin, owner, undefined, { ...threadLaunch, assistantStatusOnly: true });
+    // The ordinary Web turn records a title after showing the assistant status.
+    const valueHash = sha256HexNode(w.turn.text);
+    w.transition({ kind: 'record_title_intent', valueHash });
+    if (scenario !== 'pending title') w.transition({ kind: 'record_title_outcome', outcome: 'set' });
+    if (scenario === 'uncertain session') {
+      const operationId = 'session_' + sha256HexNode(w.request.runId + ':processing:1').slice(0, 24);
+      w.transition({ kind: 'set_agent_session_desired', desired: 'processing', operationId });
+      w.transition({ kind: 'record_agent_session_receipt', operationId, certainty: 'unknown' });
+    }
+    assert.equal(await reconcile(w.request), 'recorded');
+    const before = w.snapshot();
+    assert(before.presentation?.schemaVersion === 3);
+    assert.equal(before.presentation.agentSession.acknowledged, 'none');
+    assert.equal(before.presentation.agentSession.operation?.certainty, scenario === 'uncertain session' ? 'unknown' : undefined);
+    const hooks = completion(t, w);
+    const result = await publish({ ...hooks.permission(), ...originalThread });
+    if (scenario !== 'set title') {
+      assert.equal(result, undefined);
+      hooks.silent();
+      assert.equal(w.claims(), 0);
+      assert.deepEqual(w.snapshot(), before);
+      return;
+    }
+    assert.equal(result, 'delivered');
+    assert.equal(w.claims(), 1);
+    const after = w.snapshot();
+    assert.deepEqual(after.usage, before.usage);
+    assert(after.presentation?.schemaVersion === 3);
+    assert.deepEqual(after.presentation.title, { valueHash, outcome: 'set' });
+    assert.equal(after.presentation.agentSession.acknowledged, 'active');
+    assert.equal(after.presentation.lifecyclePhase, 'settled');
+    assert.equal(after.presentation.repairRequired, false);
+    assert(after.messages.ok && after.messages.messages?.length === 2);
+    assert.equal(after.messages.conversation.statusLine, undefined);
+    const reply = after.messages.messages[1]!;
+    assert.equal(reply.text, w.answer.text);
+    assert.equal(reply.senderName, reader.name);
+    hooks.delivered(reply.ts);
+  });
+}
 
 for (const scenario of ['delivered', 'missing marker', 'marker without reader', 'read no longer current']) {
   test('Web Chat publication after an original thread read / ' + scenario, async t => {
