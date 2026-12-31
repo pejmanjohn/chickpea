@@ -64,18 +64,19 @@ function readerBindings(t: TestContext, world: World, work: WorkStoreLogic, page
 for (const scenario of [
   'ordinary', 'thread lookup', 'current Web thread', 'long memory command', 'addressed command', 'different recipient',
   'different recipient without host', 'unresolved bot', 'no preflight', 'unavailable chat', 'suspended during failed selection',
-  'suspended before launch', 'new chat before reply', 'changed receipt',
+  'suspended before launch', 'lost invocation confirmation', 'new chat before reply', 'changed receipt',
 ]) {
   test('a workspace subscription stays in the authorized Web Chat, ' + scenario, async t => {
     const scope = { installationId: 'installation_a', workspaceId: 'T1' };
     const scoped = scenario === 'current Web thread';
+    const lostClaim = scenario === 'lost invocation confirmation';
     const post = t.mock.fn(async (_fee: FeePost) => ({ kind: 'posted' as const }));
     const unexpected = t.mock.fn(async (): Promise<never> => assert.fail('Unexpected admission, charge or credit'));
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
       ...EVERY_PROVIDER_FUNDED, ...NO_RUN_FEES, funding: async () => 'customer',
       admit: unexpected, charge: unexpected,
-      ...(scoped && { postFee: post, admitTask: unexpected, creditBack: unexpected }),
+      ...((scoped || lostClaim) && { postFee: post, admitTask: unexpected, creditBack: unexpected }),
     });
     t.after(() => {
       configureWorkspaceTurnHost(undefined);
@@ -105,6 +106,7 @@ for (const scenario of [
           : { channel: channelId, ts: world.enqueued[0]!.turn.threadTs }).channel
         : peer('context').channel);
       const read = t.mock.fn();
+      const observing = t.mock.fn();
       const redelivery = t.mock.fn(async () => true);
       let checkpoint: unknown;
       let changed = false;
@@ -197,6 +199,9 @@ for (const scenario of [
               const claimed = work.claimRunExecutionInvocation({
                 executionId: execution.id, fencingToken: subject.fence, invokedAt: Date.now(),
               }, () => !changed);
+              // The installation committed the invocation, but its response
+              // never reached the runner. No guest or observer could start.
+              if (lostClaim && claimed) throw new Error('Invocation confirmation lost');
               if (scoped && claimed) {
                 // The synthetic host applies the existing interactive fee policy.
                 fees = createRunFees({
@@ -242,6 +247,7 @@ for (const scenario of [
         usageRecordingEnabled: true, usageWriteBudgetMs: 1_500,
         ...(memory && { presentationState: slackPresentationStatePort(stores.slackState, env)! }),
         agentPrompt: flue,
+        ...(lostClaim && { onObservationStarted: observing }),
         beforeDelivery: async () => {
           if (scenario === 'changed receipt') {
             assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'settled' } });
@@ -315,6 +321,20 @@ for (const scenario of [
         const completed = scenario === 'new chat before reply' || scenario === 'changed receipt';
         assert.equal(launch.mock.callCount(), completed ? 1 : 0);
         assert.equal(changed, scenario.startsWith('suspended') || completed);
+        if (lostClaim) {
+          assert.partialDeepStrictEqual(checkpoint, { checkpoint: { kind: 'uncertain' } });
+          assert.equal(observing.mock.callCount(), 0);
+          assert.equal(post.mock.callCount(), 0);
+          assert.equal(unexpected.mock.callCount(), 0);
+          assert.deepEqual(world.messages().map(row => row.text), [message]);
+          assert.equal(work.getRun(runId)?.deliveryStatus, 'not_ready');
+          assert(work.hasUndeliveredWorkspaceHistory(runId, false));
+          const [attempt, extra] = work.listRunExecutions(runId);
+          assert(!extra && attempt?.modelInvocationStatus === 'invoked' && attempt.outcome === 'pending');
+          const usage = await stores.usage.getOperationByRunId(runId);
+          assert.equal(usage?.operation.status, 'admitted');
+          assert.deepEqual(usage?.measurements, []);
+        }
         if (completed) {
           assert.equal(work.latestRunExecution(runId)?.rawSettlementStatus, 'whole_turn_succeeded');
           assert.notEqual(work.getRun(runId)?.deliveryStatus, 'delivered');

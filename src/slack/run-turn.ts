@@ -1794,6 +1794,7 @@ async function runTurnAttempt(
       })
       .catch(() => undefined);
   }
+  let workspaceDispatched = false;
   let workspaceBillingRunId: string | undefined;
   let usageRecorder: InteractiveUsageRecorder | undefined;
   /** The answer's usage terminal, written while the reply is delivered. */
@@ -2670,7 +2671,6 @@ async function runTurnAttempt(
             if (!await executionPrepared || !workLifecycle?.hasExecution || !options.runId) {
               throw new AgentPromptFailure('agent');
             }
-            let dispatched = false;
             agentResult = await workspace.execute({
               message: executionPrompt, turnId: statusGeneration,
               // A restored prompt can have identical labels in a different
@@ -2679,7 +2679,7 @@ async function runTurnAttempt(
               execution: { runId: options.runId, executionId: workLifecycle.executionId, fence: workLifecycle.fencingToken },
               ...(options.observationSignal && { observationSignal: options.observationSignal }),
               onDispatchSent() {
-                dispatched = true;
+                workspaceDispatched = true;
                 options.onDispatchSent?.();
               },
               onObservationStarted() {
@@ -2695,7 +2695,7 @@ async function runTurnAttempt(
                 if (options.stopEnding) throw new AgentRunAborted();
                 throw new AgentPromptFailure('agent', 500, true);
               }
-              if (dispatched || chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
+              if (workspaceDispatched || chatWithdrawn) throw new AgentPromptFailure('agent', 500, true);
               throw error;
             });
             workspaceBillingRunId = options.runId;
@@ -3202,7 +3202,11 @@ async function runTurnAttempt(
       ? new StateStoreUnavailable()
       : caught;
     if (err instanceof AgentObservationYield || err instanceof StateStoreUnavailable) yielded = true;
-    if (!stopping && !(err instanceof AgentPromptFailure && err.retryable)) {
+    // A workspace runner can lose the acknowledgement of a sealed answer.
+    // Keep the original admission open for reconciliation. A failed terminal
+    // would conflict with the usage recorded alongside that answer.
+    const pendingWorkspace = workspaceDispatched && err instanceof AgentPromptFailure && err.recoveryRequired;
+    if (!stopping && !pendingWorkspace && !(err instanceof AgentPromptFailure && err.retryable)) {
       await usageRecorder?.recordFailure();
     }
     throw err;

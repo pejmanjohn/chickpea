@@ -22,7 +22,10 @@ import { SLACK_FIXTURES, withRunPlanLane, WORKSPACE } from './helpers/run-plan-l
 const installationId = 'installation_workspace';
 const env = scopeInstallationEnv({ CHICKPEA_TENANCY: 'installation', USAGE_ESTIMATES: '1' }, { installationId });
 
-for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply', 'lost result', 'read unavailable', 'detach']) {
+for (const scenario of [
+  'ordinary', 'replaced', 'stop before launch', 'stop during observation', 'stop before reply',
+  'lost result', 'read unavailable', 'lost settlement acknowledgement', 'detach',
+]) {
   test('a workspace DM uses Antigravity without Flue or a Google key, ' + scenario, async t => {
     configureInstallationAdmission(async () => 'admitted');
     configurePlatformFunding({
@@ -53,6 +56,7 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
 
       let profileGeneration = 'first';
       let checkpoint: unknown;
+      let seals = 0;
       let stopped = scenario === 'stop before launch';
       const observing = new AbortController();
       const stop = t.mock.fn();
@@ -75,6 +79,11 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
               assert.deepEqual(subject, target);
               const change = apply(checkpoint);
               if (change.entry) checkpoint = change.entry;
+              if (change.entry?.checkpoint.kind === 'settled') {
+                seals++;
+                // The installation committed the answer, but the driver never heard back.
+                if (scenario === 'lost settlement acknowledgement') throw new Error('Lost acknowledgement');
+              }
               return change.result;
             },
           }, async () => await ctx.current() ? {
@@ -155,11 +164,27 @@ for (const scenario of ['ordinary', 'replaced', 'stop before launch', 'stop duri
         assert.deepEqual(usage?.measurements.map(row => row.totalTokens), [21]);
         return;
       }
-      if (scenario === 'detach') {
+      if (scenario === 'detach' || scenario === 'lost settlement acknowledgement') {
         await assert.rejects(running, { recoveryRequired: true });
         assert.equal(stop.mock.callCount(), 0);
         assert.equal(finish.mock.callCount(), 0);
         assert.deepEqual(replies, []);
+        assert.notEqual(work.getRun(run.id)?.deliveryStatus, 'delivered');
+        const executions = work.listRunExecutions(run.id);
+        assert.equal(executions.length, 1);
+        assert.equal(executions[0]?.modelInvocationStatus, 'invoked');
+        assert.equal(executions[0]?.rawSettlementStatus, null);
+        if (scenario === 'lost settlement acknowledgement') {
+          assert.equal(launch.mock.callCount(), 1);
+          assert.equal(seals, 1);
+          assert.partialDeepStrictEqual(checkpoint, {
+            checkpoint: { kind: 'settled', answer: { text: 'ok 🌱', usage: { totalTokens: 21 } } },
+          });
+        }
+        const usage = await stores.usage.getOperationByRunId(run.id);
+        assert(usage);
+        assert.equal(usage.operation.status, 'admitted');
+        assert.deepEqual(usage.measurements, []);
         return;
       }
       await running;
