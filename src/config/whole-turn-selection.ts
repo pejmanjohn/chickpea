@@ -37,6 +37,16 @@ export const workspaceTurnRoute = v.strictObject({
 export type WorkspaceTurnRoute = v.InferOutput<typeof workspaceTurnRoute>;
 export type SelectedWorkspaceTurn = Extract<WorkspaceTurnSelection, { kind: 'subscription' }>;
 
+/** Compare the host answer to the installation. Funding and supported
+ * models are checked separately for picker reads and live execution. */
+export async function workspaceChoice(env: PlatformEnv, read: WorkspaceTurnReader, workspaceId: string) {
+  const installationId = requireInstallationScope(env)?.installationId;
+  if (!installationId || !v.is(id, workspaceId) || await installationRefusesWork(env)) return;
+  const result = v.safeParse(selection, await read({ installationId, workspaceId }));
+  if (!result.success || result.output.installationId !== installationId || result.output.workspaceId !== workspaceId) return;
+  return Object.freeze(result.output);
+}
+
 /** Called before key attribution. Only an explicit ordinary selection may
  * continue into Google API preparation. On a resumed turn the originally
  * selected workspace connection must still be current. */
@@ -47,17 +57,12 @@ export async function selectWorkspaceTurn(
 ): Promise<WorkspaceTurnSelection | undefined> {
   try {
     const expected = frozen === undefined ? undefined : v.parse(subscription, frozen);
-    const installationId = requireInstallationScope(env)?.installationId;
-    if (!installationId || !model.startsWith('google/') || !v.is(id, workspaceId) ||
-        await installationRefusesWork(env)) return;
-    const result = v.safeParse(selection, await read({ installationId, workspaceId }));
-    if (!result.success) return;
-    const live = result.output;
-    if (live.installationId !== installationId || live.workspaceId !== workspaceId ||
-        expected && !isDeepStrictEqual(live, expected)) return;
-    if (live.kind === 'ordinary') return Object.freeze(live);
+    if (!model.startsWith('google/')) return;
+    const live = await workspaceChoice(env, read, workspaceId);
+    if (!live || expected && !isDeepStrictEqual(live, expected)) return;
+    if (live.kind === 'ordinary') return live;
     if (model !== antigravityModel || effort !== undefined && effort !== 'low' ||
         !await subscriptionRunFunded(env) || await installationRefusesWork(env) || !subscriptionFundingCurrent(env)) return;
-    return Object.freeze(live);
+    return live;
   } catch { return undefined; }
 }

@@ -1,3 +1,4 @@
+import { workspaceGoogleChatModels } from '../slack/workspace-turn-host.ts';
 import { engineModel } from '../model-catalog/engines.ts';
 import { loadModelCatalog, resolveActiveCatalogRoute } from '../model-catalog/index.ts';
 import type { ModelRequestFundingSource } from '../usage/model-requests.ts';
@@ -9,6 +10,7 @@ import {
   type ModelProviderUnavailableReason,
 } from './model-policy.ts';
 import { installationFunding } from './platform-funding.ts';
+import type { ModelEffort } from './model-effort.ts';
 import { listInstallationModelProviders, type ProviderKeySource } from './provider-keys.ts';
 import { getWorkersAiEnabled } from './provider-models.ts';
 import type { RuntimeModelProvider } from './providers.ts';
@@ -22,7 +24,7 @@ export type ModelUnavailable =
   | { unavailable: ModelProviderUnavailableReason };
 
 /** Why one model cannot serve a turn now, or nothing when it can. */
-export type ModelReadiness = (modelId: string, purpose?: 'practice' | 'choice') => Promise<ModelUnavailable | undefined>;
+export type ModelReadiness = (modelId: string, purpose?: 'practice' | 'choice', effort?: ModelEffort) => Promise<ModelUnavailable | undefined>;
 
 /**
  * Everything one request's readiness answers share, the funding read included.
@@ -34,6 +36,7 @@ export async function resolveModelReadiness(input: {
   env: PlatformEnv | undefined;
   runtimeProviders?: RuntimeModelProvider[] | Promise<RuntimeModelProvider[]>;
   funding?: ModelRequestFundingSource;
+  googleChat?: ReturnType<typeof workspaceGoogleChatModels>;
   /** A picker can share its read. Null rules out a provider if the read failed. */
   selections?: Partial<Record<import('./model-routing.ts').Vendor, import('./model-routing.ts').ModelConnection | null>>;
 }): Promise<ModelReadiness> {
@@ -50,11 +53,21 @@ export async function resolveModelReadiness(input: {
   const provider = { runtimeProviders, platformEnv: env, workersAiEnabled };
   const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
-  return async (modelId, purpose) => {
+  let google = input.googleChat;
+  return async (modelId, purpose, effort) => {
     if (purpose === 'choice' && modelId === LEGACY_GEMINI_MODEL) {
       return { unavailable: 'model_unsupported', message: GEMINI_UNSUPPORTED_TEXT };
     }
     const vendor = modelId.split('/')[0]!;
+    if (vendor === 'google') {
+      const group = await (google ??= workspaceGoogleChatModels(env));
+      if (group) {
+        if (!group.configured || purpose === 'practice' || input.funding === 'platform') return { unavailable: 'credential_missing' };
+        if (!group.suggestions.includes(modelId)) return { unavailable: 'model_unsupported', message: 'Choose a model available through the connected subscription.' };
+        if (effort && effort !== 'low') return { unavailable: 'model_unsupported', message: 'Use Low effort for Gemini Neon.' };
+        return;
+      }
+    }
     if (workspaceVendor(vendor)) {
       const selection = input.selections?.[vendor];
       if (selection === null) return { unavailable: 'credential_missing' };

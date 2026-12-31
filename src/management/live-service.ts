@@ -77,7 +77,6 @@ import {
   WorkspaceManagementService,
   type WorkspaceManagementServiceInput,
 } from './service.ts';
-import { createManagementModelSources } from './model-sources.ts';
 import { ManagementError } from './types.ts';
 import {
   discoverOpenMcpServer,
@@ -192,6 +191,7 @@ export function createLiveWorkspaceManagementService(
     settings,
     config: config as ConfigStore,
   });
+  const modelSources = async () => (await import('./model-sources.ts')).createManagementModelSources({ env, settings });
   const testRuns = getTestRunStore(env);
   return new WorkspaceManagementService({
     identity: overrides.identity ?? identity,
@@ -346,7 +346,11 @@ export function createLiveWorkspaceManagementService(
       return Boolean(provider?.authorize) &&
         managedProviderAvailability(provider, { toolkit, accessLane }).status === 'ready';
     },
-    models: createManagementModelSources({ env, settings }),
+    models: {
+      availability: async () => (await modelSources()).availability(),
+      workspaceModelRefusal: async input => (await modelSources()).workspaceModelRefusal(input),
+      agentImageModelRefusal: async model => (await modelSources()).agentImageModelRefusal(model),
+    },
     publishAgentPresence: async ({ actor, agentId }) => {
       const organization = await identity.getOrganization();
       if (!organization?.slackTeamId) {

@@ -18,6 +18,14 @@ const CHAT_MODEL = 'local-stub/release';
 const OPUS = 'anthropic/claude-opus-5-5';
 const SONNET = 'anthropic/claude-sonnet-5';
 const HAIKU = 'anthropic/claude-haiku-4-5';
+const NEON = 'google/gemini-4-neon';
+const googleSubscription = {
+  id: 'google',
+  source: 'workspace_subscription',
+  configured: true,
+  suggestions: [NEON],
+  modelNames: { [NEON]: 'Gemini Neon' },
+};
 const ALL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const HAIKU_EFFORTS = ['low', 'medium', 'high'];
 
@@ -156,6 +164,7 @@ const MODEL_EFFORTS: Record<string, string[]> = {
   [OPUS]: ALL_EFFORTS,
   [SONNET]: ALL_EFFORTS,
   [HAIKU]: HAIKU_EFFORTS,
+  [NEON]: ['low'],
   [CHAT_MODEL]: [],
 };
 
@@ -163,8 +172,10 @@ function standardEffort(efforts: string[]): string | null {
   return ['medium', 'high', 'xhigh', 'max', 'low'].find((level) => efforts.includes(level)) ?? null;
 }
 
-function effortProjection(model: string | null, effort: string | null) {
-  const efforts = model ? MODEL_EFFORTS[model] ?? [] : [];
+function effortProjection(model: string | null, effort: string | null, role: 'chat' | 'coding' = 'chat') {
+  const efforts = model === NEON && role === 'coding'
+    ? ['low', 'medium', 'high', 'xhigh']
+    : model ? MODEL_EFFORTS[model] ?? [] : [];
   return { effort, efforts, standardEffort: standardEffort(efforts) };
 }
 
@@ -172,11 +183,20 @@ interface WorkspaceDefaultFixture {
   modelId: string;
   effort: string | null;
   revision: number;
+  health?: { status: string; providerId: string; code?: string };
 }
 
 interface HarnessOptions {
   initialPath?: string;
   workspaceDefault?: WorkspaceDefaultFixture;
+  modelProviders?: Array<{
+    id: string;
+    source: string;
+    configured: boolean;
+    suggestions: string[];
+    modelNames?: Record<string, string>;
+  }>;
+  googleKey?: 'missing' | 'stored' | 'env';
   agentPatchError?: { status: number; body: Record<string, unknown> };
   imageModels?: ImageCatalogFixture;
   imageRole?: ImageRoleFixture | null;
@@ -255,7 +275,7 @@ function runHarness(options: HarnessOptions = {}) {
     runtimeContract: 'chickpea-v1',
     live: true,
     inheritingAgentCount: 1,
-    health: { status: 'ready', providerId: value.modelId.split('/')[0] },
+    health: value.health ?? { status: 'ready', providerId: value.modelId.split('/')[0] },
   });
   let workspaceDefault = workspaceDefaultValue(
     options.workspaceDefault ?? { modelId: CHAT_MODEL, effort: null, revision: 2 },
@@ -354,7 +374,7 @@ function runHarness(options: HarnessOptions = {}) {
     }
     if (path === '/admin/api/models') {
       return Promise.resolve(jsonResponse({
-        providers: [{
+        providers: options.modelProviders ?? [{
           id: 'local-stub',
           configured: true,
           source: 'registered in src/app.ts',
@@ -416,7 +436,7 @@ function runHarness(options: HarnessOptions = {}) {
         };
       }
       return Promise.resolve(jsonResponse({
-        workspaceModelRole: { ...codingRole, ...effortProjection(codingRole.modelId, codingRole.effort ?? null) },
+        workspaceModelRole: { ...codingRole, ...effortProjection(codingRole.modelId, codingRole.effort ?? null, 'coding') },
       }));
     }
     if (path.startsWith('/admin/api/workspace-model-roles/image')) {
@@ -451,7 +471,10 @@ function runHarness(options: HarnessOptions = {}) {
     }
     if (path === '/admin/api/providers') {
       return Promise.resolve(jsonResponse({
-        providers: [{ id: 'openai', status: imageModels.providers[0]?.configured ? 'stored' : 'missing', modelCount: null }],
+        providers: [
+          { id: 'openai', status: imageModels.providers[0]?.configured ? 'stored' : 'missing', modelCount: null },
+          ...(options.googleKey ? [{ id: 'google', status: options.googleKey, modelCount: null }] : []),
+        ],
       }));
     }
     return Promise.resolve(jsonResponse({ error: 'not_found' }, 404));
@@ -876,6 +899,18 @@ test('Settings offers the default coding model from the chat models, unset by de
   assert.ok(html.indexOf('workspace-image-model-heading') < html.indexOf('workspace-coding-model-heading'));
 });
 
+function modelSelect(html: string, id: string) {
+  const select = html.match(new RegExp(`<select class="input mono" id="${id}"[\\s\\S]*?</select>`))?.[0] ?? '';
+  assert.ok(select, 'missing ' + id);
+  return select;
+}
+
+function googleCard(html: string) {
+  const card = html.match(/data-provider-card="google">[\s\S]*?<\/article>/)?.[0];
+  assert.ok(card);
+  return card;
+}
+
 test('Settings names each chat model beside its id in the default and coding selects', async () => {
   const harness = runHarness({
     initialPath: '/admin/settings/providers',
@@ -884,7 +919,7 @@ test('Settings names each chat model beside its id in the default and coding sel
   await flushAsync();
 
   const options = (id: string) => {
-    const select = harness.app.innerHTML.match(new RegExp(`<select class="input mono" id="${id}"[\\s\\S]*?</select>`))?.[0] ?? '';
+    const select = modelSelect(harness.app.innerHTML, id);
     return [...select.matchAll(/<option value="([^"]+)"[^>]*>([^<]*)<\/option>/g)].map((match) => [match[1], match[2]]);
   };
   const named = [
@@ -895,6 +930,105 @@ test('Settings names each chat model beside its id in the default and coding sel
   ];
   assert.deepEqual(options('workspace-default-model'), named);
   assert.deepEqual(options('workspace-coding-model'), named);
+});
+
+test('Settings offers Gemini Neon for chat with fixed Low effort and omits the subscription from coding choices', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    workspaceDefault: { modelId: OPUS, effort: 'max', revision: 3 },
+    modelProviders: [googleSubscription],
+    googleKey: 'missing',
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(modelSelect(html, 'workspace-default-model'), /<option value="google\/gemini-4-neon">Gemini Neon · google\/gemini-4-neon<\/option>/);
+  assert.doesNotMatch(modelSelect(html, 'workspace-coding-model'), /gemini-4-neon/);
+  assert.match(googleCard(html), /Connected.*Google AI subscription/);
+  assert.doesNotMatch(googleCard(html), /Key needed|API key|prov-add-key|subscription-start/);
+
+  harness.listeners.change!({ target: valueTarget({ 'data-action': 'workspace-default-model' }, NEON) });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="workspace-default-effort-label">Low<\/output>/);
+  assert.doesNotMatch(harness.app.innerHTML, /Higher effort|data-action="workspace-default-effort"/);
+  harness.listeners.click!({ target: actionTarget({ 'data-action': 'workspace-default-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.workspaceDefaultPuts, [{ modelId: NEON, effort: null, expectedRevision: 3 }]);
+});
+
+test('the Google subscription keeps a saved coding pin and independent key maintenance', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    codingRole: { workspaceId: 'T_DESIGN', role: 'coding', modelId: NEON, revision: 3, ready: false },
+    googleKey: 'stored',
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(modelSelect(html, 'workspace-coding-model'), /<option value="google\/gemini-4-neon" selected>/);
+  assert.match(googleCard(html), /Google AI subscription.*API key saved.*prov-change-key.*prov-remove/);
+  harness.listeners.click!({ target: actionTarget({ 'data-action': 'prov-remove', 'data-provider': 'google' }) });
+  await flushAsync();
+  assert.match(googleCard(harness.app.innerHTML), /Chat continues using the selected Google AI subscription/);
+});
+
+test('a saved Neon coding model uses Google API effort levels independently of the same chat model on a subscription', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    googleKey: 'stored',
+    workspaceDefault: { modelId: NEON, effort: 'low', revision: 5 },
+    codingRole: { workspaceId: 'T_DESIGN', role: 'coding', modelId: NEON, effort: 'high', revision: 3, ready: true },
+  });
+  await flushAsync();
+  const assertChatUnchanged = () => {
+    assert.match(harness.app.innerHTML, /<output aria-labelledby="workspace-default-effort-label">Low<\/output>/);
+    assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-default-effort"/);
+    assert.match(harness.app.innerHTML, /data-action="workspace-default-save" disabled/);
+    assert.deepEqual(harness.workspaceDefaultPuts, []);
+  };
+  assertChatUnchanged();
+  assert.match(harness.app.innerHTML, /Coding uses your Google API key\./);
+  assert.deepEqual(effortRadios(harness.app.innerHTML, 'workspace-coding-effort'), [
+    ['low', false, false], ['medium', false, false], ['high', true, false], ['xhigh', false, false],
+  ]);
+  const click = harness.listeners.click!;
+  click({ target: chooseEffortTarget('workspace-coding-effort', 'xhigh') });
+  await flushAsync();
+  assertChatUnchanged();
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-coding-model-save" disabled/);
+  click({ target: actionTarget({ 'data-action': 'workspace-coding-model-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.codingRolePuts, [{ modelId: NEON, effort: 'xhigh', expectedRevision: 3 }]);
+  assertChatUnchanged();
+  assert.deepEqual(effortRadios(harness.app.innerHTML, 'workspace-coding-effort').find(([, checked]) => checked), ['xhigh', true, false]);
+});
+
+test('a saved Google default outside the subscription points to the model picker instead of provider repair', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    workspaceDefault: {
+      modelId: 'google/gemini-4-carbon', effort: null, revision: 3,
+      health: { status: 'repair_required', providerId: 'google', code: 'model_unsupported' },
+    },
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Choose Gemini Neon or another available model\./);
+  assert.doesNotMatch(html, /Review google provider settings|>Use Low<\/button>/);
+  assert.match(modelSelect(html, 'workspace-default-model'), /<option value="google\/gemini-4-carbon" selected>/);
+  assert.match(modelSelect(html, 'workspace-default-model'), /<option value="google\/gemini-4-neon">/);
+});
+
+test('Google models using a key or platform funding stay in the coding picker', async () => {
+  for (const source of ['via GEMINI_API_KEY', 'Chickpea’s models']) {
+    const harness = runHarness({
+      initialPath: '/admin/settings/providers',
+      modelProviders: [{ ...googleSubscription, source }],
+    });
+    await flushAsync();
+    assert.match(modelSelect(harness.app.innerHTML, 'workspace-coding-model'), /gemini-4-neon/);
+  }
 });
 
 test('saving the default coding model sends the revision and re-renders the readback', async () => {
@@ -972,6 +1106,108 @@ function effortCount(harness: { fetchCalls: Array<{ path: string }> }): number {
 function chooseEffortTarget(action: string, level: string): unknown {
   return actionTarget({ 'data-action': action, 'data-effort': level, 'aria-checked': 'false' });
 }
+
+function useLowTarget(html: string, action: string) {
+  const button = [...html.matchAll(/<button\b[^>]*>Use Low<\/button>/g)]
+    .find(([markup]) => markup.includes('data-action="' + action + '"'))?.[0];
+  assert.ok(button, 'missing Use Low button for ' + action);
+  assert.match(button, /data-effort="low"/);
+  assert.doesNotMatch(button, / disabled[ >]/);
+  return actionTarget({ 'data-action': action, 'data-effort': 'low' });
+}
+
+test('Use Low repairs a saved High effort on the Gemini Neon workspace default without changing models', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    workspaceDefault: {
+      modelId: NEON, effort: 'high', revision: 3,
+      health: { status: 'repair_required', providerId: 'google', code: 'model_unsupported' },
+    },
+  });
+  await flushAsync();
+  const click = harness.listeners.click!;
+  assert.doesNotMatch(harness.app.innerHTML, /Review google provider settings/);
+  click({ target: useLowTarget(harness.app.innerHTML, 'workspace-default-effort') });
+  await flushAsync();
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-default-save" disabled/);
+  click({ target: actionTarget({ 'data-action': 'workspace-default-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.workspaceDefaultPuts, [{ modelId: NEON, effort: 'low', expectedRevision: 3 }]);
+  assert.doesNotMatch(harness.app.innerHTML, />Use Low<\/button>/);
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="workspace-default-effort-label">Low<\/output>/);
+});
+
+test('Use Low repairs a saved High effort on an Agent pinned to Gemini Neon without changing models', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/agents/agent_release?tab=model',
+    agents: [pinnedAgent(NEON, 'high')],
+    modelProviders: [googleSubscription],
+  });
+  await flushAsync();
+  const click = harness.listeners.click!;
+  click({ target: useLowTarget(harness.app.innerHTML, 'profile-effort') });
+  await flushAsync();
+  assert.doesNotMatch(harness.app.innerHTML, /save-bar-sticky is-clean/);
+  click({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(harness.agentPatchBodies.length, 1);
+  assert.equal(harness.agentPatchBodies[0]?.body.model, NEON);
+  assert.equal(harness.agentPatchBodies[0]?.body.modelEffort, 'low');
+  assert.doesNotMatch(harness.app.innerHTML, />Use Low<\/button>/);
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="p-effort-label">Low<\/output>/);
+});
+
+test('an Agent can switch from Max to Gemini Neon through the subscription picker with effort fixed at Low', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/agents/agent_release?tab=model',
+    agents: [pinnedAgent(OPUS, 'max')],
+    modelProviders: [googleSubscription],
+  });
+  await flushAsync();
+  const click = harness.listeners.click!;
+  click({ target: comboTarget({ 'data-action': 'profile-model' }) });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /Google Gemini<span class="src">· via your subscription<\/span>/);
+  assert.match(harness.app.innerHTML, /data-action="pick-model" data-model="google\/gemini-4-neon"><span class="combo-name">Gemini Neon<\/span>/);
+  click({ target: comboTarget({ 'data-action': 'pick-model', 'data-model': NEON }) });
+  await flushAsync();
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="p-effort-label">Low<\/output>/);
+  assert.doesNotMatch(harness.app.innerHTML, /Higher effort|data-action="profile-effort"|No key for this provider/);
+  click({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(harness.agentPatchBodies[0]?.body.model, NEON);
+  assert.equal(harness.agentPatchBodies[0]?.body.modelEffort, null);
+});
+
+test('unavailable Google chat keeps the saved model without prompting for a key or a different subscription', async () => {
+  const modelProviders = [{ id: 'google', source: 'unavailable', configured: false, suggestions: [] }];
+  const settings = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders,
+    googleKey: 'missing',
+    workspaceDefault: { modelId: NEON, effort: null, revision: 3, health: { status: 'repair_required', providerId: 'google' } },
+  });
+  await flushAsync();
+  assert.match(googleCard(settings.app.innerHTML), /Unavailable.*Google Gemini is unavailable/);
+  assert.doesNotMatch(googleCard(settings.app.innerHTML), /Key needed|API key|prov-add-key/);
+  assert.match(modelSelect(settings.app.innerHTML, 'workspace-default-model'), /<option value="google\/gemini-4-neon" selected>/);
+  assert.doesNotMatch(settings.app.innerHTML, /Review google provider settings/);
+  for (const source of ['unavailable', 'workspace_subscription']) {
+    const harness = runHarness({
+      initialPath: '/admin/agents/agent_release?tab=model',
+      modelProviders: [{ id: 'google', source, configured: false, suggestions: [] }],
+      agents: [pinnedAgent(NEON, null)],
+    });
+    await flushAsync();
+    harness.listeners.click!({ target: comboTarget({ 'data-action': 'profile-model' }) });
+    await flushAsync();
+    const html = harness.app.innerHTML;
+    const field = html.slice(html.indexOf('for="p-model"'), html.indexOf('for="p-image-model"'));
+    assert.match(field, /id="p-model" aria-invalid="true".*Google Gemini is unavailable.*profile-model-reset/);
+    assert.doesNotMatch(field, /Claude|ChatGPT|No key|API key|Reconnect|Needs sign-in|no providers configured|data-action="pick-model"/);
+  }
+});
 
 test('the Agent Effort row offers only the levels its model accepts, at the standard level when unset', async () => {
   const harness = runHarness({

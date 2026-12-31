@@ -4509,8 +4509,9 @@
     var selectedId = state.onboardingProviderSelected || initialOnboardingProviderId();
     var selected = providers.find(function (provider) { return provider.id === selectedId; }) || null;
     var configured = !!selected && onboardingProviderConfigured(selected.id);
-    var canContinue = configured || (!!selected && !!String(state.onboardingProviderKey || "").trim());
-    var label = !selected
+    var unavailable = selected && googleSubscriptionUnavailable(onboardingRuntimeProvider(selected.id));
+    var canContinue = configured || (!!selected && !unavailable && !!String(state.onboardingProviderKey || "").trim());
+    var label = !selected || unavailable
       ? "Continue"
       : configured
         ? (state.onboardingBusy ? "Continuing&hellip;" : "Continue with " + esc(selected.shortName || selected.name))
@@ -4533,10 +4534,13 @@
     var offered = connection && connection.offered;
     var models = providerMeta(provider.id).sub;
     var account = subscriptionName(provider.id);
-    var summary = selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
+    var google = googleSubscriptionEntry(onboardingRuntimeProvider(provider.id));
+    var summary = google ? (ready ? GOOGLE_CHAT_CONNECTED : GOOGLE_MODEL_UNAVAILABLE) :
+      selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
       offered && !ready ? models + " with an API key or a " + account + " subscription" : provider.summary;
     var status = ready
       ? '<span class="onboarding-provider-status is-ready">Ready</span>'
+      : google ? '<span class="onboarding-provider-status">Unavailable</span>'
       : connection && connection.readFailed ? '<span class="onboarding-provider-status">Needs attention</span>'
       : offered ? '<span class="onboarding-provider-status">API key or sign-in</span>'
       : '<span class="onboarding-provider-status">' + icon("key") + 'Needs API key</span>';
@@ -4548,7 +4552,7 @@
       '<span class="onboarding-provider-copy"><span class="onboarding-provider-name">' + esc(provider.name) + '</span>' +
       '<span class="onboarding-provider-summary">' + esc(summary) + '</span></span>' +
       status + '</button>' +
-      (selected && !ready ? onboardingProviderSetupHtml(provider, connection) :
+      (selected && !ready && !google ? onboardingProviderSetupHtml(provider, connection) :
         selected ? connectionFeedbackHtml(provider.id, connection) : '') + '</div>';
   }
 
@@ -8062,6 +8066,26 @@
 
   // ---- Shared form pieces (create + edit) ----------------------------------
 
+  var GOOGLE_MODEL_UNAVAILABLE = "Google Gemini is unavailable. Choose another model.";
+  var GOOGLE_CHAT_CONNECTED = "Gemini chat uses your Google AI subscription.";
+
+  function googleSubscriptionEntry(entry) {
+    return entry && entry.id === "google" && (entry.source === "unavailable" || entry.source === "workspace_subscription");
+  }
+
+  function googleSubscriptionUnavailable(entry) {
+    return googleSubscriptionEntry(entry) && !entry.configured;
+  }
+
+  // A saved Google coding model uses the API even when the very same
+  // model has a different set of effort levels for subscription chat.
+  function savedCodingLevels(key, model) {
+    var role = state.workspaceCodingRole;
+    if (key === "workspaceCodingRole" && role && role.modelId === model && model && model.indexOf("google/") === 0 && Array.isArray(role.efforts)) {
+      return { efforts: role.efforts.filter(effortLabel), standard: role.standardEffort };
+    }
+  }
+
   function modelFieldHtml(draft) {
     var model = draft.model || "";
     var projected = draft.modelPolicy || {};
@@ -8079,7 +8103,10 @@
     var entry = effectiveId && modelProviderEntry(effectiveId);
     var disconnected = entry && entry.source === "workspace_subscription" && !entry.configured;
     var recovery = "";
-    if (disconnected) {
+    if (googleSubscriptionUnavailable(entry)) {
+      recovery = '<p class="field-error">' + GOOGLE_MODEL_UNAVAILABLE + '</p>' +
+        (model ? '<button type="button" class="link-btn" data-action="profile-model-reset">Use Workspace default</button>' : '');
+    } else if (disconnected) {
       var name = subscriptionName(entry.id);
       sourceSummary = '<div class="workspace-default-meta"><span class="badge-src is-danger">Needs sign-in</span><span class="hint">' +
         esc(effective) + ' · subscription disconnected</span></div>';
@@ -8096,7 +8123,7 @@
     // The popover is a positioned overlay so it never reflows the form.
     return '<div class="field"><label class="field-label" for="p-model">Model</label>' + sourceSummary +
       '<div class="model-combo">' +
-      '<input class="input mono model-combo-input" id="p-model"' + (disconnected ? ' aria-invalid="true"' : '') + ' name="model" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (agentChatModelName(projected, workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-model">' +
+      '<input class="input mono model-combo-input" id="p-model"' + (recovery ? ' aria-invalid="true"' : '') + ' name="model" type="text" value="' + esc(model) + '" autocomplete="off" role="combobox" aria-expanded="' + (open ? "true" : "false") + '" aria-haspopup="listbox" placeholder="' + esc(workspaceModel ? "Workspace default — " + (agentChatModelName(projected, workspaceModel) || workspaceModel) : "Workspace default") + '" data-action="profile-model">' +
       icon("chevron-down", "model-combo-caret") +
       (open ? modelPickerHtml(model) : "") +
       '</div>' +
@@ -8159,16 +8186,16 @@
   // A draft keeps its effort only while its model accepts it. Until the
   // server says which levels a model accepts, the effort stays.
   function dropUnsupportedEfforts() {
-    function fits(model, effort) {
+    function fits(model, effort, key) {
       if (!effort) return true;
       if (!model) return false;
-      var levels = state.modelEfforts[model];
+      var levels = savedCodingLevels(key, model) || state.modelEfforts[model];
       return !levels || levels.efforts.indexOf(effort) >= 0;
     }
     var draft = state.profileDraft;
     if (draft && !fits(draft.model, draft.modelEffort)) draft.modelEffort = "";
     ["workspaceDefault", "workspaceCodingRole"].forEach(function (key) {
-      if (!fits(state[key + "Draft"], state[key + "EffortDraft"])) state[key + "EffortDraft"] = "";
+      if (!fits(state[key + "Draft"], state[key + "EffortDraft"], key)) state[key + "EffortDraft"] = "";
     });
   }
 
@@ -8221,12 +8248,18 @@
     return effortLabel(view.effort);
   }
 
-  // One Effort control for every chat-model choice: the levels the model
-  // accepts as a radiogroup, selected at the chosen effort or else the
-  // model's standard level, and one line under it.
+  // A single level is fixed. Offer a choice only for models with multiple levels.
   function effortRowHtml(options) {
     var levels = options.levels;
     if (!levels.efforts.length) return '<p class="hint">This model has no effort setting.</p>';
+    if (levels.efforts.length === 1) {
+      var fixed = levels.efforts[0];
+      if (options.storedEffort && options.storedEffort !== fixed && options.effort !== fixed) {
+        return '<p class="field-error">The saved effort is unavailable for this model.</p>' +
+          (options.disabled ? "" : '<button type="button" class="btn btn-soft btn-sm" data-action="' + options.action + '" data-effort="' + esc(fixed) + '">Use ' + esc(effortLabel(fixed)) + '</button>');
+      }
+      return '<output aria-labelledby="' + options.labelId + '">' + esc(effortLabel(fixed)) + '</output>';
+    }
     var selected = selectedEffort(levels, options.effort);
     var buttons = levels.efforts.map(function (level) {
       var on = level === selected;
@@ -8252,6 +8285,8 @@
     return '<div class="field effort-field"><span class="field-label" id="p-effort-label">Effort</span>' + effortRowHtml({
       levels: view.levels,
       effort: view.effort,
+      storedEffort: view.follows ? view.effort : draft.modelPolicy && draft.modelPolicy.source === "pinned" &&
+        draft.modelPolicy.effectiveModel === draft.model && draft.modelPolicy.effort,
       action: "profile-effort",
       labelId: "p-effort-label",
       disabled: view.follows,
@@ -13478,6 +13513,9 @@
       if (sawConfigured) {
         return html + '<div class="combo-foot">Star models in Settings to add picker shortcuts, or type any provider/model specifier.</div>' + settingsRow + '</div>';
       }
+      if (state.models.providers.some(googleSubscriptionUnavailable)) {
+        return html + '<div class="combo-foot">Google Gemini is unavailable. Choose another model.</div>' + settingsRow + '</div>';
+      }
       return html + '<div class="combo-group">no providers configured</div><div class="combo-foot">This Agent keeps following the Workspace default. Add or connect a provider in Settings before pinning a different model.</div>' + settingsRow + '</div>';
     }
     return html + settingsRow + '</div>';
@@ -15440,10 +15478,11 @@
     return '<div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="connector-settings-confirm-title" tabindex="-1" data-role="connector-settings-confirm-dialog"><h2 class="modal-title" id="connector-settings-confirm-title">' + esc(title) + '</h2><p class="modal-body">' + esc(detail) + '</p><p class="managed-impact">Affects ' + Number(impact.accounts || 0) + ' connected account' + (Number(impact.accounts || 0) === 1 ? '' : 's') + ' and ' + Number(impact.schedules || 0) + ' schedule' + (Number(impact.schedules || 0) === 1 ? '' : 's') + '.</p><div class="modal-foot"><button type="button" class="btn btn-ghost" data-action="connector-settings-confirm-cancel">Cancel</button><span class="spacer"></span><button type="button" class="btn ' + (replacing ? 'btn-primary' : 'btn-danger') + '" data-action="connector-settings-confirm-apply">' + (replacing ? 'Validate and replace' : 'Disable in Chickpea') + '</button></div></div></div>';
   }
 
-  function workspaceDefaultModelOptions(currentDraft) {
+  function workspaceDefaultModelOptions(currentDraft, role) {
     var values = [];
     (state.models && state.models.providers ? state.models.providers : []).forEach(function (provider) {
       if (!provider.configured) return;
+      if (role === "coding" && googleSubscriptionEntry(provider)) return;
       if (provider.id === "cloudflare" && providerSummaryById("workers-ai").enabled === false) return;
       var adminId = pickerAdminIdFor(provider.id);
       var models = adminId == null ? (provider.suggestions || []) : pickerModelsFor(provider, adminId);
@@ -15489,6 +15528,11 @@
       : health.code === "funding_not_offered"
         ? NOT_OFFERED_HINT_HTML
         : '<a class="link-btn" href="/admin/settings/providers">Review ' + esc(health.providerId || "model") + ' provider settings</a>';
+    var google = health.providerId === "google" && onboardingRuntimeProvider("google");
+    if (health.status === "repair_required" && health.code !== "funding_not_offered" && googleSubscriptionEntry(google)) {
+      repair = !google.configured ? '<p class="field-error">' + GOOGLE_MODEL_UNAVAILABLE + '</p>'
+        : google.suggestions.indexOf(current.modelId) < 0 ? '<p class="field-error">Choose Gemini Neon or another available model.</p>' : "";
+    }
     var changed = workspaceModelDraftChanged("workspaceDefault");
     var disabled = state.workspaceDefaultBusy ? " disabled" : "";
     var status = state.workspaceDefaultError
@@ -15507,11 +15551,12 @@
     var model = state[key + "Draft"];
     if (!model) return "";
     var stored = state[key];
-    var levels = modelEffortLevels(model, stored && stored.modelId === model ? stored : null);
+    var levels = savedCodingLevels(key, model) || modelEffortLevels(model, stored && stored.modelId === model ? stored : null);
     if (!levels) return "";
     return '<div class="workspace-default-effort"><span class="field-label" id="' + action + '-label">Effort</span>' + effortRowHtml({
       levels: levels,
       effort: state[key + "EffortDraft"],
+      storedEffort: stored && stored.modelId === model && stored.effort,
       action: action,
       labelId: action + "-label",
       disabled: state[key + "Busy"]
@@ -15526,7 +15571,10 @@
     if (model !== String(stored.modelId || "")) return true;
     var draftEffort = state[key + "EffortDraft"] || "";
     var storedEffort = stored.effort || "";
-    var levels = state.modelEfforts[model];
+    var levels = savedCodingLevels(key, model) || state.modelEfforts[model];
+    if (levels && levels.efforts.length === 1 && storedEffort && storedEffort !== levels.standard) {
+      return draftEffort === levels.standard;
+    }
     return levels ? selectedEffort(levels, draftEffort) !== selectedEffort(levels, storedEffort) : draftEffort !== storedEffort;
   }
 
@@ -15662,6 +15710,8 @@
         esc(state.workspaceCodingRoleError || "Connect Slack before choosing a default coding model.") + '</p>', "");
     }
     var chosen = String(role.modelId || "");
+    var googleKey = chosen.indexOf("google/") === 0 && role.ready && googleSubscriptionEntry(onboardingRuntimeProvider("google")) &&
+      !providerSummaryById("google").platformFunded;
     var healthBadge = !chosen
       ? '<span class="badge badge-off"><span class="dot"></span>Not set</span>'
       : role.ready === false
@@ -15672,11 +15722,12 @@
       : "";
     var summary = '<div class="workspace-default-title-row">' + title + healthBadge + '</div>' +
       '<div class="workspace-default-copy"><p class="hint">Used by coding workspaces. Agents without one use their own model.</p>' +
+      (googleKey ? '<p class="hint">Coding uses your Google API key.</p>' : "") +
       (IS_CLOUDFLARE ? "" : '<p class="hint">Cloudflare coding sandbox only.</p>') +
       (chosen && role.ready === false ? '<p class="hint">' + esc(chosen + " is unavailable, so coding workspaces use each Agent's own model until its provider is ready.") + '</p>' : "") +
       '</div>' + repair;
     var draft = String(state.workspaceCodingRoleDraft || "");
-    var values = workspaceDefaultModelOptions(draft);
+    var values = workspaceDefaultModelOptions(draft, "coding");
     if (chosen && values.indexOf(chosen) < 0) values.unshift(chosen);
     var optionHtml = '<option value=""' + (draft ? "" : " selected") + '>Not set</option>' +
       values.map(function (modelId) {
@@ -15773,6 +15824,11 @@
   }
 
   function providerCardStatusHtml(summary) {
+    if (summary.googleChat) {
+      return summary.googleChat.configured
+        ? '<div class="prov-status"><span class="badge badge-on"><span class="dot"></span>Connected</span></div>'
+        : '<div class="prov-status"><span class="badge badge-off"><span class="dot"></span>Unavailable</span></div>';
+    }
     if (summary.platformFunded) return '<div class="prov-status"><span class="badge badge-neutral"><span class="dot"></span>Chickpea&rsquo;s models</span></div>';
     var connected = summary.status === "stored" || summary.status === "env";
     return '<div class="prov-status"><span class="badge ' + (connected ? "badge-on" : "badge-off") + '"><span class="dot"></span>' + (connected ? "Connected" : "Key needed") + '</span></div>';
@@ -15789,6 +15845,11 @@
   }
 
   function providerCardCopyHtml(id, summary, meta) {
+    if (summary.googleChat) {
+      var chat = summary.googleChat.configured ? GOOGLE_CHAT_CONNECTED : GOOGLE_MODEL_UNAVAILABLE;
+      var key = summary.status === "stored" ? "API key saved in Chickpea." : summary.status === "env" ? "Environment managed API key." : "";
+      return '<div class="provider-card-copy"><p>' + chat + '</p>' + (key ? '<p class="provider-card-muted">' + key + '</p>' : '') + '</div>';
+    }
     if (summary.platformFunded) return platformProviderCopyHtml(summary);
     var connected = summary.status === "stored" || summary.status === "env";
     var count = providerModelCount(id, summary);
@@ -15945,6 +16006,10 @@
 
   function providerRowHtml(summary) {
     var id = summary.id;
+    // The key inventory and chat selection are independent. A saved key can
+    // still be managed while Gemini chat uses the workspace subscription.
+    var google = id === "google" && onboardingRuntimeProvider(id);
+    if (googleSubscriptionEntry(google)) summary = Object.assign({}, summary, { googleChat: google });
     var meta = providerMeta(id);
     var ui = state.provUi[id] || {};
     var connection = state.providerConnections[id];
@@ -16003,6 +16068,7 @@
         '<button type="button" class="btn btn-soft btn-sm" data-action="prov-change-key" data-provider="' + esc(id) + '">Change key&hellip;</button>' +
         '<button type="button" class="btn btn-danger btn-sm" data-action="prov-remove" data-provider="' + esc(id) + '">Remove key&hellip;</button></div></details>';
     }
+    if (summary.googleChat) return "";
     return '<div class="prov-actions"><button type="button" class="btn ' + (summary.platformFunded ? "btn-soft" : "btn-primary") + ' btn-sm" data-action="prov-add-key" data-provider="' + esc(id) + '">Add key</button></div>';
   }
 
@@ -16066,10 +16132,11 @@
 
   function removeConfirmHtml(id, summary) {
     var meta = providerMeta(id);
-    if (selectedSubscription(id)) {
+    if (selectedSubscription(id) || (summary.googleChat && summary.googleChat.configured)) {
+      var name = summary.googleChat ? "Google AI" : subscriptionName(id);
       var subscriptionEnvNote = SELF_HOSTED ? ' An <span class="mono" style="color:var(--text);">' + esc(meta.env) + '</span> in the environment, if set, still applies.' : '';
       var subscriptionRemoveError = provUiFor(id).removeError ? '<p class="field-error">' + esc(provUiFor(id).removeError) + '</p>' : "";
-      return '<div class="callout">' + icon("exclamation-triangle", "ic-l g") + '<span>Remove the stored ' + meta.name + ' key? Chat continues using the selected ' + subscriptionName(id) + ' subscription.' + subscriptionEnvNote + '</span></div>' + subscriptionRemoveError +
+      return '<div class="callout">' + icon("exclamation-triangle", "ic-l g") + '<span>Remove the stored ' + meta.name + ' key? Chat continues using the selected ' + name + ' subscription.' + subscriptionEnvNote + '</span></div>' + subscriptionRemoveError +
         '<div class="prov-actions"><button type="button" class="btn btn-soft btn-sm" data-action="prov-remove-cancel" data-provider="' + id + '">Keep key</button>' +
         '<button type="button" class="btn btn-danger btn-sm" data-action="prov-remove-confirm" data-provider="' + id + '">Remove key</button></div>';
     }
@@ -18107,6 +18174,7 @@
     }
     if (answer.unavailable === "model_unsupported") return answer.message;
     if (answer.unavailable !== "credential_missing") return "";
+    if (googleSubscriptionEntry(entry)) return GOOGLE_MODEL_UNAVAILABLE;
     // Known provider, no key: the pin will save, but every reply fails with a
     // sanitized provider error — say so here instead of letting it surprise.
     return "No key for this provider yet — replies with this model will fail until one is added in Settings.";
@@ -18505,7 +18573,7 @@
   function continueOnboardingProvider() {
     if (state.onboardingBusy || !state.onboarding || state.onboarding.stage !== "choose_provider") return;
     var providerId = state.onboardingProviderSelected || initialOnboardingProviderId();
-    if (!providerId) return;
+    if (!providerId || googleSubscriptionUnavailable(onboardingRuntimeProvider(providerId))) return;
     var configured = onboardingProviderConfigured(providerId);
     var addsOpenAiKey = providerId === "openai" && !configured;
     var key = String(state.onboardingProviderKey || "").trim();

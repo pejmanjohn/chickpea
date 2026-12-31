@@ -7,6 +7,7 @@ import {
   workspaceModelChoiceRefusal,
   type ChatModelPickerProvider,
 } from '../config/model-choices.ts';
+import { workspaceGoogleChatModels } from '../slack/workspace-turn-host.ts';
 import { resolveModelEfforts } from '../config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../config/model-readiness.ts';
 import { engineBound, engineEnrolled, subscriptionEngines, workspaceSubscriptionEnabled } from '../config/installation-admission.ts';
@@ -50,7 +51,8 @@ export function createManagementModelSources(input: {
       // Bound the other lists in this response too. Subscription readiness
       // always requires its own strict decision, independent of this fallback.
       const funding = (subscribed('anthropic') || subscribed('openai')) && env ? await subscriptionFunding(env) ?? 'customer' : undefined;
-      const picker = { settings, env, runtimeProviders, ...(funding && { funding }), ...(selections && { selections }) };
+      const googleChat = workspaceGoogleChatModels(env);
+      const picker = { settings, env, runtimeProviders, googleChat, ...(funding && { funding }), ...(selections && { selections }) };
       const [providers, image] = await Promise.all([
         chatModelPickerProviders(picker),
         availableRoleModels('image', settings, env, funding),
@@ -65,7 +67,7 @@ export function createManagementModelSources(input: {
         ? 'subscription' as const : 'api_key' as const;
       const ready = await Promise.all(candidates.map(async (id) => !(await unavailable(id))));
       // Use the same selection as the catalog, without another read per model.
-      const effortLookup = { settings, env, catalogLoaded: true, methods: { openai: method('openai'), anthropic: method('anthropic') } } as const;
+      const effortLookup = { settings, env, googleChat, catalogLoaded: true, methods: { openai: method('openai'), anthropic: method('anthropic') } } as const;
       const chat = await Promise.all(candidates.filter((_, index) => ready[index]).map(async (id) => ({
         id,
         efforts: await resolveModelEfforts(id, effortLookup),
@@ -124,5 +126,6 @@ function providerAccess(
 ): ManagementModelAccess {
   if (provider.source === PLATFORM_MODELS_SOURCE) return 'platform';
   if (id === 'workers-ai') return 'workers_ai';
+  if (id === 'google' && provider.source === 'workspace_subscription') return 'antigravity_subscription';
   return id === 'openai' && provider.source === 'workspace_subscription' ? 'chatgpt_plan' : 'api_key';
 }

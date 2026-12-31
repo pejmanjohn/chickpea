@@ -437,6 +437,7 @@ import {
   type ModelEffortRejection,
 } from '../config/model-effort-capability.ts';
 import { LEGACY_GEMINI_MODEL } from '../config/gemini-models.ts';
+import { workspaceGoogleChatModels } from '../slack/workspace-turn-host.ts';
 import { MODEL_EFFORTS, standardModelEffort, type ModelEffort } from '../config/model-effort.ts';
 import {
   resolveAgentModel,
@@ -3361,10 +3362,15 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     options.knownProviders
       ? listRuntimeModelProviders({ registeredProviders: options.knownProviders })
       : listInstallationModelProviders(c.env as PlatformEnv | undefined, settings(c));
-  const providerIds = async (c: Context): Promise<ReadonlySet<string>> =>
-    options.knownProviders ?? new Set(
+  const providerIds = async (c: Context, model: string | null | undefined): Promise<ReadonlySet<string>> => {
+    const known = options.knownProviders ?? new Set(
       (await modelProviders(c)).filter((provider) => provider.configured).map((provider) => provider.id),
     );
+    if (model?.startsWith('google/') && !known.has('google') && (await workspaceGoogleChatModels(c.env))?.configured) {
+      return new Set([...known, 'google']);
+    }
+    return known;
+  };
   // Default to the shared connect+discover routine; tests inject a mock so no
   // real network connect is attempted (same seam idea as the store/settings).
   const discoverMcp = (input: McpConnectInput): Promise<McpDiscoveryResult> =>
@@ -7617,6 +7623,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
   // Settings managers), so this route folds those favorites into their
   // suggestions — the per-provider search/favorites endpoints stay the editors.
   const selectedSubscription = async (c: Context, id: string) => {
+    if (id === 'google') return workspaceGoogleChatModels(c.env);
     if (id !== 'anthropic' && id !== 'openai') return;
     return subscriptionModels(id, c.env);
   };
@@ -7624,6 +7631,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (model === LEGACY_GEMINI_MODEL && model !== current) return GEMINI_UNSUPPORTED_TEXT;
     const group = model && await selectedSubscription(c, model.split('/')[0]!);
     if (group && model === current) return activeCatalogCompatibilityError(model, 'subscription', settings(c), c.env);
+    if (group && group.source === 'unavailable') return 'Google Gemini is unavailable. Choose another model.';
     if (group && model) return group.suggestions.includes(model)
       ? undefined : 'Choose a model available through the connected subscription.';
     return activeCatalogCompatibilityError(model, 'api_key', settings(c), c.env);
@@ -7815,7 +7823,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refusal = await workspaceModelChoiceRefusal({
       role,
       modelId: parsed.output.modelId,
-      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL
+      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL || role === 'coding' && parsed.output.modelId?.startsWith('google/')
         ? (await configStore.getWorkspaceModelRole(installation.workspaceId, role))?.modelId : undefined,
       effort,
       settings: settings(c),
@@ -8764,7 +8772,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       }
       return c.json({
         agent: await agentAdminProjectionForRequest(c, created),
-        ...providerWarnings(agent.model, await providerIds(c)),
+        ...providerWarnings(agent.model, await providerIds(c, agent.model)),
       }, 201);
     } catch (err) {
       if (err instanceof AgentExistsError) {
@@ -10977,7 +10985,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
       return c.json({
         agent: await agentAdminProjectionForRequest(c, updated),
         presenceRecovery,
-        ...providerWarnings(next.model, await providerIds(c)),
+        ...providerWarnings(next.model, await providerIds(c, next.model)),
       });
     } catch (err) {
       if (err instanceof AuthorizationError) return c.json({ error: 'forbidden' }, 403);
@@ -14346,10 +14354,12 @@ async function workspaceModelRoleProjection(input: {
       ...await modelEffortProjection(modelId, stored?.effort, (model) => resolveModelEfforts(model, {
         settings: input.settingsStore,
         env: input.platformEnv,
+        coding: true,
       })),
       revision: stored?.revision ?? 0,
       ready: modelId === null ? null : await codingModelChoiceError({
         modelId,
+        currentModel: modelId,
         settingsStore: input.settingsStore,
         ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
         runtimeProviders: input.runtimeProviders,
@@ -14418,6 +14428,8 @@ async function workspaceModelDefaultProjection(input: {
   const providerId = modelId && separator > 0 ? modelId.slice(0, separator) : null;
   const selection = providerId && workspaceVendor(providerId)
     ? await workerSelection(providerId, input.platformEnv, input.settingsStore) : undefined;
+  const googleChat = providerId === 'google' ? workspaceGoogleChatModels(input.platformEnv) : undefined;
+  const shared = googleChat ? { googleChat } : {};
   let health: WorkspaceModelDefaultProjection['health'];
   if (!workspaceDefault || !modelId) {
     health = {
@@ -14439,8 +14451,9 @@ async function workspaceModelDefaultProjection(input: {
       env: input.platformEnv,
       runtimeProviders: input.runtimeProviders,
       selections: selection ? { [selection.vendor]: selection } : {},
+      ...shared,
     });
-    const answer = await unavailable(modelId);
+    const answer = await unavailable(modelId, undefined, workspaceDefault.effort);
     health = answer
       ? {
           status: 'repair_required',
@@ -14460,6 +14473,7 @@ async function workspaceModelDefaultProjection(input: {
       env: input.platformEnv,
       catalogLoaded: true,
       methods: selection ? { [selection.vendor]: selection.method } : {},
+      ...shared,
     })),
     revision: workspaceDefault?.revision ?? 0,
     provenance: workspaceDefault?.provenance ?? 'migration_pending',

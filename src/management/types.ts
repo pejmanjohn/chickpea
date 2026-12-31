@@ -1278,7 +1278,7 @@ export type ManagementModelSource = 'pinned' | 'workspace_default';
 export type ManagementModelProviderId = ProviderKeyId | 'workers-ai';
 
 /** How the Workspace runs this provider's models. */
-export type ManagementModelAccess = 'api_key' | 'chatgpt_plan' | 'claude_subscription' | 'workers_ai' | 'platform';
+export type ManagementModelAccess = 'api_key' | 'chatgpt_plan' | 'claude_subscription' | 'antigravity_subscription' | 'workers_ai' | 'platform';
 
 /** Every model a person can pick in Admin now, from every source. */
 export interface ManagementModelCatalog {

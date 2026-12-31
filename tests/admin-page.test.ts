@@ -22565,6 +22565,37 @@ test('an own-key provider step whose providers cannot load says so, and Try agai
   assert.doesNotMatch(harness.app.innerHTML, /could not load/);
 });
 
+test('hosted onboarding uses the selected Google subscription without asking for an API key', async () => {
+  const neon = 'google/gemini-4-neon';
+  for (const configured of [true, false]) {
+    const harness = runAdminPageHarness({
+      ...HOSTED_ADMIN, initialPath: '/admin/onboarding',
+      onboarding: { ...onboardingAt('choose_model'), stage: 'choose_provider', providerId: null },
+      providers: [{ id: 'google', status: 'missing', modelCount: null }],
+      modelProviders: [{
+        id: 'google', configured, source: configured ? 'workspace_subscription' : 'unavailable',
+        suggestions: configured ? [neon] : [], modelNames: configured ? { [neon]: 'Gemini Neon' } : {},
+      }],
+    });
+    await flushAsync();
+    harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-select', 'data-provider': 'google' }) });
+    const html = harness.app.innerHTML;
+    assert.doesNotMatch(html, /onboarding-provider-key|Validate key and continue/);
+    if (configured) {
+      assert.match(html, /Gemini chat uses your Google AI subscription\./);
+      assert.match(html, /data-action="onboarding-provider-continue">Continue/);
+      harness.listeners.click?.({ target: actionTarget({ 'data-action': 'onboarding-provider-continue' }) });
+      await flushAsync();
+      assert.deepEqual(harness.onboardingProviderPosts.map(post => post.providerId), ['google']);
+      assert.ok(harness.app.innerHTML.includes('<option value="' + neon + '"'));
+    } else {
+      assert.match(html, /data-action="onboarding-provider-continue" disabled>Continue/);
+      assert.deepEqual(harness.onboardingProviderPosts, []);
+    }
+    assert.deepEqual(harness.providerKeyPosts, []);
+  }
+});
+
 test('Google onboarding recommends Flash even though Carbon is the first choice', async () => {
   const harness = runAdminPageHarness({
     initialPath: '/admin/onboarding',
