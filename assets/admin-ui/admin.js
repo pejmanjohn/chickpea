@@ -4509,8 +4509,9 @@
     var selectedId = state.onboardingProviderSelected || initialOnboardingProviderId();
     var selected = providers.find(function (provider) { return provider.id === selectedId; }) || null;
     var configured = !!selected && onboardingProviderConfigured(selected.id);
-    var canContinue = configured || (!!selected && !!String(state.onboardingProviderKey || "").trim());
-    var label = !selected
+    var unavailable = selected && googleSubscriptionUnavailable(onboardingRuntimeProvider(selected.id));
+    var canContinue = configured || (!!selected && !unavailable && !!String(state.onboardingProviderKey || "").trim());
+    var label = !selected || unavailable
       ? "Continue"
       : configured
         ? (state.onboardingBusy ? "Continuing&hellip;" : "Continue with " + esc(selected.shortName || selected.name))
@@ -4533,10 +4534,13 @@
     var offered = connection && connection.offered;
     var models = providerMeta(provider.id).sub;
     var account = subscriptionName(provider.id);
-    var summary = selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
+    var google = googleSubscriptionEntry(onboardingRuntimeProvider(provider.id));
+    var summary = google ? (ready ? GOOGLE_CHAT_CONNECTED : GOOGLE_MODEL_UNAVAILABLE) :
+      selectedSubscription(provider.id) ? models + " via your " + account + " subscription" :
       offered && !ready ? models + " with an API key or a " + account + " subscription" : provider.summary;
     var status = ready
       ? '<span class="onboarding-provider-status is-ready">Ready</span>'
+      : google ? '<span class="onboarding-provider-status">Unavailable</span>'
       : connection && connection.readFailed ? '<span class="onboarding-provider-status">Needs attention</span>'
       : offered ? '<span class="onboarding-provider-status">API key or sign-in</span>'
       : '<span class="onboarding-provider-status">' + icon("key") + 'Needs API key</span>';
@@ -4548,7 +4552,7 @@
       '<span class="onboarding-provider-copy"><span class="onboarding-provider-name">' + esc(provider.name) + '</span>' +
       '<span class="onboarding-provider-summary">' + esc(summary) + '</span></span>' +
       status + '</button>' +
-      (selected && !ready ? onboardingProviderSetupHtml(provider, connection) :
+      (selected && !ready && !google ? onboardingProviderSetupHtml(provider, connection) :
         selected ? connectionFeedbackHtml(provider.id, connection) : '') + '</div>';
   }
 
@@ -8062,7 +8066,8 @@
 
   // ---- Shared form pieces (create + edit) ----------------------------------
 
-  var GOOGLE_MODEL_UNAVAILABLE = "Google Gemini is unavailable. Try again later or choose another model.";
+  var GOOGLE_MODEL_UNAVAILABLE = "Google Gemini is unavailable. Choose another model.";
+  var GOOGLE_CHAT_CONNECTED = "Gemini chat uses your Google AI subscription.";
 
   function googleSubscriptionEntry(entry) {
     return entry && entry.id === "google" && (entry.source === "unavailable" || entry.source === "workspace_subscription");
@@ -8070,6 +8075,15 @@
 
   function googleSubscriptionUnavailable(entry) {
     return googleSubscriptionEntry(entry) && !entry.configured;
+  }
+
+  // A saved Google coding model uses the API even when the very same
+  // model has a different set of effort levels for subscription chat.
+  function savedCodingLevels(key, model) {
+    var role = state.workspaceCodingRole;
+    if (key === "workspaceCodingRole" && role && role.modelId === model && model && model.indexOf("google/") === 0 && Array.isArray(role.efforts)) {
+      return { efforts: role.efforts.filter(effortLabel), standard: role.standardEffort };
+    }
   }
 
   function modelFieldHtml(draft) {
@@ -8172,16 +8186,16 @@
   // A draft keeps its effort only while its model accepts it. Until the
   // server says which levels a model accepts, the effort stays.
   function dropUnsupportedEfforts() {
-    function fits(model, effort) {
+    function fits(model, effort, key) {
       if (!effort) return true;
       if (!model) return false;
-      var levels = state.modelEfforts[model];
+      var levels = savedCodingLevels(key, model) || state.modelEfforts[model];
       return !levels || levels.efforts.indexOf(effort) >= 0;
     }
     var draft = state.profileDraft;
     if (draft && !fits(draft.model, draft.modelEffort)) draft.modelEffort = "";
     ["workspaceDefault", "workspaceCodingRole"].forEach(function (key) {
-      if (!fits(state[key + "Draft"], state[key + "EffortDraft"])) state[key + "EffortDraft"] = "";
+      if (!fits(state[key + "Draft"], state[key + "EffortDraft"], key)) state[key + "EffortDraft"] = "";
     });
   }
 
@@ -8238,7 +8252,14 @@
   function effortRowHtml(options) {
     var levels = options.levels;
     if (!levels.efforts.length) return '<p class="hint">This model has no effort setting.</p>';
-    if (levels.efforts.length === 1) return '<output aria-labelledby="' + options.labelId + '">' + esc(effortLabel(levels.efforts[0])) + '</output>';
+    if (levels.efforts.length === 1) {
+      var fixed = levels.efforts[0];
+      if (options.storedEffort && options.storedEffort !== fixed && options.effort !== fixed) {
+        return '<p class="field-error">The saved effort is unavailable for this model.</p>' +
+          (options.disabled ? "" : '<button type="button" class="btn btn-soft btn-sm" data-action="' + options.action + '" data-effort="' + esc(fixed) + '">Use ' + esc(effortLabel(fixed)) + '</button>');
+      }
+      return '<output aria-labelledby="' + options.labelId + '">' + esc(effortLabel(fixed)) + '</output>';
+    }
     var selected = selectedEffort(levels, options.effort);
     var buttons = levels.efforts.map(function (level) {
       var on = level === selected;
@@ -8264,6 +8285,8 @@
     return '<div class="field effort-field"><span class="field-label" id="p-effort-label">Effort</span>' + effortRowHtml({
       levels: view.levels,
       effort: view.effort,
+      storedEffort: view.follows ? view.effort : draft.modelPolicy && draft.modelPolicy.source === "pinned" &&
+        draft.modelPolicy.effectiveModel === draft.model && draft.modelPolicy.effort,
       action: "profile-effort",
       labelId: "p-effort-label",
       disabled: view.follows,
@@ -13491,7 +13514,7 @@
         return html + '<div class="combo-foot">Star models in Settings to add picker shortcuts, or type any provider/model specifier.</div>' + settingsRow + '</div>';
       }
       if (state.models.providers.some(googleSubscriptionUnavailable)) {
-        return html + '<div class="combo-foot">Google Gemini is unavailable. Try again later.</div>' + settingsRow + '</div>';
+        return html + '<div class="combo-foot">Google Gemini is unavailable. Choose another model.</div>' + settingsRow + '</div>';
       }
       return html + '<div class="combo-group">no providers configured</div><div class="combo-foot">This Agent keeps following the Workspace default. Add or connect a provider in Settings before pinning a different model.</div>' + settingsRow + '</div>';
     }
@@ -15505,9 +15528,10 @@
       : health.code === "funding_not_offered"
         ? NOT_OFFERED_HINT_HTML
         : '<a class="link-btn" href="/admin/settings/providers">Review ' + esc(health.providerId || "model") + ' provider settings</a>';
-    if (health.status === "repair_required" && health.code !== "funding_not_offered" &&
-        current.modelId && googleSubscriptionUnavailable(modelProviderEntry(current.modelId))) {
-      repair = '<p class="field-error">' + GOOGLE_MODEL_UNAVAILABLE + '</p>';
+    var google = health.providerId === "google" && onboardingRuntimeProvider("google");
+    if (health.status === "repair_required" && health.code !== "funding_not_offered" && googleSubscriptionEntry(google)) {
+      repair = !google.configured ? '<p class="field-error">' + GOOGLE_MODEL_UNAVAILABLE + '</p>'
+        : google.suggestions.indexOf(current.modelId) < 0 ? '<p class="field-error">Choose Gemini Neon or another available model.</p>' : "";
     }
     var changed = workspaceModelDraftChanged("workspaceDefault");
     var disabled = state.workspaceDefaultBusy ? " disabled" : "";
@@ -15527,11 +15551,12 @@
     var model = state[key + "Draft"];
     if (!model) return "";
     var stored = state[key];
-    var levels = modelEffortLevels(model, stored && stored.modelId === model ? stored : null);
+    var levels = savedCodingLevels(key, model) || modelEffortLevels(model, stored && stored.modelId === model ? stored : null);
     if (!levels) return "";
     return '<div class="workspace-default-effort"><span class="field-label" id="' + action + '-label">Effort</span>' + effortRowHtml({
       levels: levels,
       effort: state[key + "EffortDraft"],
+      storedEffort: stored && stored.modelId === model && stored.effort,
       action: action,
       labelId: action + "-label",
       disabled: state[key + "Busy"]
@@ -15546,7 +15571,10 @@
     if (model !== String(stored.modelId || "")) return true;
     var draftEffort = state[key + "EffortDraft"] || "";
     var storedEffort = stored.effort || "";
-    var levels = state.modelEfforts[model];
+    var levels = savedCodingLevels(key, model) || state.modelEfforts[model];
+    if (levels && levels.efforts.length === 1 && storedEffort && storedEffort !== levels.standard) {
+      return draftEffort === levels.standard;
+    }
     return levels ? selectedEffort(levels, draftEffort) !== selectedEffort(levels, storedEffort) : draftEffort !== storedEffort;
   }
 
@@ -15682,6 +15710,8 @@
         esc(state.workspaceCodingRoleError || "Connect Slack before choosing a default coding model.") + '</p>', "");
     }
     var chosen = String(role.modelId || "");
+    var googleKey = chosen.indexOf("google/") === 0 && role.ready && googleSubscriptionEntry(onboardingRuntimeProvider("google")) &&
+      !providerSummaryById("google").platformFunded;
     var healthBadge = !chosen
       ? '<span class="badge badge-off"><span class="dot"></span>Not set</span>'
       : role.ready === false
@@ -15692,6 +15722,7 @@
       : "";
     var summary = '<div class="workspace-default-title-row">' + title + healthBadge + '</div>' +
       '<div class="workspace-default-copy"><p class="hint">Used by coding workspaces. Agents without one use their own model.</p>' +
+      (googleKey ? '<p class="hint">Coding uses your Google API key.</p>' : "") +
       (IS_CLOUDFLARE ? "" : '<p class="hint">Cloudflare coding sandbox only.</p>') +
       (chosen && role.ready === false ? '<p class="hint">' + esc(chosen + " is unavailable, so coding workspaces use each Agent's own model until its provider is ready.") + '</p>' : "") +
       '</div>' + repair;
@@ -15815,7 +15846,7 @@
 
   function providerCardCopyHtml(id, summary, meta) {
     if (summary.googleChat) {
-      var chat = summary.googleChat.configured ? "Gemini chat uses your Google AI subscription." : GOOGLE_MODEL_UNAVAILABLE;
+      var chat = summary.googleChat.configured ? GOOGLE_CHAT_CONNECTED : GOOGLE_MODEL_UNAVAILABLE;
       var key = summary.status === "stored" ? "API key saved in Chickpea." : summary.status === "env" ? "Environment managed API key." : "";
       return '<div class="provider-card-copy"><p>' + chat + '</p>' + (key ? '<p class="provider-card-muted">' + key + '</p>' : '') + '</div>';
     }
@@ -18542,7 +18573,7 @@
   function continueOnboardingProvider() {
     if (state.onboardingBusy || !state.onboarding || state.onboarding.stage !== "choose_provider") return;
     var providerId = state.onboardingProviderSelected || initialOnboardingProviderId();
-    if (!providerId) return;
+    if (!providerId || googleSubscriptionUnavailable(onboardingRuntimeProvider(providerId))) return;
     var configured = onboardingProviderConfigured(providerId);
     var addsOpenAiKey = providerId === "openai" && !configured;
     var key = String(state.onboardingProviderKey || "").trim();

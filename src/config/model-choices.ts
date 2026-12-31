@@ -265,6 +265,7 @@ export async function modelRoleChoiceError(input: {
  */
 export async function codingModelChoiceError(input: {
   modelId: string;
+  currentModel?: string | null | undefined;
   settingsStore: SettingsStore;
   platformEnv?: PlatformEnv;
   runtimeProviders: RuntimeModelProvider[];
@@ -273,8 +274,12 @@ export async function codingModelChoiceError(input: {
   if (!providerId) return 'Choose a provider/model value.';
   await loadModelCatalog(input.settingsStore, input.platformEnv);
   const workersAiEnabled = await getWorkersAiEnabled(input.settingsStore);
-  if (providerId === 'google' && await workspaceGoogleChatModels(input.platformEnv)) {
-    return 'Choose another coding model. Gemini through Antigravity is available for chat only.';
+  // An existing Google coding pin still runs through its own ordinary
+  // credential. Never offer a chat subscription as a new coding choice.
+  if (providerId === 'google' && input.modelId !== input.currentModel) {
+    const group = await workspaceGoogleChatModels(input.platformEnv);
+    if (group?.source === 'unavailable') return 'Google Gemini is unavailable. Choose another model.';
+    if (group) return 'Choose another coding model. Your Google AI subscription supports chat only.';
   }
   const group = providerId === 'anthropic' || providerId === 'openai'
     ? await subscriptionModels(providerId, input.platformEnv) : undefined;
@@ -351,13 +356,14 @@ export async function workspaceModelChoiceRefusal(input: {
       const providerId = chatModelProviderId(modelId);
       const group = providerId === 'google' ? await workspaceGoogleChatModels(env)
         : providerId === 'anthropic' || providerId === 'openai' ? await subscriptionModels(providerId, env) : undefined;
-      if (group?.source === 'unavailable') return { code: 'invalid_request', message: 'Google Gemini is unavailable. Try again later or choose another model.' };
+      if (group?.source === 'unavailable') return { code: 'invalid_request', message: 'Google Gemini is unavailable. Choose another model.' };
       message = group
         ? group.suggestions.includes(modelId) ? undefined : 'Choose a model available through the connected subscription.'
         : await activeCatalogCompatibilityError(modelId, 'api_key', settings, env);
     } else if (role === 'coding') {
       message = await codingModelChoiceError({
         modelId,
+        currentModel: input.currentModel,
         settingsStore: settings,
         ...(env ? { platformEnv: env } : {}),
         runtimeProviders: input.runtimeProviders,
@@ -373,7 +379,7 @@ export async function workspaceModelChoiceRefusal(input: {
     }
     if (message) return { code: 'invalid_request', message };
   }
-  return effort ? modelEffortChoiceError(modelId ?? undefined, effort, { settings, env }) : undefined;
+  return effort ? modelEffortChoiceError(modelId ?? undefined, effort, { settings, env, coding: role === 'coding' }) : undefined;
 }
 
 /** The installation whose Workspace models Admin edits: the only one, or none. */

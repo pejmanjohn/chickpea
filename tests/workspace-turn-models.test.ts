@@ -11,7 +11,7 @@ import { chatModelPickerProviders, workspaceModelChoiceRefusal } from '../src/co
 import { resolveModelEfforts } from '../src/config/model-effort-capability.ts';
 import { resolveModelReadiness } from '../src/config/model-readiness.ts';
 import { configurePlatformFunding, resetPlatformFundingForTests } from '../src/config/platform-funding.ts';
-import { listInstallationModelProviders, saveProviderApiKey } from '../src/config/provider-keys.ts';
+import { deleteProviderApiKey, listInstallationModelProviders, saveProviderApiKey } from '../src/config/provider-keys.ts';
 import { closeNodeStateStores, getConfigStore, getSettingsStore } from '../src/config/state-backend.ts';
 import { antigravityModel, type SelectedWorkspaceTurn, type WorkspaceTurnReader } from '../src/config/whole-turn-selection.ts';
 import { createManagementModelSources } from '../src/management/model-sources.ts';
@@ -107,23 +107,29 @@ for (const savedKey of [false, true]) {
   });
 }
 
+async function adminFixture({ env, settings }: Pick<Picker, 'env' | 'settings'>) {
+  const store = getConfigStore(env);
+  const agent = await store.createAgent({
+    id: 'agent_garden', name: 'Garden', instructions: 'Plan a garden.', enabled: true, lifecycle: 'active',
+    skills: [], mcpServers: [], apiConnections: [], repositories: [],
+  });
+  assert.equal(agent.model, undefined);
+  const token = 'fixture-admin';
+  const app = createAdminRoutes({ store, settings, ...testAdminAuthority(token) });
+  const request = (path: string, method = 'GET', body?: object) => app.request('/admin/api/' + path, {
+    method, headers: testAdminHeaders(token, { 'content-type': 'application/json' }),
+    ...(body && { body: JSON.stringify(body) }),
+  }, env);
+  return { agent, request };
+}
+
 test('Admin pins Gemini Neon without a Google key and reports a ready workspace default', async () => {
   await withWorkspace(false, async ({ env, settings }) => {
     register(async () => selection);
     // An empty provider registry suppresses all unknown-provider warnings.
     await saveProviderApiKey('openai', FAKE_PROVIDER_KEYS.openai, env, settings);
     assert((await listInstallationModelProviders(env, settings)).some(p => p.id === 'openai' && p.configured));
-    const store = getConfigStore(env);
-    const agent = await store.createAgent({
-      id: 'agent_garden', name: 'Garden', instructions: 'Plan a garden.', enabled: true, lifecycle: 'active',
-      skills: [], mcpServers: [], apiConnections: [], repositories: [],
-    });
-    assert.equal(agent.model, undefined);
-    const token = 'fixture-admin';
-    const app = createAdminRoutes({ store, settings, ...testAdminAuthority(token) });
-    const write = (path: string, method: string, body: object) => app.request('/admin/api/' + path, {
-      method, headers: testAdminHeaders(token, { 'content-type': 'application/json' }), body: JSON.stringify(body),
-    }, env);
+    const { agent, request: write } = await adminFixture({ env, settings });
     const patch = (model: string, modelEffort: string) => write('agents/' + agent.id, 'PATCH', {
       model, modelEffort, expectedRevision: agent.revision,
     });
@@ -145,6 +151,62 @@ test('Admin pins Gemini Neon without a Google key and reports a ready workspace 
     assert.partialDeepStrictEqual(await saved.json(), { workspaceDefault: {
       modelId: antigravityModel, effort: 'low', health: { status: 'ready', providerId: 'google' },
     } });
+  });
+});
+
+test('Admin repairs saved chat efforts after switching to Antigravity and keeps the coding pin on its key', async () => {
+  await withWorkspace(true, async picker => {
+    const { agent, request } = await adminFixture(picker);
+    const chat = 'workspace-model-default';
+    const coding = 'workspace-model-roles/coding';
+    const pin = 'agents/' + agent.id;
+    const modelId = antigravityModel;
+    const save = async (path: string, expectedRevision: number, effort: string) => {
+      const response = path === pin
+        ? await request(path, 'PATCH', { expectedRevision, model: modelId, modelEffort: effort })
+        : await request(path, 'PUT', { expectedRevision, modelId, effort });
+      assert.equal(response.status, 200, path);
+      return response.json();
+    };
+    const ready = { status: 'ready', providerId: 'google' };
+    assert.partialDeepStrictEqual(await save(chat, 1, 'medium'), {
+      workspaceDefault: { modelId, effort: 'medium', health: ready },
+    });
+    assert.partialDeepStrictEqual(await save(pin, agent.revision, 'high'), {
+      agent: { model: modelId, modelEffort: 'high' },
+    });
+    const original = await save(coding, 0, 'medium');
+    const api = { modelId, ready: true, standardEffort: 'medium', efforts: ['low', 'medium', 'high', 'xhigh'] };
+    assert.partialDeepStrictEqual(original, { workspaceModelRole: { ...api, effort: 'medium', revision: 1 } });
+
+    register(async () => selection);
+    assert.partialDeepStrictEqual(await (await request(chat)).json(), { workspaceDefault: {
+      modelId, effort: 'medium', health: { status: 'repair_required', providerId: 'google' },
+    } });
+    assert.partialDeepStrictEqual(await save(chat, 2, 'low'), {
+      workspaceDefault: { modelId, effort: 'low', health: ready },
+    });
+    assert.partialDeepStrictEqual(await save(pin, agent.revision + 1, 'low'), {
+      agent: { model: modelId, modelEffort: 'low', modelPolicy: { source: 'pinned', standardEffort: 'low' } },
+    });
+
+    // The same model ID on the coding role still uses the saved API key.
+    assert.deepEqual(await (await request(coding)).json(), original);
+    const edited = await save(coding, 1, 'high');
+    assert.partialDeepStrictEqual(edited, { workspaceModelRole: { ...api, effort: 'high', revision: 2 } });
+    const change = () => request(coding, 'PUT', { expectedRevision: 2, modelId: carbon, effort: 'low' });
+    assert.equal((await change()).status, 400);
+    register(async () => { throw new Error('offline'); });
+    const failed = await change();
+    assert.equal(failed.status, 400);
+    const { message } = await failed.json() as { message: string };
+    assert.doesNotMatch(message, /antigravity|subscription|chat only/i);
+
+    register(async () => selection);
+    assert.deepEqual(await (await request(coding)).json(), edited);
+    await deleteProviderApiKey('google', picker.env, picker.settings);
+    assert.partialDeepStrictEqual(await (await request(coding)).json(), { workspaceModelRole: { modelId, ready: false } });
+    assert.partialDeepStrictEqual(await (await request(chat)).json(), { workspaceDefault: { modelId, health: ready } });
   });
 });
 

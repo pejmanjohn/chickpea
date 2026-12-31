@@ -172,8 +172,10 @@ function standardEffort(efforts: string[]): string | null {
   return ['medium', 'high', 'xhigh', 'max', 'low'].find((level) => efforts.includes(level)) ?? null;
 }
 
-function effortProjection(model: string | null, effort: string | null) {
-  const efforts = model ? MODEL_EFFORTS[model] ?? [] : [];
+function effortProjection(model: string | null, effort: string | null, role: 'chat' | 'coding' = 'chat') {
+  const efforts = model === NEON && role === 'coding'
+    ? ['low', 'medium', 'high', 'xhigh']
+    : model ? MODEL_EFFORTS[model] ?? [] : [];
   return { effort, efforts, standardEffort: standardEffort(efforts) };
 }
 
@@ -181,7 +183,7 @@ interface WorkspaceDefaultFixture {
   modelId: string;
   effort: string | null;
   revision: number;
-  health?: { status: string; providerId: string };
+  health?: { status: string; providerId: string; code?: string };
 }
 
 interface HarnessOptions {
@@ -434,7 +436,7 @@ function runHarness(options: HarnessOptions = {}) {
         };
       }
       return Promise.resolve(jsonResponse({
-        workspaceModelRole: { ...codingRole, ...effortProjection(codingRole.modelId, codingRole.effort ?? null) },
+        workspaceModelRole: { ...codingRole, ...effortProjection(codingRole.modelId, codingRole.effort ?? null, 'coding') },
       }));
     }
     if (path.startsWith('/admin/api/workspace-model-roles/image')) {
@@ -969,6 +971,55 @@ test('the Google subscription keeps a saved coding pin and independent key maint
   assert.match(googleCard(harness.app.innerHTML), /Chat continues using the selected Google AI subscription/);
 });
 
+test('a saved Neon coding model uses Google API effort levels independently of the same chat model on a subscription', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    googleKey: 'stored',
+    workspaceDefault: { modelId: NEON, effort: 'low', revision: 5 },
+    codingRole: { workspaceId: 'T_DESIGN', role: 'coding', modelId: NEON, effort: 'high', revision: 3, ready: true },
+  });
+  await flushAsync();
+  const assertChatUnchanged = () => {
+    assert.match(harness.app.innerHTML, /<output aria-labelledby="workspace-default-effort-label">Low<\/output>/);
+    assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-default-effort"/);
+    assert.match(harness.app.innerHTML, /data-action="workspace-default-save" disabled/);
+    assert.deepEqual(harness.workspaceDefaultPuts, []);
+  };
+  assertChatUnchanged();
+  assert.match(harness.app.innerHTML, /Coding uses your Google API key\./);
+  assert.deepEqual(effortRadios(harness.app.innerHTML, 'workspace-coding-effort'), [
+    ['low', false, false], ['medium', false, false], ['high', true, false], ['xhigh', false, false],
+  ]);
+  const click = harness.listeners.click!;
+  click({ target: chooseEffortTarget('workspace-coding-effort', 'xhigh') });
+  await flushAsync();
+  assertChatUnchanged();
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-coding-model-save" disabled/);
+  click({ target: actionTarget({ 'data-action': 'workspace-coding-model-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.codingRolePuts, [{ modelId: NEON, effort: 'xhigh', expectedRevision: 3 }]);
+  assertChatUnchanged();
+  assert.deepEqual(effortRadios(harness.app.innerHTML, 'workspace-coding-effort').find(([, checked]) => checked), ['xhigh', true, false]);
+});
+
+test('a saved Google default outside the subscription points to the model picker instead of provider repair', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    workspaceDefault: {
+      modelId: 'google/gemini-4-carbon', effort: null, revision: 3,
+      health: { status: 'repair_required', providerId: 'google', code: 'model_unsupported' },
+    },
+  });
+  await flushAsync();
+  const html = harness.app.innerHTML;
+  assert.match(html, /Choose Gemini Neon or another available model\./);
+  assert.doesNotMatch(html, /Review google provider settings|>Use Low<\/button>/);
+  assert.match(modelSelect(html, 'workspace-default-model'), /<option value="google\/gemini-4-carbon" selected>/);
+  assert.match(modelSelect(html, 'workspace-default-model'), /<option value="google\/gemini-4-neon">/);
+});
+
 test('Google models using a key or platform funding stay in the coding picker', async () => {
   for (const source of ['via GEMINI_API_KEY', 'Chickpea’s models']) {
     const harness = runHarness({
@@ -1055,6 +1106,57 @@ function effortCount(harness: { fetchCalls: Array<{ path: string }> }): number {
 function chooseEffortTarget(action: string, level: string): unknown {
   return actionTarget({ 'data-action': action, 'data-effort': level, 'aria-checked': 'false' });
 }
+
+function useLowTarget(html: string, action: string) {
+  const button = [...html.matchAll(/<button\b[^>]*>Use Low<\/button>/g)]
+    .find(([markup]) => markup.includes('data-action="' + action + '"'))?.[0];
+  assert.ok(button, 'missing Use Low button for ' + action);
+  assert.match(button, /data-effort="low"/);
+  assert.doesNotMatch(button, / disabled[ >]/);
+  return actionTarget({ 'data-action': action, 'data-effort': 'low' });
+}
+
+test('Use Low repairs a saved High effort on the Gemini Neon workspace default without changing models', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/settings/providers',
+    modelProviders: [googleSubscription],
+    workspaceDefault: {
+      modelId: NEON, effort: 'high', revision: 3,
+      health: { status: 'repair_required', providerId: 'google', code: 'model_unsupported' },
+    },
+  });
+  await flushAsync();
+  const click = harness.listeners.click!;
+  assert.doesNotMatch(harness.app.innerHTML, /Review google provider settings/);
+  click({ target: useLowTarget(harness.app.innerHTML, 'workspace-default-effort') });
+  await flushAsync();
+  assert.doesNotMatch(harness.app.innerHTML, /data-action="workspace-default-save" disabled/);
+  click({ target: actionTarget({ 'data-action': 'workspace-default-save' }) });
+  await flushAsync();
+  assert.deepEqual(harness.workspaceDefaultPuts, [{ modelId: NEON, effort: 'low', expectedRevision: 3 }]);
+  assert.doesNotMatch(harness.app.innerHTML, />Use Low<\/button>/);
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="workspace-default-effort-label">Low<\/output>/);
+});
+
+test('Use Low repairs a saved High effort on an Agent pinned to Gemini Neon without changing models', async () => {
+  const harness = runHarness({
+    initialPath: '/admin/agents/agent_release?tab=model',
+    agents: [pinnedAgent(NEON, 'high')],
+    modelProviders: [googleSubscription],
+  });
+  await flushAsync();
+  const click = harness.listeners.click!;
+  click({ target: useLowTarget(harness.app.innerHTML, 'profile-effort') });
+  await flushAsync();
+  assert.doesNotMatch(harness.app.innerHTML, /save-bar-sticky is-clean/);
+  click({ target: actionTarget({ 'data-action': 'save-profile' }) });
+  await flushAsync();
+  assert.equal(harness.agentPatchBodies.length, 1);
+  assert.equal(harness.agentPatchBodies[0]?.body.model, NEON);
+  assert.equal(harness.agentPatchBodies[0]?.body.modelEffort, 'low');
+  assert.doesNotMatch(harness.app.innerHTML, />Use Low<\/button>/);
+  assert.match(harness.app.innerHTML, /<output aria-labelledby="p-effort-label">Low<\/output>/);
+});
 
 test('an Agent can switch from Max to Gemini Neon through the subscription picker with effort fixed at Low', async () => {
   const harness = runHarness({

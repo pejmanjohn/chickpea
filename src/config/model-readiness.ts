@@ -10,6 +10,7 @@ import {
   type ModelProviderUnavailableReason,
 } from './model-policy.ts';
 import { installationFunding } from './platform-funding.ts';
+import type { ModelEffort } from './model-effort.ts';
 import { listInstallationModelProviders, type ProviderKeySource } from './provider-keys.ts';
 import { getWorkersAiEnabled } from './provider-models.ts';
 import type { RuntimeModelProvider } from './providers.ts';
@@ -23,7 +24,7 @@ export type ModelUnavailable =
   | { unavailable: ModelProviderUnavailableReason };
 
 /** Why one model cannot serve a turn now, or nothing when it can. */
-export type ModelReadiness = (modelId: string, purpose?: 'practice' | 'choice') => Promise<ModelUnavailable | undefined>;
+export type ModelReadiness = (modelId: string, purpose?: 'practice' | 'choice', effort?: ModelEffort) => Promise<ModelUnavailable | undefined>;
 
 /**
  * Everything one request's readiness answers share, the funding read included.
@@ -53,7 +54,7 @@ export async function resolveModelReadiness(input: {
   const { workspaceVendor, resolveModelRoute, workerSelection, readSelection } = await import('./model-routing.ts');
   const selections = new Map<string, ReturnType<typeof workerSelection>>();
   let google = input.googleChat;
-  return async (modelId, purpose) => {
+  return async (modelId, purpose, effort) => {
     if (purpose === 'choice' && modelId === LEGACY_GEMINI_MODEL) {
       return { unavailable: 'model_unsupported', message: GEMINI_UNSUPPORTED_TEXT };
     }
@@ -62,8 +63,9 @@ export async function resolveModelReadiness(input: {
       const group = await (google ??= workspaceGoogleChatModels(env));
       if (group) {
         if (!group.configured || purpose === 'practice' || input.funding === 'platform') return { unavailable: 'credential_missing' };
-        return group.suggestions.includes(modelId) ? undefined :
-          { unavailable: 'model_unsupported', message: 'Choose a model available through the connected subscription.' };
+        if (!group.suggestions.includes(modelId)) return { unavailable: 'model_unsupported', message: 'Choose a model available through the connected subscription.' };
+        if (effort && effort !== 'low') return { unavailable: 'model_unsupported', message: 'Use Low effort for Gemini Neon.' };
+        return;
       }
     }
     if (workspaceVendor(vendor)) {

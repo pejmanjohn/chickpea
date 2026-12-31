@@ -20,6 +20,8 @@ export interface ModelEffortDependencies {
   /** Share the picker's selection instead of reading it again for each row. */
   methods?: Partial<Record<Vendor, ModelConnection['method']>>;
   googleChat?: ReturnType<typeof workspaceGoogleChatModels>;
+  /** The coding role keeps its ordinary Google route independently of chat. */
+  coding?: boolean;
 }
 
 /**
@@ -73,7 +75,7 @@ async function keyProviderEfforts(
     case 'openrouter':
       return openRouterModelEfforts(canonicalModel, dependencies.env, dependencies.settings);
     case 'google': {
-      const group = await (dependencies.googleChat ?? workspaceGoogleChatModels(dependencies.env));
+      const group = dependencies.coding ? undefined : await (dependencies.googleChat ?? workspaceGoogleChatModels(dependencies.env));
       if (group) return group.suggestions.includes(canonicalModel) ? ['low'] : [];
       const model = getBuiltinModel('google', canonicalModel.slice('google/'.length));
       return model ? modelEffortsFor(model) : [];

@@ -7631,7 +7631,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     if (model === LEGACY_GEMINI_MODEL && model !== current) return GEMINI_UNSUPPORTED_TEXT;
     const group = model && await selectedSubscription(c, model.split('/')[0]!);
     if (group && model === current) return activeCatalogCompatibilityError(model, 'subscription', settings(c), c.env);
-    if (group && group.source === 'unavailable') return 'Google Gemini is unavailable. Try again later or choose another model.';
+    if (group && group.source === 'unavailable') return 'Google Gemini is unavailable. Choose another model.';
     if (group && model) return group.suggestions.includes(model)
       ? undefined : 'Choose a model available through the connected subscription.';
     return activeCatalogCompatibilityError(model, 'api_key', settings(c), c.env);
@@ -7823,7 +7823,7 @@ export function createAdminRoutes(options: AdminRoutesOptions = {}): Hono {
     const refusal = await workspaceModelChoiceRefusal({
       role,
       modelId: parsed.output.modelId,
-      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL
+      currentModel: parsed.output.modelId === LEGACY_GEMINI_MODEL || role === 'coding' && parsed.output.modelId?.startsWith('google/')
         ? (await configStore.getWorkspaceModelRole(installation.workspaceId, role))?.modelId : undefined,
       effort,
       settings: settings(c),
@@ -14354,10 +14354,12 @@ async function workspaceModelRoleProjection(input: {
       ...await modelEffortProjection(modelId, stored?.effort, (model) => resolveModelEfforts(model, {
         settings: input.settingsStore,
         env: input.platformEnv,
+        coding: true,
       })),
       revision: stored?.revision ?? 0,
       ready: modelId === null ? null : await codingModelChoiceError({
         modelId,
+        currentModel: modelId,
         settingsStore: input.settingsStore,
         ...(input.platformEnv ? { platformEnv: input.platformEnv } : {}),
         runtimeProviders: input.runtimeProviders,
@@ -14426,6 +14428,8 @@ async function workspaceModelDefaultProjection(input: {
   const providerId = modelId && separator > 0 ? modelId.slice(0, separator) : null;
   const selection = providerId && workspaceVendor(providerId)
     ? await workerSelection(providerId, input.platformEnv, input.settingsStore) : undefined;
+  const googleChat = providerId === 'google' ? workspaceGoogleChatModels(input.platformEnv) : undefined;
+  const shared = googleChat ? { googleChat } : {};
   let health: WorkspaceModelDefaultProjection['health'];
   if (!workspaceDefault || !modelId) {
     health = {
@@ -14447,8 +14451,9 @@ async function workspaceModelDefaultProjection(input: {
       env: input.platformEnv,
       runtimeProviders: input.runtimeProviders,
       selections: selection ? { [selection.vendor]: selection } : {},
+      ...shared,
     });
-    const answer = await unavailable(modelId);
+    const answer = await unavailable(modelId, undefined, workspaceDefault.effort);
     health = answer
       ? {
           status: 'repair_required',
@@ -14468,6 +14473,7 @@ async function workspaceModelDefaultProjection(input: {
       env: input.platformEnv,
       catalogLoaded: true,
       methods: selection ? { [selection.vendor]: selection.method } : {},
+      ...shared,
     })),
     revision: workspaceDefault?.revision ?? 0,
     provenance: workspaceDefault?.provenance ?? 'migration_pending',
