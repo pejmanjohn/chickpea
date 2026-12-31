@@ -31,7 +31,8 @@ import { configureWorkspaceTurnHost, workspaceTurnKeyFor, workspaceTurnRecovery 
 import type { WorkspaceTurnHost } from '../src/slack/workspace-turn-runtime.ts';
 import { prepareWorkspaceTurn } from '../src/slack/workspace-turn.ts';
 import { observeHeldWorkspaceTurn, reconcileWorkspaceTurnUsage as reconcile } from '../src/slack/workspace-turn-usage.ts';
-import { openStateDb } from '../src/state/node-state-db.ts';
+import { NodeStateDb, openStateDb } from '../src/state/node-state-db.ts';
+import { stateStoreHostFunctions } from '../src/state/state-store-host.ts';
 import { createWorkspaceTurnRecovery } from '../src/state/workspace-turn-recovery.ts';
 import { attachStateDb } from '../src/state/schema-lifecycle.ts';
 import { buildTagStateStores, localGatewayAppStores } from '../src/state/tag-state-stores.ts';
@@ -39,6 +40,7 @@ import { InteractiveUsageRecorder } from '../src/usage/runtime-recorder.ts';
 import { shadowRunExecutionId } from '../src/work/lifecycle.ts';
 import { opaqueId } from '../src/work/opaque-id.ts';
 import { turnJob } from './fixtures/state-db/maintenance.ts';
+import { FakeObjectStorage } from './helpers/installation-objects.ts';
 import { EVERY_PROVIDER_FUNDED, NO_RUN_FEES } from './helpers/platform-funding.ts';
 import { createSlackOwner } from './helpers/slack-owner.ts';
 
@@ -52,9 +54,9 @@ type MemoryPrompt = 'current' | 'stale' | 'since cleared' | 'missing' | 'quoted'
 async function fixture(
   t: TestContext, direct: boolean | 'mpim' = false, ownBot = false, withReply = false, prompt?: MemoryPrompt,
   channelCase?: 'private' | 'thread guest' | 'no revision', executionAuthority: 'ledger' | 'legacy' = 'ledger',
-  invocation: 'ready' | 'invoked' = 'invoked',
+  invocation: 'ready' | 'invoked' = 'invoked', storage?: FakeObjectStorage,
 ) {
-  const db = openStateDb(':memory:');
+  const db = storage ? new NodeStateDb(storage.database) : openStateDb(':memory:');
   const tenancy = { installationId: 'installation_1', organizationId: 'org_1' };
   const env = scopeInstallationEnv({
     CHICKPEA_TENANCY: 'installation', DO_NOT_TRACK: '1', ...(withReply && { SLACK_TAG_PUBLIC_URL: origin }),
@@ -223,8 +225,8 @@ async function fixture(
 
 type InvocationOwner = Parameters<typeof claimWorkspaceInvocation>[0];
 
-async function readySlack(t: TestContext, direct = false, ownBot = false, commit = () => true, prompt?: MemoryPrompt) {
-  const w = await fixture(t, direct, ownBot, true, prompt, undefined, 'legacy', 'ready');
+async function readySlack(t: TestContext, direct = false, ownBot = false, commit = () => true, prompt?: MemoryPrompt, storage?: FakeObjectStorage) {
+  const w = await fixture(t, direct, ownBot, true, prompt, undefined, 'legacy', 'ready', storage);
   const { db, executionId, job, request: { env, stores, read, runId, binding } } = w;
   const { work, turnJobs } = stores;
   await recordAcceptedSlackHumanMessage(stores.config, job.turn, job.assignment);
@@ -267,7 +269,8 @@ async function readySlack(t: TestContext, direct = false, ownBot = false, commit
 }
 
 async function scopedSlack(t: TestContext) {
-  const w = await readySlack(t);
+  const storage = new FakeObjectStorage();
+  const w = await readySlack(t, false, false, undefined, undefined, storage);
   const { env, stores, runId, read } = w.request;
   const active = { stores, available: true };
   const retained: Promise<unknown>[] = [];
@@ -279,7 +282,7 @@ async function scopedSlack(t: TestContext) {
   configureWorkspaceTurnHost(host);
   t.after(() => configureWorkspaceTurnHost(undefined));
   const begin = (signal = AbortSignal.timeout(10_000)) => state.begin(env, runId, w.job.id, signal, () => active.available);
-  return { ...w, state, active, host, env, stores, runId, retained, begin };
+  return { ...w, state, active, host, env, stores, runId, retained, begin, storage };
 }
 
 test('the installation holds one original runner through claim and excludes only its own recovery', async t => {
@@ -310,13 +313,15 @@ test('the installation holds one original runner through claim and excludes only
   assert.equal(w.retained.length, 2);
 });
 
-test('aborting an installation scope releases it once, even after a new owner takes the turn', async t => {
+test('a returned scope keeps its fence until disposal, even when aborted', async t => {
   const w = await scopedSlack(t);
   const controller = new AbortController();
   const first = await w.begin(controller.signal);
   assert(first && w.state.pending());
   controller.abort();
-  assert(!first.ownerCurrent() && !w.state.pending());
+  assert(!first.ownerCurrent() && w.state.pending());
+  assert.equal(await w.begin(), undefined);
+  first[Symbol.dispose]();
   const next = await w.begin();
   assert(next);
   first[Symbol.dispose]();
@@ -324,6 +329,32 @@ test('aborting an installation scope releases it once, even after a new owner ta
   next[Symbol.dispose]();
   assert(!w.state.pending());
   assert.deepEqual(w.opened, []);
+});
+
+test('after claim, a draining writer still blocks restore and same-run recovery on abort', async t => {
+  const w = await scopedSlack(t);
+  const { env, state, storage, runId } = w;
+  const host = stateStoreHostFunctions({
+    env, storage, restoreContext: storage.restoreContext, workspaceRecovery: state,
+    stores: () => w.stores, onErased: () => assert.fail(),
+  });
+  const controller = new AbortController();
+  const scope = await w.begin(controller.signal);
+  assert(scope && await state.claim(env, w.command, () => true));
+  controller.abort();
+  assert(!scope.ownerCurrent() && state.pending());
+  const installationId = w.selected.installationId;
+  await assert.rejects(host.chickpeaHostRestoreBookmarks({ installationId, timestamp: Date.now() - 1000 }), {
+    code: 'restore_object_busy', message: 'The state store is still processing a workspace turn.',
+  });
+  assert.deepEqual(storage.bookmarkCalls, []);
+  assert.equal(await host.chickpeaHostRecoverWorkspaceTurn({ installationId, runId }), false);
+  assert.equal(w.retained.length, 0);
+  scope[Symbol.dispose]();
+  assert(!state.pending());
+  await host.chickpeaHostRecoverWorkspaceTurn({ installationId, runId });
+  assert.equal(w.retained.length, 1);
+  assert.deepEqual(w.receipts(), [w.command.receiptId]);
 });
 
 test('an aborted open cannot release the next owner when its import finishes', async t => {

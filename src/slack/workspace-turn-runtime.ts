@@ -85,7 +85,10 @@ export interface WorkspaceTurnHost {
   invocation?: WorkspaceInvocationFactory;
   /** Optional with an invocation factory. Install the host's additive tables
    * synchronously inside the state owner's versioned install transaction.
-   * Register before constructing any objects, consistently across isolates. */
+   * Use idempotent DDL (CREATE IF NOT EXISTS) on every new version and on
+   * each unmarked start. Install only tables excluded from object export.
+   * Register before constructing any objects, consistently across isolates.
+   * An attach never runs this hook. Refuse turns if the schema is missing. */
   installSchema?(db: Pick<StateDb, 'schema' | 'exec'>): undefined;
   catalog(context: Context): Promise<ApprovedReadCatalog>;
   connect(context: Context, input: Input, target: WholeTurnTarget, catalog: ApprovedReadCatalog, launch: WorkspaceTurnLaunch):

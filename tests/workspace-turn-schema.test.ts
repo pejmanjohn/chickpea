@@ -41,6 +41,31 @@ test('only a scoped installation with an invocation factory runs the schema hook
   assert.equal(installSchema.mock.callCount(), 1);
 });
 
+test('an additive installer preserves existing data on upgrades and unmarked starts', t => {
+  const db = fixture(t);
+  const installSchema = t.mock.fn(({ exec }: Installer) => {
+    exec('CREATE TABLE IF NOT EXISTS fixture_turn (id TEXT PRIMARY KEY)');
+    return undefined;
+  });
+  configureWorkspaceTurnHost({ ...host, installSchema });
+  const start = (version?: string) => {
+    const marker = version && new StateSchemaMarker(db, version);
+    if (marker && marker.isInstalled()) return;
+    db.transaction(() => {
+      installWorkspaceTurnSchema(db, env);
+      if (marker) marker.record(1);
+    });
+  };
+  start('worker:first');
+  db.run('INSERT INTO fixture_turn VALUES (?)', 'original');
+  start('worker:second');
+  start('worker:second');
+  start();
+  start();
+  assert.equal(installSchema.mock.callCount(), 4);
+  assert.equal(db.get('SELECT id FROM fixture_turn')?.id, 'original');
+});
+
 test('a failed workspace schema install leaves the prior marker and no partial table', t => {
   const db = fixture(t);
   const prior = new StateSchemaMarker(db, 'worker:prior');

@@ -1300,8 +1300,9 @@ export class TagStateStore extends DurableObject implements TagStateRpc, StateSt
 
   /** Host subclasses can prepare their installed reader on the very same
    * stores used by claim. Static so neither this nor its result is an RPC.
-   * Use the bounded assignment signal, never an observer's lifetime. Dispose
-   * after publication or abandonment, including on preparation failure. */
+   * Use the bounded assignment signal, never an observer's lifetime. Abort
+   * revokes authority. Always dispose the returned scope in a finally block
+   * after publication and outstanding writes drain, even on abort or failure. */
   protected static beginWorkspaceTurn(
     owner: TagStateStore, runId: string, turnId: string, signal: AbortSignal,
   ) {

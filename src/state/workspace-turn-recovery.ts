@@ -62,11 +62,10 @@ export function createWorkspaceTurnRecovery(
     function dispose() {
       if (closed) return;
       closed = true;
-      signal.removeEventListener('abort', dispose);
       preparing.delete(runId);
     }
     // Losing authority is permanent, but the writer can still be draining.
-    // Keep restore fenced until disposal or the assignment deadline.
+    // After handoff only explicit disposal can release the restore fence.
     let valid = true;
     function ownerCurrent() {
       valid = valid && !closed && !signal.aborted && available() && activeStores() === stores && current() &&
@@ -83,6 +82,7 @@ export function createWorkspaceTurnRecovery(
       opened = true;
       return { env, stores, runId: runId as RunId, turnId, read, ownerCurrent, [Symbol.dispose]: dispose };
     } finally {
+      signal.removeEventListener('abort', dispose);
       if (!opened) dispose();
     }
   }
