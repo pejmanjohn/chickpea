@@ -1,5 +1,6 @@
 import type { OccurrenceTarget } from '../sandbox/native/engine-host.ts';
 import { createHmac, hkdfSync } from 'node:crypto';
+import timers from 'node:timers/promises';
 import { envelopeDigest, validSource, type ClaimSource } from '../sandbox/native/engine-source-contract.ts';
 import { constantTimeTextEqual } from '../security/constant-time.ts';
 import { requireInstallationScope } from './installation-scope.ts';
@@ -33,6 +34,19 @@ export function hostedSourceRefusal(env: PlatformEnv, value: ClaimSource, provid
     if (occurrence && (!occurrence.proof || !constantTimeTextEqual(occurrence.proof,
       occurrencePermit(Buffer.from(proof), expected, occurrence.nonce, occurrence.target, occurrence.route)))) return 'source_proof';
   } catch { return 'source_proof'; }
+}
+
+const MAX_CLOCK_LEAD_MS = 5_000;
+
+/** The owner stamps a source with its own machine's clock, which can run ahead
+ * of this one. Wait out a short lead so the source is never used before its
+ * time. False when the lead is too long to be a clock difference. */
+export async function sourceStarted({ authorizedAt }: ClaimSource, by: number) {
+  const lead = authorizedAt - Date.now();
+  if (lead <= 1000) return true;
+  if (lead > MAX_CLOCK_LEAD_MS || authorizedAt >= by) return false;
+  await timers.setTimeout(lead);
+  return true;
 }
 
 // The companion still receives its v1 seal. Bind the owner's answer to this

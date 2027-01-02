@@ -3,7 +3,7 @@ import { engineLog, submissionFields } from '../../observability/engine-log.ts';
 import { EngineStepError } from '../../observability/engine-failure.ts';
 import { CoreError } from '../../core-error.ts';
 import { sourceGeneration, validSource, type ClaimSource } from './engine-source-contract.ts';
-import { hostedSourceRefusal } from '../../config/hosted-source-verifier.ts';
+import { hostedSourceRefusal, sourceStarted } from '../../config/hosted-source-verifier.ts';
 import type { FrozenModelRoute } from '../../config/model-route-record.ts';
 import type { ScopedEngineDecision } from '../../config/engine-authority.ts';
 import { installationScopeOfObjectName, requireInstallationScope } from '../../config/installation-scope.ts';
@@ -159,6 +159,7 @@ export function occurrenceHost(
       const reason = hostedSourceRefusal(env, source, specs[engine].provider.slice(0, -1) as ClaimSource['provider'], route.connection,
         { target, route, proof, nonce });
       if (reason) return hostedRefusal('source', reason, turn.turnJobId, env, turn.flueSubmissionId);
+      if (!await sourceStarted(source, expiresAt)) return hostedRefusal('source', 'source_future', turn.turnJobId, env, turn.flueSubmissionId);
       if (Date.now() >= expiresAt || Date.now() >= source.authorizedAt + 15_000) {
         return hostedRefusal('source', 'source_expired', turn.turnJobId, env, turn.flueSubmissionId);
       }
