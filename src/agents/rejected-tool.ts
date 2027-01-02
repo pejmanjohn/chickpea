@@ -3,6 +3,9 @@ export const REJECTED_TOOL = 'cp_rejected_tool';
 
 // Reserved outside the built-in range for Claude's synthetic continuation.
 export const BLANK_REPLY = -1000;
+// Claude Code summarized its own context, which spent the step's permit. The
+// placeholder closes that step so the request that follows gets a new one.
+export const COMPACTED = -1001;
 
 // Append only. Positive codes index this launch's mounted reads, negative
 // codes index this list. Zero and an absent header never identify a tool.

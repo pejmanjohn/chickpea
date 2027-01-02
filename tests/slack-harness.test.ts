@@ -1645,7 +1645,7 @@ for (const reason of ['engine_routine_result', 'engine_routine_access'] as const
   });
 }
 
-for (const code of [-1000, undefined]) test('blank continuation can still answer with code ' + code, async t => {
+for (const code of [-1000, -1001, undefined]) test('blank or compacted continuation can still answer with code ' + code, async t => {
   const warn = t.mock.method(console, 'warn', () => {});
   const { turn } = harness([{ kind: 'model', seq: 1 }, rejectedRead,
     { kind: 'model', seq: 3 }, { kind: 'answer', text: 'Done' }], undefined, undefined, undefined, { rejectedTool: code });
@@ -1654,7 +1654,7 @@ for (const code of [-1000, undefined]) test('blank continuation can still answer
     { ...result, toolName: rejectedRead.name, isError: true }], signal), { kind: 'answer', text: 'Done' });
   assert.deepEqual(warn.mock.calls.map(({ arguments: [line] }) => [line.event, line.check, line.tool]), [
     code === undefined ? ['chickpea.native_engine.tool_rejected', 'unknown', 'unknown']
-      : ['chickpea.native_engine.blank_reply', undefined, undefined],
+      : ['chickpea.native_engine.' + (code === -1001 ? 'compacted' : 'blank_reply'), undefined, undefined],
   ]);
   await turn.close();
 });

@@ -700,7 +700,7 @@ test('an early model POST waits only for its own continuation', async t => {
 });
 
 for (const [name, code] of [['mcp__chickpea__lookup', 1], ['functions.lookup', 1], ['Bash', -1],
-  ['private_model_tool', 0], ['https://private.invalid', 0]] as const) {
+  ['private_model_tool', 0], ['https://private.invalid', 0], [-1001, -1001]] as const) {
   test('rejected tool crosses the daemon only as an index ' + name, async t => {
     const f = setup(t, async () => ({
       async execute(run, permit) {
@@ -714,7 +714,7 @@ for (const [name, code] of [['mcp__chickpea__lookup', 1], ['functions.lookup', 1
     const result = await f.link({ op: 'exchange', request: { job, command: { kind: 'poll' } } });
     assert.ok(result.ok);
     assert.equal(result.rejectedTool, code);
-    assert.equal(JSON.stringify(result).includes(name), false);
+    if (typeof name === 'string') assert.equal(JSON.stringify(result).includes(name), false);
     assert.deepEqual(readProgress(job, result.reply), { kind: 'read', name: 'cp_rejected_tool', args: {}, callId: 'retry', seq: 2 });
     await f.progress(job, { kind: 'stop' });
   });

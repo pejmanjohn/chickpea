@@ -890,6 +890,13 @@ older peers and invalid indexes yield `unknown`. No tool argument is logged.
 A blank reply that triggers a continuation has a reserved code (`-1000`).
 Look for `chickpea.native_engine.blank_reply` on the main Worker. An older
 daemon omits the code, so the same continuation logs as an unknown rejection.
+Claude Code's own compaction has the code `-1001` and logs
+`chickpea.native_engine.compacted`. Its summary is a model request, so the
+turn gets another permit before it continues.
+
+An authorization stamped up to five seconds ahead of the Agent's clock is
+waited out. `source_future` on `chickpea.native_engine.hosted_refusal` means
+that the lead was longer, or that no time was left to wait.
 
 ## Turn latency and relay alarm logs
 

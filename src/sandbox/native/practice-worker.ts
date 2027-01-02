@@ -293,7 +293,7 @@ export class PracticeWorker {
           if (typeof callId !== 'string' || !ENGINE_CALL_ID.test(callId)) throw new Error('Invalid rejected call.');
           try {
             await this.ask({ kind: 'read', seq: ++this.sequence, name: REJECTED_TOOL, args: {}, callId },
-              name === null ? BLANK_REPLY : rejectedToolCode(name, this.mounted));
+              name === null ? BLANK_REPLY : typeof name === 'number' ? name : rejectedToolCode(name, this.mounted));
           } catch (error) {
             if (error instanceof ToolFailure) return;
             throw error;

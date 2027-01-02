@@ -181,6 +181,29 @@ for (const mode of ['one', 'two', 'recover', 'mixed', 'stop']) {
   });
 }
 
+test('Claude gets a new permit after a compaction and before its next request', async () => {
+  using fake = fakeLaunch('compact');
+  const { start, send, until, worker } = coordinator(fake.launch);
+  const compacted = () => (fake.report() as { compacted?: true } | undefined)?.compacted;
+  try {
+    await start();
+    await send({ kind: 'permit', seq: 1 });
+    const call = await until('read');
+    assert.ok(call.kind === 'read' && call.name === 'cp_rejected_tool' && call.seq === 2);
+    assert.equal(worker.rejectedTool, -1001, 'a compaction has its own code');
+    await send({ kind: 'result', seq: 2, error: true, output: 'Unavailable' });
+    assert.deepEqual(await until('model'), { kind: 'model', seq: 3 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(compacted(), undefined, 'the CLI waits for the permit');
+    await send({ kind: 'permit', seq: 3 });
+    assert.deepEqual(await until('answer'), { kind: 'answer', text: 'Done' });
+    assert.equal(compacted(), true);
+  } finally {
+    await send({ kind: 'stop' });
+    await send({ kind: 'erase' });
+  }
+});
+
 for (const reason of ['repeat', 'terminal']) {
   test('Claude SDK stops after a blank with no usable follow-up - ' + reason, async () => {
     using fake = fakeLaunch('ending-' + reason);
