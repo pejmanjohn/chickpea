@@ -68,7 +68,7 @@ export async function explain(policy, request, arrival, reason, model, effort) {
 
 // Observe stdout before SDK filtering, including control traffic and drain.
 const claudeEvents = new Set([
-  'system/ui_invalidate', 'system/status', 'system/init', 'control_response/success', 'control_request/hook_callback',
+  'system/ui_invalidate', 'system/status', 'system/compact_boundary', 'system/init', 'control_response/success', 'control_request/hook_callback',
   'stream_event/message_start', 'stream_event/content_block_start', 'stream_event/content_block_delta',
   'stream_event/content_block_stop', 'stream_event/message_delta', 'stream_event/message_stop',
   'assistant', 'rate_limit_event', 'result/success', 'user',

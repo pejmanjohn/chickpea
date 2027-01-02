@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
-export async function reply(res, call, answer, stream, model, toolName) {
+export async function reply(res, call, answer, stream, model, toolName, inputTokens = 40) {
   const id = 'msg_' + randomUUID();
-  const usage = { input_tokens: 40, output_tokens: 6 };
+  const usage = { input_tokens: inputTokens, output_tokens: 6 };
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   const send = (type, fields) => res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
   send('message_start', { message: {

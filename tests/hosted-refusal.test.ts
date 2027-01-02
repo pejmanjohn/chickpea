@@ -2,6 +2,7 @@ import { opaqueId } from '../src/work/admission.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import timers from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { useAgentObjectStorageForTests, type SlackTurnInput } from '../src/agents/turn-input.ts';
 import type { RuntimePlanV2 } from '../src/agents/runtime-plan.ts';
@@ -341,6 +342,27 @@ for (const reason of ['source_pending', 'source_replayed', 'source_missing', 'so
     f.expect(reason === 'source_pending' || reason === 'source_replayed' ? 'permit' : 'source', reason);
   });
 }
+
+for (const lead of [1500, 5001]) scenario(`an owner clock ${lead} ms ahead`, async (f, t) => {
+  await f.run(async () => {
+    const start = f.source.authorizedAt - lead;
+    t.mock.timers.enable({ apis: ['Date'], now: start });
+    const waits: number[] = [];
+    t.mock.method(timers, 'setTimeout', async (ms: number) => { waits.push(ms); t.mock.timers.tick(ms); });
+    f.owner.decision = () => ({ kind: 'workspace', source: f.source });
+    const attempt = currentHostedAttempt()!;
+    if (lead < 5000) {
+      assert.equal(await attempt.check('permit'), 'allowed');
+      assert.equal(attempt.takeSource(), f.source);
+      assert.deepEqual(waits, [lead]);
+      assert.deepEqual(f.rows, []);
+    } else {
+      await assert.rejects(attempt.check('permit'), ended);
+      assert.deepEqual(waits, []);
+    }
+  });
+  if (lead > 5000) f.expect('permit', 'source_future');
+});
 
 scenario('a failed SQL read keeps the original error', async f => {
   const error = new Error('private storage error');

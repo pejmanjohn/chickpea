@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { FlueExecutionContext } from '@flue/runtime';
 import { engineAuthorityVia } from '../config/cf-state-proxies.ts';
 import { engineAuthorityRequest, requireEngineAdmission, type ScopedEngineDecision } from '../config/engine-authority.ts';
-import { hostedSourceRefusal } from '../config/hosted-source-verifier.ts';
+import { hostedSourceRefusal, sourceStarted } from '../config/hosted-source-verifier.ts';
 import { routeRefusal, warmRefusal } from '../config/hosted-engine.ts';
 import { hostedRefusal, type HostedReason, type HostedSite } from '../config/hosted-refusal.ts';
 import { engineEnrolled, enrollmentRetryAfter, subscriptionEngines } from '../config/installation-admission.ts';
@@ -167,6 +167,7 @@ export async function hostedAccess(env: PlatformEnv, plan: RuntimePlanV2, instan
           if (source.installationId !== installationId) fail('source_installation');
           if (received.has(source.proof)) fail('source_replayed');
           received.add(source.proof);
+          if (!await sourceStarted(source, by)) fail('source_future');
           next = source;
         }
       }, by);

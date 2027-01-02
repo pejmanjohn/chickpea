@@ -1,5 +1,6 @@
 import { opaqueId } from '../src/work/admission.ts';
 import assert from 'node:assert/strict';
+import timers from 'node:timers/promises';
 import { test } from 'node:test';
 import { authorizeEngineSource } from '../src/config/engine-source.ts';
 import { runningEngine } from '../src/routines/engine-execution.ts';
@@ -347,6 +348,31 @@ test('a hosted source expires at fifteen seconds and cannot be reused for a seco
     await assert.rejects(send);
     assert.equal(engineLink.mock.callCount(), expired ? 0 : 1);
   }
+});
+
+test('a hosted schedule waits out an owner clock that runs ahead', async t => {
+  const now = START + 2;
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const waits: number[] = [];
+  t.mock.method(timers, 'setTimeout', async (ms: number) => { waits.push(ms); t.mock.timers.tick(ms); });
+  const { stores, env, plan, subject } = await fixture(t, true, 'claude-code', 'scope_a');
+  const { target } = runningEngine(stores.routines, subject.occurrenceId)!;
+  const engineLink = t.mock.fn(async () => ({ ok: false, reason: 'capacity' } as const));
+  const { startCommand } = await import('./fixtures/engine-container.ts');
+  for (const lead of [6000, 1500]) {
+    const host = occurrenceHost(env, target, { route: plan.modelRoute, sandbox: { engineLink } });
+    const session = host.open();
+    const permitted = await host.authorizePermit(async (_, nonce) => {
+      t.mock.timers.setTime(now + lead);
+      const decision = await withCloudflareUserAgent(() => authorizeEngineSource(stores, env, { ...subject, nonce }, true));
+      t.mock.timers.setTime(now);
+      return decision;
+    });
+    assert.equal(permitted, lead === 1500);
+    if (permitted) await assert.rejects(session.exchange({ job: session.job, command: startCommand }));
+  }
+  assert.deepEqual(waits, [1500]);
+  assert.equal(engineLink.mock.callCount(), 1, 'the source reached the companion');
 });
 
 for (const engine of ['claude-code', 'codex'] as const) for (const ending of ['replacement', 'release']) {

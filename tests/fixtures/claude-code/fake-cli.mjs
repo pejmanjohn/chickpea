@@ -93,7 +93,7 @@ async function attach(servers) {
 }
 
 const init = { commands: [], models: [], agents: [], claude_code_version: pins['claude-code'].version, session_state: 'idle' };
-let batchHook, batchDone;
+let batchHook, compactHook, batchDone;
 let agents, received, receipt = 'pinned';
 const consumed = [];
 const lines = createInterface({ input: process.stdin });
@@ -143,6 +143,7 @@ for await (const line of lines) {
   switch (request.subtype) {
     case 'initialize':
       batchHook = request.hooks?.PostToolBatch?.[0]?.hookCallbackIds[0];
+      compactHook = request.hooks?.PostCompact?.[0]?.hookCallbackIds[0];
       if (flags.has('--resume')) {
         const path = flags.get('--resume');
         report.resume = { path, mode: statSync(path).mode & 0o777, lines: readFileSync(path, 'utf8').trimEnd().split('\n').map(JSON.parse) };
@@ -370,6 +371,18 @@ async function respond() {
     if (reason === 'repeat') ending('max_tokens');
     if (reason !== 'terminal' && reason !== 'repeat') await modelRequest();
     return answer(reason === 'terminal' || reason === 'repeat' ? '' : 'Done');
+  }
+  if (mode === 'compact') {
+    // The summary just used the permit. Wait for the hook before the next request.
+    const done = Promise.withResolvers();
+    batchDone = done.resolve;
+    print({ type: 'control_request', request_id: 'compact', request: { subtype: 'hook_callback', callback_id: compactHook,
+      input: { hook_event_name: 'PostCompact', trigger: 'auto', compact_summary: 'private summary' } } });
+    await done.promise;
+    report.compacted = true;
+    save();
+    await modelRequest();
+    return answer('Done');
   }
   if (mode.startsWith('reject-')) {
     const missing = { tool_name: 'Read', tool_input: { path: 'a' }, tool_use_id: 'call_first' };

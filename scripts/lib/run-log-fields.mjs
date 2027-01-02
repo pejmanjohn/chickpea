@@ -31,7 +31,7 @@ export const knownEvent = words(`run.failed run.deferred run.correlation agent.e
     chickpea.codex.launch chickpea.codex.failure chickpea.claude.launch chickpea.claude.failure request engine_token_rejected
     chickpea.native_engine.step_failed chickpea.native_engine.link_entry chickpea.native_engine.link_exit
     chickpea.native_engine.link_attempt chickpea.native_engine.link_refused chickpea.native_engine.trace
-    chickpea.native_engine.tool_rejected chickpea.native_engine.blank_reply chickpea.native_engine.page_offer
+    chickpea.native_engine.tool_rejected chickpea.native_engine.blank_reply chickpea.native_engine.compacted chickpea.native_engine.page_offer
     chickpea.native_engine.page_read chickpea.native_engine.page_render chickpea.native_engine.early_attach
     chickpea.native_engine.handoff chickpea.native_engine.spare_park chickpea.native_engine.turn_cleanup
     chickpea.native_engine.release_unconfirmed chickpea.native_engine.destroy_past_claim_expiry

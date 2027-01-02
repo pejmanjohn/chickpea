@@ -8,7 +8,7 @@ import { getCurrentSystemPrompt, getCurrentTools, type Message } from '@earendil
 import * as v from 'valibot';
 
 import { bindNativeTools, type ToolBinding } from './native-tool-name.ts';
-import { BLANK_REPLY, REJECTED_TOOL, rejectedToolCode, rejectedToolName } from './rejected-tool.ts';
+import { BLANK_REPLY, COMPACTED, REJECTED_TOOL, rejectedToolCode, rejectedToolName } from './rejected-tool.ts';
 import type { SummaryKind } from './engine-compaction.ts';
 import { InstallationNotAdmittedError } from '../config/installation-admission.ts';
 import { enginePermitAuthority } from '../config/engine-authority.ts';
@@ -812,8 +812,8 @@ export class SlackHarnessTurn {
           const { reads, tools } = session.bindings;
           const code = placeholder ? session.link.rejectedTool : rejectedToolCode(event.name, reads);
           const refs = { turnRef: opaqueTurnRef(this.submission.turnJobId), ...submissionFields(this.submission.submissionId) };
-          if (!check && code === BLANK_REPLY) {
-            console.warn({ event: 'chickpea.native_engine.blank_reply', ...refs });
+          if (!check && (code === BLANK_REPLY || code === COMPACTED)) {
+            console.warn({ event: 'chickpea.native_engine.' + (code === COMPACTED ? 'compacted' : 'blank_reply'), ...refs });
           } else {
             console.warn({ event: 'chickpea.native_engine.tool_rejected', check: check ?? (code === undefined ? 'unknown' : 'cli'),
               tool: rejectedToolName(code, reads, tools), ...refs });

@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import slack from '../../src/agents/shared-prefix-tools.json' with { type: 'json' };
 import picture from '../../tests/fixtures/codex/image-edit.json' with { type: 'json' };
+import { COMPACTED } from '../../src/agents/rejected-tool.ts';
 import { pinnedDeclaration } from '../../src/agents/pinned-tools.ts';
 import { prepareExecution } from '../../src/sandbox/native/daemon.ts';
 import { SETPRIV, verifyCli } from '../../src/sandbox/native/engine-bootstrap.ts';
@@ -67,9 +68,10 @@ async function turn(engine, model, effort, mode, failures, restore) {
   const calls = [];
   const timing = new EngineTiming();
   const signal = AbortSignal.timeout(30_000);
-  let seq = 0, requests = 0;
+  let seq = 0, requests = 0, compactions = 0, visible = '';
   const fail = reason => failures.add(mode + ' ' + effort + ' ' + reason);
-  const toolTurn = mode === 'tool' || mode === 'picture';
+  const compact = mode === 'compact';
+  const toolTurn = mode === 'tool' || mode === 'picture' || compact;
   const read = { ...tool, async callWithImages(args, callId) {
     if (args.order !== '43') fail('field order');
     calls.push({ name: tool.name, args, callId, output });
@@ -120,7 +122,11 @@ async function turn(engine, model, effort, mode, failures, restore) {
       stopping = execution.stop();
       await stopping;
     }
-    if (restore || requests > 1) {
+    // A tool result that fills the window makes the CLI summarize first. The
+    // summary spends a permit, so the answer that follows needs its own.
+    const summarizing = compact && requests === 2;
+    if (summarizing && !JSON.stringify(body.messages.at(-1)).includes('<summary>')) fail('compaction missing');
+    if (compact ? summarizing : restore || requests > 1) {
       const history = JSON.stringify(body.messages ?? body.input);
       if (mode === 'picture' && !history.includes(claude ? '"type":"image"' : '"type":"input_image"')) fail('field tool image');
       if (!history.includes(output) || !history.includes((restore ?? calls)[0].callId)) fail('field tool result');
@@ -128,8 +134,8 @@ async function turn(engine, model, effort, mode, failures, restore) {
     if (!claude) return rehearseResponses(useTool ? 1 : 2, answer, { name: tool.name, order: '43' });
     let wire = '';
     await reply({ writeHead() {}, write(chunk) { wire += chunk; }, end() {} },
-      { id: 'toolu_check', name: tool.name, args: { order: '43' } }, useTool ? undefined : answer,
-      undefined, model, name => 'mcp__chickpea__' + name);
+      { id: 'toolu_check', name: tool.name, args: { order: '43' } }, useTool ? undefined : summarizing ? '<summary>Order 43 was found.</summary>' : answer,
+      undefined, model, name => 'mcp__chickpea__' + name, compact && useTool ? 990_000 : undefined);
     return stream(wire);
   }
   const proxy = await intercept(async (request, target) => {
@@ -149,7 +155,7 @@ async function turn(engine, model, effort, mode, failures, restore) {
   }, fail, credentials);
   try {
     execution = await prepareExecution({
-      home: '/tmp/home', uid: 1000, gid: 1000, binary, caFile, placeholder, timing, maxModelRequests: 3,
+      home: '/tmp/home', uid: 1000, gid: 1000, binary, caFile, placeholder, timing, maxModelRequests: 4,
       sweep: () => true, signal, restore,
       // Linux reports the emulator as /proc/PID/exe on ARM. Wait for its
       // Codex command line and retain the driver's start-time and privilege checks.
@@ -176,12 +182,13 @@ async function turn(engine, model, effort, mode, failures, restore) {
     // As in EngineContainer.activate, the first permit precedes thread/start
     // so an unknown model can be discovered via the authorized models GET.
     grant.permittedSeq = 1;
-    const text = await execution.execute({ reads, effort, model: provider + model, signal,
-      instructions: 'Answer the question.', message: 'Check order 43.', rejectedTool: async () => fail('unexpected tool') },
+    const text = await execution.execute({ reads, effort, model: provider + model, signal, onAnswerDelta: delta => { visible += delta; },
+      instructions: 'Answer the question.', message: 'Check order 43.', rejectedTool: async (_, name) => { if (!compact || name !== COMPACTED) fail('unexpected tool'); else compactions++; } },
     async () => grant.permittedSeq = ++seq);
     if (mode === 'stop') fail('completed after stop');
     if (grant.report?.state !== 'final' || grant.spent !== requests) fail('usage');
-    if (text !== answer || requests !== (toolTurn ? 2 : 1) || calls.length !== (toolTurn ? 1 : 0)) fail('turn result');
+    if (compact && visible !== answer) fail('summary shown');
+    if (text !== answer || requests !== (compact ? 3 : toolTurn ? 2 : 1) || compactions !== (compact ? 1 : 0) || calls.length !== (toolTurn ? 1 : 0)) fail('turn result');
   } catch {
     if (stopping && await stopping && requests === 1) return calls;
     const span = timing.finishTrace()?.spans.find(s => s.reason);
@@ -219,7 +226,7 @@ for (const engine of ['claude-code', 'codex']) {
     const calls = await turn(engine, id, 'medium', 'tool', failures);
     if (calls.length === 1) await turn(engine, id, 'medium', 'resume', failures, calls);
     else failures.add('resume missing tool result');
-    for (const mode of ['picture', 'stop']) await turn(engine, id, 'medium', mode, failures);
+    for (const mode of ['picture', 'stop', ...(engine === 'claude-code' ? ['compact'] : [])]) await turn(engine, id, 'medium', mode, failures);
     await turn(engine, engine === 'codex' ? 'gpt-99.9-chickpea' : 'claude-opus-99-9', 'medium', 'unknown-model', failures);
   } catch (error) {
     failures.add(error instanceof CheckFailure ? error.message : 'fixture setup or cleanup failed');
@@ -228,6 +235,7 @@ for (const engine of ['claude-code', 'codex']) {
   if (failures.size) {
     console.error(JSON.stringify(info), [...failures].join('\n'));
     process.exitCode = 1;
-  } else console.log(JSON.stringify({ ...info, efforts, tool: true, resume: true, picture: true, stop: true, unknownModel: true }));
+  } else console.log(JSON.stringify({ ...info, efforts, tool: true, resume: true, picture: true, stop: true,
+    ...(engine === 'claude-code' && { compact: true }), unknownModel: true }));
 }
 input.close();

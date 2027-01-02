@@ -380,6 +380,22 @@ test('a header outside the allowlist is dropped, and a beta flag or API version 
     [...unknown.map(() => refusalLine('header_beta')), refusalLine('header_version')], 'a fixed word, and never the flag or the version');
 });
 
+test('a compaction request goes upstream without its fallback models', async t => {
+  const { send, forwarded, output } = setup(t, { permits: 2 });
+  const credit = H0.headers['anthropic-beta'] + ',fallback-credit-2026-06-01';
+  await send(h0Request({ headers: h0Headers({ 'anthropic-beta': credit }) }));
+  await send(h0Request({
+    headers: h0Headers({ 'anthropic-beta': credit + ',server-side-fallback-2026-06-01' }),
+    body: JSON.stringify({ ...H0.body, fallbacks: [{ model: 'claude-opus-4-7', max_tokens: 64_000 }] }),
+  }));
+  for (const { headers, body } of forwarded) {
+    assert.ok(headers['anthropic-beta']!.endsWith(',fallback-credit-2026-06-01'));
+    assert.deepEqual(JSON.parse(body), H0.body, 'no model but the permitted one can answer');
+  }
+  assert.equal(forwarded.length, 2);
+  assert.ok(!JSON.stringify(output.lines).includes('header_beta'));
+});
+
 test('Claude checks the effective effort before spend and applies the launch output budget', async t => {
   const f = setup(t, { claude: { effort: 'xhigh', maxOutputTokens: 96_000 }, permits: 2 });
   const request = (patch: object) => h0Request({ body: JSON.stringify({ ...H0.body, max_tokens: 128_000, ...patch }) });
@@ -426,7 +442,8 @@ test('a body the checks do not cover is refused before a permit is spent or anyt
     ['a field name with a capital, below the top', 'body_field', { metadata: { User_Id: 'u1' } }],
     ['beta flags in the body', 'body_field', { anthropic_beta: ['oauth-2025-04-20'] }],
     ['the API version in the body', 'body_field', { anthropic_version: '2023-06-01' }],
-    ['fallbacks to a model the permit does not name', 'body_field', { fallbacks: [{ model: 'claude-opus-4-7', max_tokens: 64_000 }] }],
+    ['fallbacks below the top', 'body_type', { metadata: { fallbacks: [{ type: 'url' }] } }],
+    ['a credit token from a refusal', 'body_field', { fallback_credit_token: 'token' }],
     ['a url in a content block', 'body_field', { messages: [message('user', { type: 'text', text: 'x', url: 'https://example.net/a' })] }],
     ['a file_id inside a tool result', 'body_field', { messages: [message('user', { type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: 'x', file_id: 'file_01' }] })] }],
     ['a uri in the system prompt', 'body_field', { system: [{ type: 'text', text: 'x', citations: [{ type: 'char_location', uri: 'x' }] }] }],

@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
 import { prewarm, query, type Options, type Query, type SDKUserMessage, type SDKResultMessage, type SDKAssistantMessageError, type SpareProcess } from '@anthropic-ai/claude-agent-sdk';
 
+import { COMPACTED } from '../../agents/rejected-tool.ts';
 import { isBlankReply } from './engine-ending.ts';
 import { ENGINE_MAX_OUTPUT_TOKENS } from './practice-worker.ts';
 import { ENGINE_TURN_MAX_MS, type RestoredCall, type RestoredFileCheck } from './daemon-protocol.ts';
@@ -149,6 +150,7 @@ function processFor(launch: DriverLaunch) {
   let bridge: Awaited<ReturnType<typeof startMcpBridge>> | undefined;
   let bridged = false;
   let beforeResult: (() => Promise<void>) | undefined;
+  let beforeRequest: (() => Promise<void>) | undefined;
   let running = false;
   let groupKilled = false;
   let interruptConfirmed = false;
@@ -197,6 +199,20 @@ function processFor(launch: DriverLaunch) {
           return {};
         } catch {
           if (!stopping) record('claude_tool', 'failed');
+          void stop().catch(() => {});
+          return { continue: false };
+        }
+      }] }], PostCompact: [{ timeout: ENGINE_TURN_MAX_MS / 1000, hooks: [async () => {
+        // The summary was a model request of its own. The CLI waits here
+        // before it sends the request that the summary made room for.
+        try {
+          if (!released || !current?.rejectedTool) throw new Error('Unexpected compaction.');
+          live();
+          await current.rejectedTool(randomUUID(), COMPACTED);
+          await beforeRequest!();
+          return {};
+        } catch {
+          if (!stopping) record('claude_permit', 'failed');
           void stop().catch(() => {});
           return { continue: false };
         }
@@ -455,6 +471,7 @@ function processFor(launch: DriverLaunch) {
     };
     current = turn;
     beforeResult = () => permit(true);
+    beforeRequest = () => permit();
     let names: string[] | undefined;
     let completed = false;
     let phase: ClaudeFailure = restore?.length ? 'claude_restore' : 'claude_claim';

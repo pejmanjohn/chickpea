@@ -33,9 +33,15 @@ const ANTHROPIC_BETAS = new Set([
   'thinking-token-count-2026-05-13', 'effort-2025-11-24', 'thinking-display-updates-2026-08-18', 'extended-cache-ttl-2025-04-11',
   'cache-diagnosis-2026-04-07', 'mid-conversation-system-clear-at-2026-08-21', 'thinking-binding-controls-2026-08-01',
   'per-turn-control-2026-07-01', 'mid-conversation-tool-changes-2026-07-01', 'tool-provenance-2026-10-26',
+  // Compaction sends it. Redeeming a credit also needs `fallback_credit_token`, which the body check still refuses.
+  'fallback-credit-2026-06-01',
 ]);
-/** Left out and not refused, as Anthropic's filter does. The API refuses a `cache_control.scope` without it, so the body check deletes each one. */
-const DROPPED_BETA_PREFIX = 'prompt-caching-scope';
+/**
+ * Left out and not refused, with the body fields that need them deleted. Anthropic's filter does the same for
+ * `prompt-caching-scope` and its `cache_control.scope`. Compaction on some models adds `server-side-fallback` and
+ * `fallbacks`; without them a refusal stands instead of moving to a model the permit does not name.
+ */
+const DROPPED_BETA_PREFIXES = ['prompt-caching-scope', 'server-side-fallback'];
 const RESPONSE_HEADERS = ['content-type', 'request-id'];
 // These classes also drive the grant's plan-limit decision. Never copy a header value.
 const statuses = ['allowed', 'allowed_warning', 'rejected'];
@@ -90,7 +96,7 @@ function forwardedHeaders(headers: Headers): Headers | Refusal {
   const version = headers.get('anthropic-version');
   if (version !== null && version !== ANTHROPIC_VERSION) return 'header_version';
   const betas = (headers.get('anthropic-beta') ?? '').split(',').map((value) => value.trim())
-    .filter((value) => value !== '' && !value.startsWith(DROPPED_BETA_PREFIX));
+    .filter((value) => value !== '' && !DROPPED_BETA_PREFIXES.some((prefix) => value.startsWith(prefix)));
   if (betas.some((value) => !ANTHROPIC_BETAS.has(value))) return 'header_beta';
   const forwarded = new Headers({ 'content-type': 'application/json' });
   if (version) forwarded.set('anthropic-version', version);
@@ -118,6 +124,7 @@ const BODY_FIELDS = new Set([
   'temperature', 'thinking', 'tool_choice', 'tools', 'top_k', 'top_p',
   // Stricter than the reference: no `anthropic_beta` or `anthropic_version`, which this handler takes from headers only.
   // Stricter than the reference: no `fallbacks`, whose entries name models and output caps that the permit and the cap do not cover.
+  // `checkedMessagesBody` deletes the body's own before this check.
 ]);
 /** Fields that name something outside the request. Below the body's own fields they pass only inside the caller's own JSON. */
 const NEVER_FIELDS = new Set(['container', 'file_id', 'mcp_servers', 'uri', 'url']);
@@ -228,6 +235,7 @@ function checkedMessagesBody(bytes: Uint8Array, bound: Arrival['claude']): { mod
     return 'body_syntax';
   }
   if (!isRecord(parsed)) return 'body_shape';
+  delete parsed.fallbacks;
   const refusal = policyRefusal(parsed, '');
   if (refusal) return refusal;
   const { stream, model, tools, max_tokens: maxTokens } = parsed;

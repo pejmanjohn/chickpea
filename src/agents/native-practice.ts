@@ -29,7 +29,7 @@ export interface PrivateTurn {
   history?: import('../sandbox/native/thread-history.ts').ThreadHistory;
   onAnswerDelta?(text: string): void;
   /** A null name requests Claude's blank-reply continuation. */
-  rejectedTool?(callId: string, name: string | null): Promise<void>;
+  rejectedTool?(callId: string, name: string | number | null): Promise<void>;
   reads: readonly PracticeRead[];
   signal: AbortSignal;
 }
